@@ -1,5 +1,5 @@
 import { computeQuizAnalytics } from '../core/quiz';
-import { searchCurriculum } from '../core/search';
+import { searchCurriculum, searchMaterials } from '../core/search';
 import { buildSessionQueue } from '../core/sm2';
 import { FLASHCARDS } from '../data/flashcards';
 import { KNOWLEDGE_POINTS } from '../data/knowledgePoints';
@@ -9,6 +9,7 @@ import { clearEl, el, pickLangText } from './dom';
 import type { AppStore, WorkspaceTab } from './store';
 import { renderMasteryRingSvg } from './svgCharts';
 import { FlashcardsView } from './views/FlashcardsView';
+import { MaterialsView } from './views/MaterialsView';
 import { NotesView } from './views/NotesView';
 import { QuizView } from './views/QuizView';
 import { ToolsView } from './views/ToolsView';
@@ -26,6 +27,7 @@ const TABS: readonly TabMeta[] = [
   { key: 'cards', zh: '记忆卡', en: 'Flashcards', shortZh: '记忆卡', shortEn: 'Cards' },
   { key: 'quiz', zh: '实战测验', en: 'Quiz', shortZh: '测验', shortEn: 'Quiz' },
   { key: 'tools', zh: '量化沙盒', en: 'Tools', shortZh: '沙盒', shortEn: 'Tools' },
+  { key: 'materials', zh: '资料分析', en: 'Materials', shortZh: '资料', shortEn: 'Docs' },
 ];
 
 export class FinDeckApp {
@@ -33,6 +35,7 @@ export class FinDeckApp {
   private readonly cardsView: FlashcardsView;
   private readonly quizView: QuizView;
   private readonly toolsView: ToolsView;
+  private readonly materialsView: MaterialsView;
 
   private sidebarEl!: HTMLElement;
   private mobileHeaderEl!: HTMLElement;
@@ -50,6 +53,7 @@ export class FinDeckApp {
     this.cardsView = new FlashcardsView(store);
     this.quizView = new QuizView(store);
     this.toolsView = new ToolsView(store);
+    this.materialsView = new MaterialsView(store);
   }
 
   mount(): void {
@@ -147,11 +151,13 @@ export class FinDeckApp {
       Date.now()
     ).length;
     const quizStats = computeQuizAnalytics(QUIZZES, progress.quizAnswers);
+    const matCount = this.store.getMaterialsState().items.length;
     return {
       notes: String(KNOWLEDGE_POINTS.length),
       cards: `${dueCount}/${FLASHCARDS.length}`,
       quiz: `${quizStats.answered}/${quizStats.total}`,
       tools: '5',
+      materials: String(matCount),
     };
   }
 
@@ -341,7 +347,12 @@ export class FinDeckApp {
           'aria-selected': String(isActive),
         },
       });
-      btn.appendChild(el('span', { text: pickLangText(lang, tab.shortZh, tab.shortEn) }));
+      if (lang === 'bi') {
+        btn.appendChild(el('span', { text: tab.shortZh }));
+        btn.appendChild(el('span', { className: 'mobile-nav-sub', text: tab.shortEn }));
+      } else {
+        btn.appendChild(el('span', { text: lang === 'en' ? tab.shortEn : tab.shortZh }));
+      }
       btn.addEventListener('click', () => this.store.setTab(tab.key));
       this.mobileBottomNavEl.appendChild(btn);
     }
@@ -369,9 +380,13 @@ export class FinDeckApp {
       flashcards: FLASHCARDS,
       quizzes: QUIZZES,
     });
+    const materialHits = searchMaterials(query, this.store.getMaterialsState().items);
 
     const totalHits =
-      hits.knowledgePoints.length + hits.flashcards.length + hits.quizzes.length;
+      hits.knowledgePoints.length +
+      hits.flashcards.length +
+      hits.quizzes.length +
+      materialHits.length;
 
     if (totalHits === 0) {
       this.searchDropdownEl.appendChild(
@@ -469,6 +484,35 @@ export class FinDeckApp {
         this.searchDropdownEl.appendChild(btn);
       }
     }
+
+    if (materialHits.length > 0) {
+      this.searchDropdownEl.appendChild(
+        el('div', {
+          className: 'search-group-title',
+          text: pickLangText(lang, '资料分析 Materials', 'Materials & Analysis'),
+        })
+      );
+      for (const h of materialHits.slice(0, 5)) {
+        const btn = el('button', { className: 'search-hit-btn', attrs: { type: 'button' } });
+        btn.appendChild(
+          el('span', {
+            className: 'search-hit-title',
+            text: h.item.title,
+          })
+        );
+        btn.appendChild(
+          el('span', {
+            className: 'search-hit-meta',
+            text: `${h.item.format.toUpperCase()} · ${h.item.fileName}`,
+          })
+        );
+        btn.addEventListener('click', () => {
+          this.searchInputEl.value = '';
+          this.store.jumpToMaterial(h.item.id);
+        });
+        this.searchDropdownEl.appendChild(btn);
+      }
+    }
   }
 
   render(): void {
@@ -489,6 +533,9 @@ export class FinDeckApp {
       ui.cardsQueueMode,
       ui.quizModFilter,
       ui.quizWrongOnly,
+      ui.materialsModFilter,
+      ui.materialsFormatFilter,
+      ui.selectedMaterialId,
       ui.highlightedKpId,
       this.store.getJumpNonce(),
       this.store.getMutationRevision(),
@@ -500,12 +547,18 @@ export class FinDeckApp {
     }
     this.lastStageKey = stageKey;
 
+    if (ui.activeTab !== 'materials') {
+      this.materialsView.dispose();
+    }
+
     if (ui.activeTab === 'notes') {
       this.notesView.render(this.stageEl);
     } else if (ui.activeTab === 'cards') {
       this.cardsView.render(this.stageEl);
     } else if (ui.activeTab === 'quiz') {
       this.quizView.render(this.stageEl);
+    } else if (ui.activeTab === 'materials') {
+      this.materialsView.render(this.stageEl);
     } else {
       this.toolsView.render(this.stageEl);
     }

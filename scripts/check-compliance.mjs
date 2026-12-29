@@ -57,7 +57,7 @@ const GENERIC_RULES = [
     id: 'secret-api-key',
     description: 'Potential API key or access token',
     regex:
-      /(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,})/,
+      /(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,}|sb_secret_[A-Za-z0-9_-]{16,})/,
   },
   {
     id: 'secret-private-key',

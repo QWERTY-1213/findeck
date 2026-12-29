@@ -1,0 +1,92 @@
+name: Deploy FinDeck to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify public Supabase variable is not a secret key
+        env:
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          node -e '
+            const key = (process.env.VITE_SUPABASE_ANON_KEY || "").trim();
+            if (!key) process.exit(0);
+            if (/^sb_secret_/i.test(key)) {
+              console.error("FATAL: VITE_SUPABASE_ANON_KEY must NOT be a sb_secret_ key.");
+              process.exit(1);
+            }
+            const parts = key.split(".");
+            if (parts.length === 3) {
+              try {
+                const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+                if (payload && payload.role === "service_role") {
+                  console.error("FATAL: VITE_SUPABASE_ANON_KEY must NOT be a service_role JWT.");
+                  process.exit(1);
+                }
+              } catch {}
+            }
+          '
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit & acceptance tests
+        run: npm test
+
+      - name: Run compliance scan
+        run: npm run check:compliance
+
+      - name: Build production bundle
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_FUNCTION_NAME: ${{ vars.VITE_SUPABASE_FUNCTION_NAME }}
+        run: npm run build
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

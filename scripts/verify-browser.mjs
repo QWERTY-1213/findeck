@@ -514,6 +514,65 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     `Tools desktop horizontal overflow: ${toolsCheck.scrollWidth} > ${toolsCheck.innerWidth}`
   );
 
+  // 8b. Materials & Analysis Tab (Upload .md -> Auto-Analysis -> Publish -> Dual-Pane Verify)
+  await cdp.evaluate(switchTabScript('materials', '资料|Materials|Docs'));
+  const materialsCheck = await cdp.evaluate(`
+    const openBtn = document.querySelector('[data-action="toggle-upload-panel"]');
+    if (!openBtn) return { ok: false, reason: 'Upload toggle button missing' };
+    openBtn.click();
+    await new Promise((r) => setTimeout(r, 120));
+
+    const fileInput = document.querySelector('input[data-input="material-file"]');
+    if (!fileInput) return { ok: false, reason: 'Material file input missing' };
+
+    const sampleMd = [
+      '# 期权平价与 BSM 核心速查',
+      '',
+      '## 一、无套利平价关系',
+      '核心本质：欧式看涨看跌平价（Put-Call Parity）把衍生品定价与标的资产价格锁死。',
+      'c + K * e^(-r * T) = p + S',
+      '',
+      '## 二、考场避坑',
+      '注意误区：风险中性定价绝不使用股票预期收益率 μ。',
+    ].join('\\n');
+
+    const dt = new DataTransfer();
+    dt.items.add(new File([sampleMd], 'bsm-parity-demo.md', { type: 'text/markdown' }));
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 250));
+
+    const publishBtn = document.querySelector('[data-action="publish-material"]');
+    if (!publishBtn) return { ok: false, reason: 'Publish button did not render after file parse' };
+    publishBtn.click();
+    await new Promise((r) => setTimeout(r, 300));
+
+    const analysisPane = document.querySelector('[data-pane="analysis"]');
+    const originalPane = document.querySelector('[data-pane="original"]');
+    const analysisText = analysisPane?.innerText || '';
+    const originalText = originalPane?.innerText || '';
+
+    return {
+      ok:
+        Boolean(analysisPane) &&
+        Boolean(originalPane) &&
+        /Put-Call Parity/.test(analysisText) &&
+        /无套利平价关系/.test(originalText),
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  `);
+  assert(
+    materialsCheck.ok,
+    `Materials upload & dual-pane analysis verification failed: ${JSON.stringify(materialsCheck)}`
+  );
+  assert(
+    materialsCheck.scrollWidth <= materialsCheck.innerWidth,
+    `Materials desktop horizontal overflow: ${materialsCheck.scrollWidth} > ${materialsCheck.innerWidth}`
+  );
+  const desktopMaterialsShot = path.join(shotDir, 'desktop-materials.png');
+  await cdp.screenshot(desktopMaterialsShot);
+
   // 9. Mobile Viewport (390x844) Light & Dark Checks across Tabs
   await cdp.setViewport(390, 844, true);
   await cdp.evaluate(switchTabScript('notes', '笔记|Notes|知识'));
@@ -552,8 +611,32 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   const mobileDarkShot = path.join(shotDir, 'mobile-dark.png');
   await cdp.screenshot(mobileDarkShot);
 
+  // Mobile Dark Materials check
+  await cdp.evaluate(switchTabScript('materials', '资料|Materials|Docs'));
+  const mobileMaterialsOverflow = await cdp.evaluate(`
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      hasReader: Boolean(document.querySelector('[data-pane="analysis"]')),
+    };
+  `);
+  assert(
+    mobileMaterialsOverflow.hasReader &&
+      mobileMaterialsOverflow.scrollWidth <= mobileMaterialsOverflow.innerWidth,
+    `Mobile Materials check failed: ${JSON.stringify(mobileMaterialsOverflow)}`
+  );
+  const mobileMaterialsShot = path.join(shotDir, 'mobile-materials.png');
+  await cdp.screenshot(mobileMaterialsShot);
+
   return {
-    screenshots: [desktopLightShot, desktopDarkShot, mobileLightShot, mobileDarkShot],
+    screenshots: [
+      desktopLightShot,
+      desktopDarkShot,
+      desktopMaterialsShot,
+      mobileLightShot,
+      mobileDarkShot,
+      mobileMaterialsShot,
+    ],
   };
 }
 

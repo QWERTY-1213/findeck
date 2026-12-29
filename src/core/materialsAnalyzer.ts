@@ -1,0 +1,408 @@
+import type {
+  MaterialAnalysis,
+  MaterialFlashcardDraft,
+  MaterialFormat,
+  MaterialGlossaryItem,
+  MaterialHeading,
+  MaterialModuleTag,
+} from '../data/materialsTypes';
+import type { ModuleId } from '../data/types';
+import { slugifyHeading } from './markdown';
+
+const ALLOWED_MODULE_TAGS = new Set<MaterialModuleTag>([
+  'general',
+  'm1',
+  'm2',
+  'm3',
+  'm4',
+  'm5',
+  'm6',
+]);
+
+const MODULE_KEYWORDS: Record<ModuleId, RegExp[]> = {
+  m1: [
+    /交易所|场外|otc|银行|道德风险|存款保险|隔离墙|chinese wall|对冲基金|2-and-20|高水位|hwm|公募|封闭式|开放式/i,
+  ],
+  m2: [
+    /保证金|初始保证金|维持保证金|变动保证金|逐日盯市|mark-to-market|margin call|限价单|市价单|止损单|基差|交割|ctd|最便宜可交割/i,
+  ],
+  m3: [
+    /远期|期货|持有成本|便利收益|convenience yield|contango|backwardation|利率平价|irp|抛补套利|cia|调\s*beta|交叉套保|最小方差/i,
+  ],
+  m4: [
+    /期权|看涨|看跌|bsm|black-scholes|平价|put-call parity|delta|gamma|vega|theta|rho|美式|欧式|隐含波动率|二叉树/i,
+  ],
+  m5: [
+    /互换|swap|利率互换|货币互换|信用违约互换|cds|证券化|mbs|提前偿付|cpr|psa|保险|偿付能力|再保险/i,
+  ],
+  m6: [
+    /中央对手方|ccp|违约瀑布|default waterfall|违约基金|顺周期|procyclical|逼空|short squeeze|金属所|lme|g20|系统性风险/i,
+  ],
+};
+
+const ESSENCE_SIGNAL_RE =
+  /(?:核心|本质|定义|结论|原则|机制|关键|综上|是指|意味着|决定|取决于|核心区别|core|essence|defined as|therefore|key takeaway|fundamental|in summary|determines)/i;
+
+const PITFALL_SIGNAL_RE =
+  /(?:陷阱|易错|误区|注意|切忌|绝不|并非|不等于|不等同|区别于|反直觉|常见错|pitfall|trap|caveat|common mistake|do not confuse|unlike|never|excluding)/i;
+
+const FORMULA_SIGNAL_RE =
+  /(?:[A-Za-z][A-Za-z0-9_*^()]{0,12}\s*=\s*[^=\s].{2,}|e\^\(?-?[a-z0-9+* -]+\)?|N\(d[12]\)|Δ|Γ|σ|β\*|∂|∑|≤|≥|IRP|BSM|HWM|IM\b|MM\b|VM\b)/;
+
+function classifyModule(text: string): MaterialModuleTag {
+  let bestMod: MaterialModuleTag = 'general';
+  let bestScore = 0;
+
+  for (const [mod, patterns] of Object.entries(MODULE_KEYWORDS) as Array<[ModuleId, RegExp[]]>) {
+    let score = 0;
+    for (const pat of patterns) {
+      const globalRe = new RegExp(pat.source, 'gi');
+      const matches = text.match(globalRe);
+      if (matches) score += matches.length;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestMod = mod;
+    }
+  }
+
+  return bestScore >= 2 ? bestMod : 'general';
+}
+
+function inferOutlineFromText(text: string): MaterialHeading[] {
+  const headings: MaterialHeading[] = [];
+  const lines = text.split(/\r?\n/);
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.length > 90) continue;
+
+    const mdMatch = /^(#{1,4})\s+(.+)$/.exec(line);
+    if (mdMatch) {
+      const level = mdMatch[1].length as 1 | 2 | 3 | 4;
+      const clean = mdMatch[2].replace(/[*_`]/g, '').trim();
+      if (clean) {
+        headings.push({ level, text: clean, anchor: slugifyHeading(clean, headings.length) });
+      }
+      continue;
+    }
+
+    if (/^(?:第[一二三四五六七八九十\d]+[章节部分讲]|Chapter\s+\d+|Module\s+\d+|Part\s+\d+|[一二三四五六七八九十]+、)/i.test(line)) {
+      headings.push({
+        level: 2,
+        text: line,
+        anchor: slugifyHeading(line, headings.length),
+      });
+      continue;
+    }
+
+    if (/^\d+\.\d*\s+\S/.test(line) && !/[。！？.!?]$/.test(line)) {
+      headings.push({
+        level: 3,
+        text: line,
+        anchor: slugifyHeading(line, headings.length),
+      });
+    }
+
+    if (headings.length >= 24) break;
+  }
+
+  return headings;
+}
+
+/**
+ * ES2015-safe sentence splitter (avoids ES2018 lookbehind for older Mini Program runtimes).
+ */
+function splitSentencesEs2015(line: string): string[] {
+  const out: string[] = [];
+  let buf = '';
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    buf += ch;
+    if (ch === '。' || ch === '！' || ch === '？' || ch === ';' || ch === '；' || ch === '!' || ch === '?') {
+      const trimmed = buf.trim();
+      if (trimmed.length >= 12) out.push(trimmed);
+      buf = '';
+    } else if (ch === '.' && (i + 1 >= line.length || /\s/.test(line[i + 1]))) {
+      const trimmed = buf.trim();
+      if (trimmed.length >= 12) out.push(trimmed);
+      buf = '';
+    }
+  }
+  const rest = buf.trim();
+  if (rest.length >= 12) out.push(rest);
+  return out;
+}
+
+function splitCandidateSentences(text: string): string[] {
+  const lines = text
+    .replace(/```[\s\S]*?```/g, '\n')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^[\s#>*\-•·\d.)]+/, '').trim())
+    .filter((l) => l.length >= 12);
+
+  const sentences: string[] = [];
+  for (const line of lines) {
+    if (line.length <= 160) {
+      sentences.push(line);
+    } else {
+      sentences.push(...splitSentencesEs2015(line));
+    }
+  }
+  return sentences;
+}
+
+function deduplicateClean(items: string[], maxCount: number): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const clean = item.replace(/\s+/g, ' ').trim();
+    if (!clean || clean.length < 8) continue;
+    const clipped = clean.slice(0, 240);
+    const key = clipped.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clipped);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+function extractBilingualGlossary(text: string): MaterialGlossaryItem[] {
+  const items: MaterialGlossaryItem[] = [];
+  const seen = new Set<string>();
+
+  const zhEnRe = /([\u4e00-\u9fff]{2,12})\s*[（(]\s*([A-Za-z][A-Za-z0-9\s/-]{2,42})\s*[）)]/g;
+  let m: RegExpExecArray | null;
+  while ((m = zhEnRe.exec(text)) !== null) {
+    const termZh = m[1].trim();
+    const termEn = m[2].trim();
+    const key = `${termZh}|${termEn.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const start = Math.max(0, m.index - 20);
+    const end = Math.min(text.length, m.index + m[0].length + 90);
+    items.push({
+      termZh,
+      termEn,
+      definition: text.slice(start, end).replace(/\s+/g, ' ').trim(),
+    });
+    if (items.length >= 10) break;
+  }
+
+  if (items.length < 10) {
+    const enZhRe = /([A-Za-z][A-Za-z0-9\s/-]{2,36})\s*[（(]\s*([\u4e00-\u9fff]{2,14})\s*[）)]/g;
+    while ((m = enZhRe.exec(text)) !== null) {
+      const termEn = m[1].trim();
+      const termZh = m[2].trim();
+      const key = `${termZh}|${termEn.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const start = Math.max(0, m.index - 15);
+      const end = Math.min(text.length, m.index + m[0].length + 90);
+      items.push({
+        termZh,
+        termEn,
+        definition: text.slice(start, end).replace(/\s+/g, ' ').trim(),
+      });
+      if (items.length >= 10) break;
+    }
+  }
+
+  return items;
+}
+
+function buildFlashcardDrafts(
+  outline: MaterialHeading[],
+  keyPoints: string[],
+  pitfalls: string[],
+  glossary: MaterialGlossaryItem[]
+): MaterialFlashcardDraft[] {
+  const drafts: MaterialFlashcardDraft[] = [];
+
+  for (const g of glossary.slice(0, 2)) {
+    drafts.push({
+      q: `解释术语：${g.termZh}（${g.termEn}）`,
+      a: g.definition,
+    });
+  }
+
+  for (const p of pitfalls.slice(0, 2)) {
+    drafts.push({
+      q: `考场避坑辨析：关于「${p.slice(0, 24)}${p.length > 24 ? '…' : ''}」最容易踩什么坑？`,
+      a: p,
+    });
+  }
+
+  for (let idx = 0; idx < Math.min(2, keyPoints.length); idx += 1) {
+    const headingHint = outline[idx]?.text ?? `核心要点 #${idx + 1}`;
+    drafts.push({
+      q: `请复述「${headingHint}」的核心结论与逻辑：`,
+      a: keyPoints[idx],
+    });
+  }
+
+  return drafts.slice(0, 6);
+}
+
+/**
+ * Defensively normalize untrusted/partial analysis payloads from storage or cloud APIs.
+ */
+export function normalizeMaterialAnalysis(raw: unknown): MaterialAnalysis {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+
+  const strArray = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+
+  const outline: MaterialHeading[] = Array.isArray(obj.outline)
+    ? obj.outline
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        .map((h, idx) => {
+          const lv = Number(h.level);
+          const level = (lv >= 1 && lv <= 4 ? lv : 2) as 1 | 2 | 3 | 4;
+          const text = typeof h.text === 'string' ? h.text.trim() : '';
+          const anchor =
+            typeof h.anchor === 'string' && h.anchor.trim()
+              ? h.anchor.trim()
+              : slugifyHeading(text, idx);
+          return { level, text, anchor };
+        })
+        .filter((h) => h.text.length > 0)
+    : [];
+
+  const glossary: MaterialGlossaryItem[] = Array.isArray(obj.glossary)
+    ? obj.glossary
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        .map((g) => ({
+          termZh: typeof g.termZh === 'string' ? g.termZh : '',
+          termEn: typeof g.termEn === 'string' ? g.termEn : '',
+          definition: typeof g.definition === 'string' ? g.definition : '',
+        }))
+        .filter((g) => g.termZh.length > 0 || g.termEn.length > 0)
+    : [];
+
+  const flashcardDrafts: MaterialFlashcardDraft[] = Array.isArray(obj.flashcardDrafts)
+    ? obj.flashcardDrafts
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        .map((c) => ({
+          q: typeof c.q === 'string' ? c.q : '',
+          a: typeof c.a === 'string' ? c.a : '',
+        }))
+        .filter((c) => c.q.length > 0 && c.a.length > 0)
+    : [];
+
+  const suggestedRaw = String(obj.suggestedModule ?? 'general') as MaterialModuleTag;
+  const suggestedModule: MaterialModuleTag = ALLOWED_MODULE_TAGS.has(suggestedRaw)
+    ? suggestedRaw
+    : 'general';
+
+  return {
+    summary: typeof obj.summary === 'string' ? obj.summary : '',
+    charCount: Math.max(0, Math.floor(Number(obj.charCount) || 0)),
+    wordCount: Math.max(0, Math.floor(Number(obj.wordCount) || 0)),
+    estimatedReadMinutes: Math.max(1, Math.floor(Number(obj.estimatedReadMinutes) || 1)),
+    bilingualRatio: Math.max(0, Math.min(1, Number(obj.bilingualRatio) || 0)),
+    suggestedModule,
+    outline,
+    keyPoints: strArray(obj.keyPoints),
+    formulas: strArray(obj.formulas),
+    pitfalls: strArray(obj.pitfalls),
+    glossary,
+    flashcardDrafts,
+    extractionWarning:
+      typeof obj.extractionWarning === 'string' && obj.extractionWarning.trim()
+        ? obj.extractionWarning
+        : undefined,
+  };
+}
+
+/**
+ * Deterministic, zero-cost, offline-capable structured material analyzer.
+ * 100% pure ES2015-safe TypeScript with zero browser globals.
+ */
+export function analyzeMaterialContent(input: {
+  fileName: string;
+  format: MaterialFormat;
+  text: string;
+  headings?: MaterialHeading[];
+  warning?: string;
+}): MaterialAnalysis {
+  const text = input.text.replace(/\r\n?/g, '\n').trim();
+  const charCount = text.replace(/\s+/g, '').length;
+  const enWords = (text.match(/[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*/g) ?? []).length;
+  const zhChars = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  const wordCount = zhChars + enWords;
+  const estimatedReadMinutes = Math.max(1, Math.ceil(wordCount / 280));
+  const bilingualRatio =
+    wordCount > 0
+      ? Math.min(1, Math.round(((Math.min(zhChars, enWords) * 2) / wordCount) * 100) / 100)
+      : 0;
+
+  const outline =
+    input.headings && input.headings.length > 0
+      ? input.headings.slice(0, 24)
+      : inferOutlineFromText(text);
+
+  const sentences = splitCandidateSentences(text);
+  const narrativeSentences = sentences.filter((s) => s.length >= 18 && !/^\|.*\|$/.test(s));
+  const summaryParts = narrativeSentences.slice(0, 3);
+  const summary =
+    summaryParts.length > 0
+      ? summaryParts.join(' ').slice(0, 320)
+      : input.warning
+        ? '已导入原文件，当前可在线查看或下载原件；建议在此补充人工摘要以便检索与复习。'
+        : `已收录资料《${input.fileName}》（${input.format.toUpperCase()}），可在原文件视图查阅完整内容。`;
+
+  const scoredKeyPoints = sentences
+    .filter((s) => s.length >= 16 && s.length <= 240 && !/^\|.*\|$/.test(s))
+    .map((s, idx) => {
+      let score = 0;
+      if (ESSENCE_SIGNAL_RE.test(s)) score += 3;
+      if (/[:：]/.test(s)) score += 1;
+      if (FORMULA_SIGNAL_RE.test(s)) score += 1;
+      if (idx < 10) score += 0.5;
+      return { s, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .map((x) => x.s);
+
+  const keyPoints = deduplicateClean(
+    scoredKeyPoints.length > 0 ? scoredKeyPoints : narrativeSentences,
+    8
+  );
+
+  const rawFormulaLines = text
+    .split('\n')
+    .map((l) => l.replace(/^[\s>*\-•`]+/, '').replace(/`+$/g, '').trim())
+    .filter((l) => l.length >= 6 && l.length <= 180 && FORMULA_SIGNAL_RE.test(l));
+  const formulas = deduplicateClean(rawFormulaLines, 8);
+
+  const rawPitfalls = sentences.filter((s) => PITFALL_SIGNAL_RE.test(s));
+  const pitfalls = deduplicateClean(rawPitfalls, 6);
+
+  const glossary = extractBilingualGlossary(text);
+  const flashcardDrafts = buildFlashcardDrafts(outline, keyPoints, pitfalls, glossary);
+  const suggestedModule = classifyModule(`${input.fileName}\n${text}`);
+
+  return {
+    summary,
+    charCount,
+    wordCount,
+    estimatedReadMinutes,
+    bilingualRatio,
+    suggestedModule,
+    outline,
+    keyPoints,
+    formulas,
+    pitfalls,
+    glossary,
+    flashcardDrafts,
+    extractionWarning: input.warning,
+  };
+}

@@ -193,3 +193,13 @@ const hits = searchCurriculum('Put-Call Parity', {
 ## 5. Step 4: Verify Adapter Behavior in Vitest
 
 Before building in WeChat DevTools, unit-test `MiniProgramStorageAdapter` inside `tests/unit/` by stubbing `globalThis.wx` in Node/Vitest to confirm quota failures, missing keys, and legacy JSON parsing behave identically to `WebLocalStorageAdapter`.
+
+
+---
+
+## 6. Reusing Cloud Materials & Analysis (`MaterialsRepository`)
+
+Because `src/core/fileParsers.ts`, `src/core/materialsAnalyzer.ts`, and `src/core/markdown.ts` are 100% DOM-free and `src/data/materialsTypes.ts` defines the platform-agnostic `MaterialsRepository` port:
+
+- **Shared Cloud Backend**: The Supabase Edge Function (`cloud/supabase/functions/findeck-materials/index.ts`) works identically from a WeChat Mini Program via `wx.request` (`GET /materials` with `x-passcode`) and `wx.downloadFile` + `wx.openDocument` (native WeChat preview for `.pdf` and `.docx` files!).
+- **Swap to WeChat CloudBase Anytime**: Alternatively, implement `MaterialsRepository` against `wx.cloud.database()` and `wx.cloud.uploadFile()` without touching any parsing or analysis code.

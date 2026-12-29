@@ -5,13 +5,13 @@
 **Bilingual Financial Markets, Derivatives & Risk Management Interactive Workbench**  
 **双语金融市场、衍生品与风险管理交互式研习工作台**
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-9A3F25?style=flat-square)](https://qwerty-1213.github.io/findeck/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square)](#architecture)
 [![Zero Runtime Deps](https://img.shields.io/badge/Runtime%20Deps-0-256445?style=flat-square)](#architecture)
-[![Bundle Size](https://img.shields.io/badge/Gzip%20Bundle-%3C80%20KB-9A3F25?style=flat-square)](#quickstart)
 [![Offline First](https://img.shields.io/badge/Offline--First-100%25-1B4965?style=flat-square)](#key-capabilities)
 [![License: MIT](https://img.shields.io/badge/License-MIT-4E4840?style=flat-square)](./LICENSE)
 
-[English](#english-overview) · [中文简介](#中文简介) · [Architecture](./docs/ARCHITECTURE.md) · [Mini Program Guide](./docs/MINI_PROGRAM_MIGRATION.md) · [Contributing](./docs/CONTRIBUTING.md)
+[Live App](https://qwerty-1213.github.io/findeck/) · [English](#english-overview) · [中文简介](#中文简介) · [Architecture](./docs/ARCHITECTURE.md) · [Cloud Sync Setup](./docs/CLOUD_SETUP.md) · [Mini Program Guide](./docs/MINI_PROGRAM_MIGRATION.md) · [Contributing](./docs/CONTRIBUTING.md)
 
 </div>
 
@@ -51,7 +51,12 @@ Instead of passive slide reading, FinDeck unifies **structured bilingual knowled
    - Explicit boundary validation (`T <= 0`, `σ <= 0`, `F·M <= 0`, `NaN` / `Infinity` guards) with zero unhandled runtime exceptions.
    - Live SVG Payoff/BSM Value curves and Daily Margin Equity trajectories.
 
-5. **Cross-Cutting Precision Workbench**
+5. **Materials & Structured Analysis Workbench (`materials`) — Original File + Zero-Cost Analysis + Optional Cloud Sync**
+   - Upload `.md`, `.pdf`, `.docx`, `.html`, or `.txt` files (up to 15 MB) with zero external runtime dependencies.
+   - **Dual-Pane Reader**: Inspect the **original file preview & download** (XSS-safe Markdown/DOCX rendering, strict `sandbox=""` HTML iframe, native PDF viewer) side-by-side with **deterministic zero-cost structured analysis** (heading outline, executive summary, key takeaways, extracted formulas, exam pitfalls, bilingual glossary, and interactive flashcard drafts — all editable before publishing).
+   - **Local + Supabase Cloud Sync**: Works offline out of the box via IndexedDB, and connects in 3 minutes to **Supabase Free Tier** (`cloud/supabase/`) for real-time phone-to-phone sharing with optional **Passcode-Protected Private Materials** (`docs/CLOUD_SETUP.md`).
+
+6. **Cross-Cutting Precision Workbench**
    - **3-Mode Bilingual Switch**: `中文` / `双语 (Bilingual)` / `EN Terms`, persisted locally.
    - **Dual Editorial Themes**: *Archival Paper & Ink* (Light) and *Deep Slate Trading Desk* (Dark).
    - **Global Instant Search (`/`)**: Real-time cross-search across KPs, flashcards, and quizzes.

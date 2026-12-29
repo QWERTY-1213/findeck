@@ -1,3 +1,11 @@
+import {
+  clearCloudConfig,
+  loadCloudConfig,
+  LocalIndexedDBMaterialsAdapter,
+  saveCloudConfig,
+  SupabaseMaterialsAdapter,
+  validateCloudConfig,
+} from '../adapters/materials';
 import { WebLocalStorageAdapter } from '../adapters/storage';
 import {
   createDefaultProgress,
@@ -11,6 +19,16 @@ import { gradeQuizAnswer } from '../core/quiz';
 import { createInitialCardState, rateCard } from '../core/sm2';
 import type { DeckQueueMode } from '../core/sm2';
 import type {
+  CloudBackendConfig,
+  MaterialFilePayload,
+  MaterialFormat,
+  MaterialModuleTag,
+  MaterialRecord,
+  MaterialsRepository,
+  MaterialUpdatePatch,
+  MaterialUploadInput,
+} from '../data/materialsTypes';
+import type {
   LangMode,
   ModuleId,
   QuizQuestion,
@@ -20,7 +38,7 @@ import type {
   UserProgressState,
 } from '../data/types';
 
-export type WorkspaceTab = 'notes' | 'cards' | 'quiz' | 'tools';
+export type WorkspaceTab = 'notes' | 'cards' | 'quiz' | 'tools' | 'materials';
 
 export interface UiSessionState {
   activeTab: WorkspaceTab;
@@ -32,9 +50,36 @@ export interface UiSessionState {
   quizWrongOnly: boolean;
   searchQuery: string;
   highlightedKpId: string | null;
+  materialsModFilter: MaterialModuleTag | 'all';
+  materialsFormatFilter: MaterialFormat | 'all';
+  selectedMaterialId: string | null;
+}
+
+export interface MaterialsRuntimeState {
+  mode: 'cloud' | 'local';
+  items: MaterialRecord[];
+  loading: boolean;
+  error: string | null;
+  activePasscode: string;
+  hasAdminToken: boolean;
+  cloudConfig: CloudBackendConfig | null;
 }
 
 export type StoreListener = () => void;
+
+function readEnvCloudDefaults(): {
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
+  functionName?: string;
+} {
+  const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  if (!metaEnv) return {};
+  return {
+    supabaseUrl: metaEnv.VITE_SUPABASE_URL,
+    supabaseAnonKey: metaEnv.VITE_SUPABASE_ANON_KEY,
+    functionName: metaEnv.VITE_SUPABASE_FUNCTION_NAME || 'findeck-materials',
+  };
+}
 
 export class AppStore {
   private readonly storage: StorageAdapter;
@@ -45,7 +90,24 @@ export class AppStore {
   private mutationRevision = 0;
   private jumpNonce = 0;
 
-  constructor(storage: StorageAdapter = new WebLocalStorageAdapter()) {
+  private readonly localMaterialsRepo: MaterialsRepository;
+  private materialsRepo: MaterialsRepository;
+  private cloudConfig: CloudBackendConfig | null = null;
+  private materialsList: MaterialRecord[] = [];
+  private materialsLoading = false;
+  private materialsLoadedOnce = false;
+  private lastRefreshFailedAt = 0;
+  private materialsError: string | null = null;
+  // Kept strictly in JS memory (never written to localStorage or sessionStorage)
+  private activePasscode = '';
+  private adminToken = '';
+  private refreshSeq = 0;
+  private detailSeq = 0;
+
+  constructor(
+    storage: StorageAdapter = new WebLocalStorageAdapter(),
+    customLocalMaterialsRepo?: MaterialsRepository
+  ) {
     this.storage = storage;
     const rawV2 = this.storage.getItem(STORAGE_KEY);
     const rawLegacy = rawV2 ? null : this.storage.getItem(LEGACY_STORAGE_KEY);
@@ -63,7 +125,24 @@ export class AppStore {
       quizWrongOnly: false,
       searchQuery: '',
       highlightedKpId: null,
+      materialsModFilter: 'all',
+      materialsFormatFilter: 'all',
+      selectedMaterialId: null,
     };
+
+    this.localMaterialsRepo = customLocalMaterialsRepo ?? new LocalIndexedDBMaterialsAdapter();
+    this.cloudConfig = loadCloudConfig(this.storage, readEnvCloudDefaults());
+    if (this.cloudConfig) {
+      try {
+        this.materialsRepo = new SupabaseMaterialsAdapter(this.cloudConfig);
+      } catch {
+        this.cloudConfig = null;
+        this.materialsRepo = this.localMaterialsRepo;
+      }
+    } else {
+      this.materialsRepo = this.localMaterialsRepo;
+    }
+
     this.applyThemeToDocument();
   }
 
@@ -119,11 +198,256 @@ export class AppStore {
     return this.jumpNonce;
   }
 
+  getMaterialsState(): MaterialsRuntimeState {
+    return {
+      mode: this.materialsRepo.mode,
+      items: this.materialsList,
+      loading: this.materialsLoading,
+      error: this.materialsError,
+      activePasscode: this.activePasscode,
+      hasAdminToken: this.adminToken.trim().length > 0,
+      cloudConfig: this.cloudConfig,
+    };
+  }
+
+  getAdminToken(): string {
+    return this.adminToken;
+  }
+
+  setAdminToken(token: string, silent = false): void {
+    this.adminToken = token.trim();
+    if (!silent) {
+      this.mutationRevision += 1;
+      this.notify();
+    }
+  }
+
+  async ensureMaterialsLoaded(): Promise<void> {
+    if (this.materialsLoadedOnce || this.materialsLoading) return;
+    if (this.lastRefreshFailedAt > 0 && Date.now() - this.lastRefreshFailedAt < 30_000) {
+      return;
+    }
+    await this.refreshMaterials();
+  }
+
+  async setPasscode(passcode: string): Promise<void> {
+    this.activePasscode = passcode.trim();
+    this.materialsList = [];
+    this.ui = { ...this.ui, selectedMaterialId: null };
+    await this.refreshMaterials();
+  }
+
+  async refreshMaterials(): Promise<void> {
+    const seq = ++this.refreshSeq;
+    const targetRepo = this.materialsRepo;
+    this.materialsLoading = true;
+    this.materialsError = null;
+    this.mutationRevision += 1;
+    this.notify();
+
+    try {
+      const items = await targetRepo.listMaterials({
+        passcode: this.activePasscode || undefined,
+        adminToken: targetRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
+      });
+      if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
+
+      this.materialsList = items;
+      this.materialsLoadedOnce = true;
+      this.lastRefreshFailedAt = 0;
+      if (
+        this.ui.selectedMaterialId &&
+        !items.some((m) => m.id === this.ui.selectedMaterialId)
+      ) {
+        this.ui = { ...this.ui, selectedMaterialId: items[0]?.id ?? null };
+      } else if (!this.ui.selectedMaterialId && items.length > 0) {
+        this.ui = { ...this.ui, selectedMaterialId: items[0].id };
+      }
+      this.materialsError = null;
+    } catch (err) {
+      if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
+      this.materialsList = [];
+      this.lastRefreshFailedAt = Date.now();
+      this.ui = { ...this.ui, selectedMaterialId: null };
+      this.materialsError = err instanceof Error ? err.message : '加载资料列表失败。';
+    } finally {
+      if (seq === this.refreshSeq) {
+        this.materialsLoading = false;
+        this.mutationRevision += 1;
+        this.notify();
+      }
+    }
+  }
+
+  async loadMaterialDetail(id: string): Promise<MaterialRecord | null> {
+    const existing = this.materialsList.find((m) => m.id === id);
+    if (existing?.rawTextLoaded) return existing;
+    const targetRepo = this.materialsRepo;
+    if (!targetRepo.getMaterialDetail) return existing ?? null;
+
+    const seq = ++this.detailSeq;
+    const detail = await targetRepo.getMaterialDetail(id, {
+      passcode: this.activePasscode || undefined,
+      adminToken: targetRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
+    });
+    if (seq !== this.detailSeq || targetRepo !== this.materialsRepo || !detail) {
+      return detail;
+    }
+    this.materialsList = this.materialsList.map((m) => (m.id === id ? detail : m));
+    this.mutationRevision += 1;
+    this.notify();
+    return detail;
+  }
+
+  async uploadMaterial(
+    input: MaterialUploadInput,
+    overrideAdminToken?: string
+  ): Promise<MaterialRecord> {
+    if (overrideAdminToken !== undefined) {
+      this.adminToken = overrideAdminToken.trim();
+    }
+    const created = await this.materialsRepo.uploadMaterial(input, {
+      adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
+    });
+    // Ensure newly published private material remains visible immediately
+    if (input.visibility === 'private' && input.passcode?.trim()) {
+      this.activePasscode = input.passcode.trim();
+    }
+    this.ui = {
+      ...this.ui,
+      activeTab: 'materials',
+      selectedMaterialId: created.id,
+      materialsModFilter: 'all',
+      materialsFormatFilter: 'all',
+    };
+    await this.refreshMaterials();
+    return created;
+  }
+
+  async updateMaterial(id: string, patch: MaterialUpdatePatch): Promise<MaterialRecord> {
+    const updated = await this.materialsRepo.updateMaterial(id, patch, {
+      adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
+    });
+    if (patch.visibility === 'private' && patch.passcode?.trim()) {
+      this.activePasscode = patch.passcode.trim();
+    }
+    await this.refreshMaterials();
+    return updated;
+  }
+
+  async deleteMaterial(id: string): Promise<void> {
+    await this.materialsRepo.deleteMaterial(id, {
+      adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
+    });
+    if (this.ui.selectedMaterialId === id) {
+      this.ui = { ...this.ui, selectedMaterialId: null };
+    }
+    await this.refreshMaterials();
+  }
+
+  async getMaterialFileBytes(id: string): Promise<MaterialFilePayload | null> {
+    return this.materialsRepo.getFileBytes(id, {
+      passcode: this.activePasscode || undefined,
+      adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
+    });
+  }
+
+  async configureCloudBackend(
+    raw: Partial<CloudBackendConfig>,
+    pendingAdminToken?: string
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const valid = validateCloudConfig(raw);
+    if (!valid.ok) return valid;
+
+    try {
+      const nextRepo = new SupabaseMaterialsAdapter(valid.config);
+      // Verify connectivity WITHOUT transmitting adminToken to an unverified URL
+      const items = await nextRepo.listMaterials({
+        passcode: this.activePasscode || undefined,
+      });
+
+      this.refreshSeq += 1;
+      this.cloudConfig = valid.config;
+      this.materialsRepo = nextRepo;
+      saveCloudConfig(this.storage, valid.config);
+      if (pendingAdminToken !== undefined) {
+        this.adminToken = pendingAdminToken.trim();
+      }
+      this.materialsList = items;
+      this.materialsLoadedOnce = true;
+      this.lastRefreshFailedAt = 0;
+      this.materialsError = null;
+      this.ui = { ...this.ui, selectedMaterialId: items[0]?.id ?? null };
+      this.mutationRevision += 1;
+      this.notify();
+
+      // If author supplied an adminToken, refresh once with admin view after URL is verified
+      if (this.adminToken) {
+        await this.refreshMaterials();
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : '无法连接 Supabase 云端接口，请检查配置。',
+      };
+    }
+  }
+
+  async disconnectCloudBackend(): Promise<void> {
+    clearCloudConfig(this.storage);
+    this.cloudConfig = null;
+    this.adminToken = '';
+    this.activePasscode = '';
+    this.materialsLoadedOnce = false;
+    this.lastRefreshFailedAt = 0;
+    this.materialsRepo = this.localMaterialsRepo;
+    this.materialsList = [];
+    this.ui = { ...this.ui, selectedMaterialId: null };
+    await this.refreshMaterials();
+  }
+
+  setMaterialsFilter(
+    mod: MaterialModuleTag | 'all',
+    format: MaterialFormat | 'all' = this.ui.materialsFormatFilter
+  ): void {
+    this.ui = {
+      ...this.ui,
+      materialsModFilter: mod,
+      materialsFormatFilter: format,
+    };
+    this.mutationRevision += 1;
+    this.notify();
+  }
+
+  selectMaterial(id: string | null): void {
+    if (this.ui.selectedMaterialId === id) return;
+    this.ui = { ...this.ui, selectedMaterialId: id };
+    this.mutationRevision += 1;
+    this.notify();
+  }
+
+  jumpToMaterial(id: string): void {
+    this.ui = {
+      ...this.ui,
+      activeTab: 'materials',
+      materialsModFilter: 'all',
+      materialsFormatFilter: 'all',
+      selectedMaterialId: id,
+      searchQuery: '',
+    };
+    this.mutationRevision += 1;
+    this.notify();
+  }
+
   setTab(tab: WorkspaceTab): void {
     if (this.ui.activeTab === tab) return;
     this.ui = { ...this.ui, activeTab: tab };
     this.mutationRevision += 1;
     this.notify();
+    if (tab === 'materials') {
+      void this.ensureMaterialsLoaded();
+    }
   }
 
   setLang(lang: LangMode): void {
@@ -146,6 +470,9 @@ export class AppStore {
 
   setSearchQuery(query: string): void {
     this.ui = { ...this.ui, searchQuery: query };
+    if (query.trim().length > 0) {
+      void this.ensureMaterialsLoaded();
+    }
     this.notify();
   }
 

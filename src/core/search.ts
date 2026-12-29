@@ -1,3 +1,4 @@
+import type { MaterialRecord } from '../data/materialsTypes';
 import type { Flashcard, KnowledgePoint, QuizQuestion } from '../data/types';
 
 export interface SearchHit<T> {
@@ -119,4 +120,35 @@ export function searchCurriculum(
     flashcards,
     quizzes,
   };
+}
+
+export function searchMaterials(
+  query: string,
+  materials: readonly MaterialRecord[]
+): Array<SearchHit<MaterialRecord>> {
+  const phrase = query.trim().toLowerCase();
+  if (!phrase || materials.length === 0) {
+    return [];
+  }
+  const tokens = phrase.split(/\s+/).filter(Boolean);
+  const hits: Array<SearchHit<MaterialRecord>> = [];
+  for (const mat of materials) {
+    const glossaryText = mat.analysis.glossary
+      .map((g) => `${g.termZh} ${g.termEn} ${g.definition}`)
+      .join(' ');
+    const score = scoreFields(phrase, tokens, [
+      { text: `${mat.title} ${mat.fileName}`, weight: 10 },
+      { text: mat.analysis.summary, weight: 6 },
+      {
+        text: `${mat.analysis.keyPoints.join(' ')} ${mat.analysis.formulas.join(' ')} ${mat.analysis.pitfalls.join(' ')} ${glossaryText}`,
+        weight: 4,
+      },
+      { text: mat.rawText.slice(0, 8000), weight: 2 },
+    ]);
+    if (score > 0) {
+      hits.push({ item: mat, score });
+    }
+  }
+  hits.sort((a, b) => b.score - a.score);
+  return hits;
 }
