@@ -45,6 +45,7 @@ import type {
 export type WorkspaceTab = 'hub' | 'notes' | 'cards' | 'quiz' | 'tools' | 'materials';
 export type HubDomainFilter = 'all' | DocumentType | 'private';
 export type ReaderLayoutMode = 'split' | 'analysis' | 'original';
+export type OriginalViewMode = 'original' | 'clauses' | 'source';
 
 const POLICY_CHECKLIST_STORAGE_KEY = 'findeck_policy_checklist_v1';
 
@@ -79,6 +80,8 @@ export interface MaterialsRuntimeState {
 export interface PendingMaterialIntent {
   anchor: string | null;
   readerMode: ReaderLayoutMode | null;
+  originalViewMode: OriginalViewMode | null;
+  originalSearchQuery: string | null;
   openUploader: boolean;
   openPasscode: boolean;
 }
@@ -151,6 +154,8 @@ export class AppStore {
   private pendingMaterialIntent: PendingMaterialIntent = {
     anchor: null,
     readerMode: null,
+    originalViewMode: null,
+    originalSearchQuery: null,
     openUploader: false,
     openPasscode: false,
   };
@@ -321,6 +326,8 @@ export class AppStore {
     this.pendingMaterialIntent = {
       anchor: null,
       readerMode: null,
+      originalViewMode: null,
+      originalSearchQuery: null,
       openUploader: false,
       openPasscode: false,
     };
@@ -618,12 +625,19 @@ export class AppStore {
 
   jumpToMaterial(
     id: string,
-    options?: { anchor?: string; readerMode?: ReaderLayoutMode }
+    options?: {
+      anchor?: string;
+      readerMode?: ReaderLayoutMode;
+      originalViewMode?: OriginalViewMode;
+      originalSearchQuery?: string;
+    }
   ): void {
     this.jumpNonce += 1;
     this.pendingMaterialIntent = {
       anchor: options?.anchor ?? null,
       readerMode: options?.readerMode ?? null,
+      originalViewMode: options?.originalViewMode ?? null,
+      originalSearchQuery: options?.originalSearchQuery ?? null,
       openUploader: false,
       openPasscode: false,
     };
@@ -646,6 +660,8 @@ export class AppStore {
     this.pendingMaterialIntent = {
       anchor: null,
       readerMode: null,
+      originalViewMode: null,
+      originalSearchQuery: null,
       openUploader: true,
       openPasscode: false,
     };
@@ -664,6 +680,8 @@ export class AppStore {
     this.pendingMaterialIntent = {
       anchor: null,
       readerMode: null,
+      originalViewMode: null,
+      originalSearchQuery: null,
       openUploader: false,
       openPasscode: true,
     };

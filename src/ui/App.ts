@@ -5,7 +5,7 @@ import { FLASHCARDS } from '../data/flashcards';
 import { KNOWLEDGE_POINTS } from '../data/knowledgePoints';
 import { QUIZZES } from '../data/quizzes';
 import type { LangMode } from '../data/types';
-import { clearEl, el, pickLangText } from './dom';
+import { clearEl, el, pickLangText, pickUiText } from './dom';
 import type { AppStore, WorkspaceTab } from './store';
 import { renderMasteryRingSvg } from './svgCharts';
 import { FlashcardsView } from './views/FlashcardsView';
@@ -215,15 +215,15 @@ export class FinDeckApp {
     const theme = this.store.getTheme();
     const label =
       theme === 'light'
-        ? `☾ ${pickLangText(lang, '夜间', 'Dark')}`
-        : `☀ ${pickLangText(lang, '日间', 'Light')}`;
+        ? `☾ ${pickUiText(lang, '夜间', 'Dark')}`
+        : `☀ ${pickUiText(lang, '日间', 'Light')}`;
     const btn = el('button', {
       className: 'btn btn-sm',
       text: label,
       attrs: {
         type: 'button',
         'data-action': 'toggle-theme',
-        'aria-label': pickLangText(lang, '切换深浅主题', 'Toggle theme'),
+        'aria-label': pickUiText(lang, '切换深浅主题', 'Toggle theme'),
       },
     });
     btn.addEventListener('click', () => this.store.toggleTheme());
@@ -236,12 +236,12 @@ export class FinDeckApp {
     const brand = el('div');
     const title = el('h1', { className: 'masthead-title' });
     title.appendChild(document.createTextNode('FinDeck'));
-    title.appendChild(el('span', { className: 'masthead-badge', text: 'v3.0' }));
+    title.appendChild(el('span', { className: 'masthead-badge', text: 'v3.1' }));
     brand.appendChild(title);
     brand.appendChild(
       el('p', {
         className: 'masthead-sub',
-        text: pickLangText(
+        text: pickUiText(
           lang,
           '高校多类型文档拆解与交互知识工作台',
           'Polymorphic Academic Knowledge Workbench'
@@ -270,26 +270,26 @@ export class FinDeckApp {
     const stats = el('div', { className: 'mastery-stats' });
     stats.appendChild(
       el('strong', {
-        text: pickLangText(lang, '课程掌握指数', 'Course Mastery'),
+        text: pickUiText(lang, '课程掌握指数', 'Course Mastery'),
       })
     );
     stats.appendChild(
       el('span', {
         className: 'mono',
-        text: pickLangText(
+        text: pickUiText(
           lang,
-          `闪卡: ${masteredCards}/${FLASHCARDS.length}`,
-          `Cards: ${masteredCards}/${FLASHCARDS.length}`
+          `闪卡 ${masteredCards}/${FLASHCARDS.length}`,
+          `Cards ${masteredCards}/${FLASHCARDS.length}`
         ),
       })
     );
     stats.appendChild(
       el('span', {
         className: 'mono',
-        text: pickLangText(
+        text: pickUiText(
           lang,
-          `测验: ${quizStats.correct}/${quizStats.total}`,
-          `Quiz: ${quizStats.correct}/${quizStats.total}`
+          `测验 ${quizStats.correct}/${quizStats.total}`,
+          `Quiz ${quizStats.correct}/${quizStats.total}`
         ),
       })
     );
@@ -309,7 +309,7 @@ export class FinDeckApp {
           'aria-selected': String(isActive),
         },
       });
-      btn.appendChild(el('span', { text: pickLangText(lang, tab.zh, tab.en) }));
+      btn.appendChild(el('span', { text: pickUiText(lang, tab.zh, tab.en) }));
       btn.appendChild(el('span', { className: 'tab-count-pill', text: counts[tab.key] }));
       btn.addEventListener('click', () => this.store.setTab(tab.key));
       nav.appendChild(btn);
@@ -320,7 +320,7 @@ export class FinDeckApp {
     nav.appendChild(
       el('div', {
         className: 'sidebar-group-label',
-        text: pickLangText(lang, '金融课程示范', 'FLAGSHIP COURSE'),
+        text: pickUiText(lang, '金融课程示范', 'FLAGSHIP COURSE'),
       })
     );
     for (const tab of TABS.filter((t) => t.group === 'course')) {
@@ -330,7 +330,7 @@ export class FinDeckApp {
     nav.appendChild(
       el('div', {
         className: 'sidebar-group-label',
-        text: pickLangText(lang, '规章与多文体', 'POLICIES & DOCS'),
+        text: pickUiText(lang, '规章与多文体', 'POLICIES & DOCS'),
       })
     );
     for (const tab of TABS.filter((t) => t.group === 'docs')) {
@@ -352,21 +352,21 @@ export class FinDeckApp {
 
     const langRow = el('div', { className: 'control-row' });
     langRow.appendChild(
-      el('span', { className: 'field-label', text: pickLangText(lang, '语言', 'Lang') })
+      el('span', { className: 'field-label', text: pickUiText(lang, '语言', 'Lang') })
     );
     langRow.appendChild(this.createLangSegmented(lang));
     controls.appendChild(langRow);
 
     const themeRow = el('div', { className: 'control-row' });
     themeRow.appendChild(
-      el('span', { className: 'field-label', text: pickLangText(lang, '主题', 'Theme') })
+      el('span', { className: 'field-label', text: pickUiText(lang, '主题', 'Theme') })
     );
     themeRow.appendChild(this.createThemeButton(lang));
     controls.appendChild(themeRow);
 
     const backupBtn = el('button', {
       className: 'btn btn-sm',
-      text: pickLangText(lang, 'JSON 备份 / 导入', 'JSON Backup / Import'),
+      text: pickUiText(lang, 'JSON 备份 / 导入', 'JSON Backup / Import'),
       attrs: { type: 'button' },
     });
     backupBtn.addEventListener('click', () => this.store.setTab('tools'));
@@ -385,7 +385,7 @@ export class FinDeckApp {
     this.breadcrumbEl.hidden = false;
     const homeBtn = el('button', {
       className: 'breadcrumb-btn',
-      text: `← ${pickLangText(lang, '总览导航', 'Directory Hub')}`,
+      text: `← ${pickUiText(lang, '总览导航', 'Directory Hub')}`,
       attrs: { type: 'button', 'data-action': 'breadcrumb-home' },
     });
     homeBtn.addEventListener('click', () => this.store.jumpToHub());
@@ -399,14 +399,14 @@ export class FinDeckApp {
         .items.find((m) => m.id === ui.selectedMaterialId);
       const docTag = mat
         ? mat.docType === 'policy'
-          ? pickLangText(lang, '规章制度', 'POLICY')
+          ? pickUiText(lang, '规章制度', 'POLICY')
           : mat.docType === 'course'
-            ? pickLangText(lang, '学科课件', 'COURSE')
-            : pickLangText(lang, '通用资料', 'GENERAL')
+            ? pickUiText(lang, '学科课件', 'COURSE')
+            : pickUiText(lang, '通用资料', 'GENERAL')
         : '';
       const label = mat
         ? `${docTag} · ${mat.title}`
-        : pickLangText(lang, '多文体文档与规章', 'Documents & Policies');
+        : pickUiText(lang, '多文体文档与规章', 'Documents & Policies');
       this.breadcrumbEl.appendChild(
         el('span', { className: 'breadcrumb-current', text: label })
       );
@@ -417,14 +417,14 @@ export class FinDeckApp {
     this.breadcrumbEl.appendChild(
       el('span', {
         className: 'breadcrumb-mid',
-        text: pickLangText(lang, '金融市场与金融产品', 'Financial Markets Course'),
+        text: pickUiText(lang, '金融市场与金融产品', 'Financial Markets Course'),
       })
     );
     this.breadcrumbEl.appendChild(el('span', { className: 'breadcrumb-sep', text: '/' }));
     this.breadcrumbEl.appendChild(
       el('span', {
         className: 'breadcrumb-current',
-        text: tabMeta ? pickLangText(lang, tabMeta.zh, tabMeta.en) : activeTab,
+        text: tabMeta ? pickUiText(lang, tabMeta.zh, tabMeta.en) : activeTab,
       })
     );
   }
@@ -439,7 +439,7 @@ export class FinDeckApp {
     const title = el('span', { className: 'masthead-title' });
     title.style.fontSize = '1.08rem';
     title.appendChild(document.createTextNode('FinDeck'));
-    title.appendChild(el('span', { className: 'masthead-badge', text: 'v3' }));
+    title.appendChild(el('span', { className: 'masthead-badge', text: 'v3.1' }));
     brandBtn.appendChild(title);
     brandBtn.addEventListener('click', () => this.store.jumpToHub());
     top.appendChild(brandBtn);
@@ -474,9 +474,9 @@ export class FinDeckApp {
   }
 
   private renderSearchDropdown(lang: LangMode, query: string): void {
-    this.searchInputEl.placeholder = pickLangText(
+    this.searchInputEl.placeholder = pickUiText(
       lang,
-      '全库检索知识点、公式、规章红线、条款与 FAQ (快捷键 /)...',
+      '全库检索知识点、公式、规章红线、条款与 FAQ（快捷键 /）...',
       'Search KPs, formulas, policy red lines, clauses, or FAQs (shortcut /)...'
     );
     if (this.searchInputEl.value !== query) {

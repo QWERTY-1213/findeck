@@ -7,7 +7,6 @@ import {
 } from '../../core/documentPack';
 import {
   decodeUtf8Bytes,
-  injectSandboxCspIntoHtml,
   MAX_MATERIAL_SIZE_BYTES,
   parseMaterialBytes,
   type ParsedMaterialResult,
@@ -15,6 +14,14 @@ import {
 } from '../../core/fileParsers';
 import { renderSafeMarkdown } from '../../core/markdown';
 import { analyzeMaterialContent } from '../../core/materialsAnalyzer';
+import {
+  buildStandaloneOriginalHtml,
+  findTextMatches,
+  formatPrettyJson,
+  highlightSafeHtml,
+  prepareSandboxedHtmlPreview,
+  renderRichDocxHtml,
+} from '../../core/originalViewer';
 import { SAMPLE_FINDECK_POLICY_PACK_JSON } from '../../data/builtinPolicyGuide';
 import {
   type DocumentType,
@@ -27,8 +34,8 @@ import {
 } from '../../data/materialsTypes';
 import { MODULES } from '../../data/modules';
 import type { LangMode } from '../../data/types';
-import { clearEl, el, pickLangText, pulseHighlight } from '../dom';
-import type { AppStore, ReaderLayoutMode } from '../store';
+import { appendHighlightedText, clearEl, el, pickLangText, pickUiText, pulseHighlight, svgEl } from '../dom';
+import type { AppStore, OriginalViewMode, ReaderLayoutMode } from '../store';
 import {
   createPolicyInteractiveState,
   type PolicyInteractiveState,
@@ -91,9 +98,27 @@ function formatTimestamp(ts: number): string {
 }
 
 function getDocTypeLabel(docType: DocumentType, lang: LangMode): string {
-  if (docType === 'course') return pickLangText(lang, '学科课件', 'COURSE');
-  if (docType === 'policy') return pickLangText(lang, '规章制度', 'POLICY');
-  return pickLangText(lang, '通用资料', 'GENERAL');
+  if (docType === 'course') return pickUiText(lang, '学科课件', 'Course');
+  if (docType === 'policy') return pickUiText(lang, '规章制度', 'Policy');
+  return pickUiText(lang, '通用资料', 'General');
+}
+
+function createInlineSearchIcon(): SVGSVGElement {
+  const svg = svgEl('svg', {
+    class: 'orig-search-icon',
+    viewBox: '0 0 20 20',
+    width: 15,
+    height: 15,
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.8,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  });
+  svg.appendChild(svgEl('circle', { cx: 9, cy: 9, r: 6 }));
+  svg.appendChild(svgEl('line', { x1: 13.5, y1: 13.5, x2: 17.5, y2: 17.5 }));
+  return svg;
 }
 
 function getModuleTagLabel(tag: MaterialModuleTag, lang: LangMode): string {
@@ -121,7 +146,12 @@ function downloadSamplePackFile(): void {
 
 export class MaterialsView {
   private readerMode: ReaderLayoutMode = 'split';
-  private showMarkdownSource = false;
+  private originalViewMode: OriginalViewMode = 'original';
+  private originalViewUserChosen = false;
+  private originalSearchQuery = '';
+  private originalSearchActiveIdx = 0;
+  private originalSearchHitCount = 0;
+  private fullscreenOriginal = false;
   private showUploadPanel = false;
   private showCloudPanel = false;
   private showPasscodePanel = false;
@@ -129,7 +159,7 @@ export class MaterialsView {
   private draft: UploadDraftState | null = null;
   private cloudFormDraft: CloudFormDraft | null = null;
   private editDraft: InlineEditDraft | null = null;
-  private statusNotice: { kind: 'info' | 'error'; text: string } | null = null;
+  private statusNotice: { kind: 'info' | 'error'; text: string; actionHref?: string; actionLabel?: string } | null = null;
   private busy = false;
   private aiAnalyzing = false;
   private flippedDraftCards = new Set<string>();
@@ -138,11 +168,15 @@ export class MaterialsView {
 
   // Monotonic async guards & resource tracking
   private activeBlobUrl: string | null = null;
+  private activeBlobSharedToTab = false;
+  private openTabBlobUrls: string[] = [];
   private loadedPreviewForId: string | null = null;
   private loadingPreviewForId: string | null = null;
   private failedPreviewForId: string | null = null;
   private failedPreviewMessage: string | null = null;
-  private loadedHtmlSource: string | null = null;
+  private loadedRawHtml: string | null = null;
+  private loadedDocxHtml: string | null = null;
+  private loadedJsonSource: string | null = null;
   private htmlTooLargeForId: string | null = null;
   private loadingDetailForId: string | null = null;
   private failedDetailForId: string | null = null;
@@ -152,45 +186,151 @@ export class MaterialsView {
   private pendingAnchorJump: string | null = null;
   private lastContainer: HTMLElement | null = null;
 
+  // Live DOM refs for zero-focus-loss Original Pane search & decoupled iframes
+  private origBodyEl: HTMLElement | null = null;
+  private origSnippetHostEl: HTMLElement | null = null;
+  private origFrameEl: HTMLIFrameElement | null = null;
+  private origOpenLinkEl: HTMLAnchorElement | null = null;
+  private origCountEl: HTMLElement | null = null;
+  private origPrevBtnEl: HTMLButtonElement | null = null;
+  private origNextBtnEl: HTMLButtonElement | null = null;
+  private origClearBtnEl: HTMLButtonElement | null = null;
+  private htmlDebounceTimer: number | null = null;
+  private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
+  private restoreFocusAfterModal = false;
+
   constructor(private readonly store: AppStore) {}
 
   dispose(): void {
     this.previewSeq += 1;
     this.fileParseSeq += 1;
+    this.clearHtmlDebounce();
     this.revokeBlobUrl();
+    // Do NOT revoke openTabBlobUrls on tab switch (dispose): user's opened original tabs stay refreshable/printable for the page lifetime!
+    this.detachFullscreenEsc();
+    this.fullscreenOriginal = false;
     this.loadedPreviewForId = null;
     this.loadingPreviewForId = null;
     this.failedPreviewForId = null;
     this.failedPreviewMessage = null;
-    this.loadedHtmlSource = null;
+    this.loadedRawHtml = null;
+    this.loadedDocxHtml = null;
+    this.loadedJsonSource = null;
     this.htmlTooLargeForId = null;
     this.loadingDetailForId = null;
     this.failedDetailForId = null;
     this.lastRenderedRecordId = null;
     this.confirmDeleteId = null;
+    this.origBodyEl = null;
+    this.origSnippetHostEl = null;
+    this.origFrameEl = null;
+    this.origOpenLinkEl = null;
+    this.origCountEl = null;
+  }
+
+  private clearHtmlDebounce(): void {
+    if (this.htmlDebounceTimer !== null) {
+      window.clearTimeout(this.htmlDebounceTimer);
+      this.htmlDebounceTimer = null;
+    }
+  }
+
+  private detachFullscreenEsc(): void {
+    if (this.keydownHandler) {
+      window.removeEventListener('keydown', this.keydownHandler);
+      this.keydownHandler = null;
+    }
+  }
+
+  private attachFullscreenEsc(): void {
+    this.detachFullscreenEsc();
+    this.keydownHandler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && this.fullscreenOriginal) {
+        const target = e.target as HTMLElement | null;
+        if (target && target.tagName === 'INPUT' && (target as HTMLInputElement).value) {
+          return;
+        }
+        e.preventDefault();
+        this.fullscreenOriginal = false;
+        this.restoreFocusAfterModal = true;
+        this.detachFullscreenEsc();
+        this.rerender();
+      }
+    };
+    window.addEventListener('keydown', this.keydownHandler);
   }
 
   private revokeBlobUrl(): void {
     if (this.activeBlobUrl) {
-      URL.revokeObjectURL(this.activeBlobUrl);
+      // If activeBlobUrl was shared to a new tab, keep it alive in openTabBlobUrls instead of revoking it
+      if (!this.activeBlobSharedToTab) {
+        URL.revokeObjectURL(this.activeBlobUrl);
+      }
       this.activeBlobUrl = null;
+      this.activeBlobSharedToTab = false;
     }
+  }
+
+  private promoteActiveBlobForTab(): string | null {
+    if (!this.activeBlobUrl) return null;
+    if (!this.activeBlobSharedToTab) {
+      this.activeBlobSharedToTab = true;
+      this.openTabBlobUrls.push(this.activeBlobUrl);
+      while (this.openTabBlobUrls.length > 24) {
+        const oldest = this.openTabBlobUrls.shift();
+        if (oldest && oldest !== this.activeBlobUrl) {
+          URL.revokeObjectURL(oldest);
+        }
+      }
+    }
+    return this.activeBlobUrl;
   }
 
   private resetRecordTransientState(): void {
     this.previewSeq += 1;
+    this.clearHtmlDebounce();
     this.revokeBlobUrl();
+    this.detachFullscreenEsc();
+    this.fullscreenOriginal = false;
+    this.originalViewUserChosen = false;
+    this.originalSearchQuery = '';
+    this.originalSearchActiveIdx = 0;
+    this.originalSearchHitCount = 0;
+    this.origSnippetHostEl = null;
+    this.origFrameEl = null;
+    this.origOpenLinkEl = null;
     this.loadedPreviewForId = null;
     this.loadingPreviewForId = null;
     this.failedPreviewForId = null;
     this.failedPreviewMessage = null;
-    this.loadedHtmlSource = null;
+    this.loadedRawHtml = null;
+    this.loadedDocxHtml = null;
+    this.loadedJsonSource = null;
     this.htmlTooLargeForId = null;
     this.loadingDetailForId = null;
     this.failedDetailForId = null;
     this.confirmDeleteId = null;
     this.editDraft = null;
     this.policyUiState = createPolicyInteractiveState();
+  }
+
+  private getEffectiveOriginalViewMode(record: MaterialRecord): OriginalViewMode {
+    const hasClauses =
+      record.docType === 'policy' &&
+      Boolean(record.analysis.policy?.clauses && record.analysis.policy.clauses.length > 0);
+    if (this.originalViewUserChosen) {
+      if (this.originalViewMode === 'clauses' && !hasClauses) return 'original';
+      return this.originalViewMode;
+    }
+    // Binary native formats (PDF / HTML / DOCX) open in Original Format by default so original formatting is never hidden
+    if (record.format === 'pdf' || record.format === 'html' || record.format === 'docx') {
+      return 'original';
+    }
+    // Policy MD/JSON packs with structured clauses show anchored clauses by default when split-comparing
+    if (hasClauses) {
+      return 'clauses';
+    }
+    return 'original';
   }
 
   private rerender(): void {
@@ -200,17 +340,35 @@ export class MaterialsView {
   }
 
   private jumpToOriginalAnchor(anchorId: string): void {
-    if (this.readerMode === 'analysis' || this.showMarkdownSource) {
-      this.showMarkdownSource = false;
-      this.readerMode = window.innerWidth >= 1180 ? 'split' : 'original';
+    const needSwitch =
+      this.readerMode === 'analysis' || this.originalViewMode === 'source';
+    if (needSwitch) {
+      if (this.originalViewMode === 'source') {
+        this.originalViewMode = 'clauses';
+        this.originalViewUserChosen = false;
+      }
+      if (this.readerMode === 'analysis') {
+        this.readerMode = window.innerWidth >= 1180 ? 'split' : 'original';
+      }
       this.pendingAnchorJump = anchorId;
       this.rerender();
       return;
     }
     const target = document.getElementById(anchorId);
     if (target) {
+      // Exempt explicitly jumped clause from search dimming so it stays 100% readable
+      document.querySelectorAll('.clause-card.anchor-focused').forEach((n) => {
+        n.classList.remove('anchor-focused');
+      });
+      target.classList.remove('search-dimmed');
+      target.classList.add('anchor-focused');
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
       pulseHighlight(target);
+    } else if (this.originalViewMode !== 'clauses') {
+      this.originalViewMode = 'clauses';
+      this.originalViewUserChosen = true;
+      this.pendingAnchorJump = anchorId;
+      this.rerender();
     }
   }
 
@@ -231,7 +389,6 @@ export class MaterialsView {
     }
     if (intent.readerMode) {
       this.readerMode = intent.readerMode;
-      this.showMarkdownSource = false;
     }
     if (intent.anchor) {
       this.pendingAnchorJump = intent.anchor;
@@ -242,7 +399,6 @@ export class MaterialsView {
         this.readerMode = window.innerWidth >= 1180 ? 'split' : 'analysis';
       } else if (!isAnalysisAnchor && this.readerMode === 'analysis') {
         this.readerMode = window.innerWidth >= 1180 ? 'split' : 'original';
-        this.showMarkdownSource = false;
       }
     }
 
@@ -258,16 +414,16 @@ export class MaterialsView {
     titleWrap.appendChild(
       el('h2', {
         className: 'view-title',
-        text: pickLangText(lang, '多文体文档与规章拆解工作台', 'Polymorphic Documents & Policy Workbench'),
+        text: pickUiText(lang, '文档拆解与原件工作台', 'Documents & Policy Workbench'),
       })
     );
     titleWrap.appendChild(
       el('p', {
         className: 'view-subtitle',
-        text: pickLangText(
+        text: pickUiText(
           lang,
-          '支持 Agent 知识包（.findeck.json）与 .md/.pdf/.docx/.html/.txt 原文件双通道导入：按规章、课件与通用资料多态渲染，双栏对照定位原文条款',
-          'Import Agent packs (.findeck.json) or raw .md/.pdf/.docx/.html/.txt files: polymorphic rendering for policies, courses, and general docs with dual-pane original proof'
+          '支持 Agent 知识包与原文件双通道导入，左栏结构拆解、右栏支持直接打开原格式及原文件内全文搜索定位。',
+          'Import Agent packs or raw files: structured analysis alongside direct original-format viewing and in-document search.'
         ),
       })
     );
@@ -279,8 +435,8 @@ export class MaterialsView {
       className: `mode-badge ${matState.mode === 'cloud' ? 'mode-cloud' : 'mode-local'}`,
       text:
         matState.mode === 'cloud'
-          ? pickLangText(lang, '云端同步模式', 'Cloud Sync')
-          : pickLangText(lang, '本地离线模式', 'Local IndexedDB'),
+          ? pickUiText(lang, '云端同步', 'Cloud Sync')
+          : pickUiText(lang, '本地离线', 'Local Offline'),
       attrs: { 'data-materials-mode': matState.mode },
     });
     actionBar.appendChild(modeBadge);
@@ -288,8 +444,8 @@ export class MaterialsView {
     const passcodeBtn = el('button', {
       className: `btn btn-sm${matState.activePasscode ? ' btn-quant' : ''}`,
       text: matState.activePasscode
-        ? pickLangText(lang, '已输入口令', 'Passcode Active')
-        : pickLangText(lang, '口令解锁', 'Unlock Passcode'),
+        ? pickUiText(lang, '已输口令', 'Unlocked')
+        : pickUiText(lang, '口令解锁', 'Passcode'),
       attrs: { type: 'button', 'data-action': 'toggle-passcode-panel' },
     });
     passcodeBtn.addEventListener('click', () => {
@@ -301,7 +457,7 @@ export class MaterialsView {
 
     const cloudBtn = el('button', {
       className: 'btn btn-sm',
-      text: pickLangText(lang, '云端配置', 'Cloud Setup'),
+      text: pickUiText(lang, '云端配置', 'Cloud'),
       attrs: { type: 'button', 'data-action': 'toggle-cloud-panel' },
     });
     cloudBtn.addEventListener('click', () => {
@@ -322,8 +478,8 @@ export class MaterialsView {
     const uploadBtn = el('button', {
       className: 'btn btn-sm btn-primary',
       text: this.showUploadPanel
-        ? pickLangText(lang, '收起导入台', 'Close Importer')
-        : pickLangText(lang, '+ 导入文档 / 知识包', '+ Import Doc / Pack'),
+        ? pickUiText(lang, '收起导入台', 'Close')
+        : pickUiText(lang, '+ 导入文档 / 知识包', '+ Import'),
       attrs: { type: 'button', 'data-action': 'toggle-upload-panel' },
     });
     uploadBtn.addEventListener('click', () => {
@@ -342,12 +498,25 @@ export class MaterialsView {
       container.appendChild(el('div', { className: 'error-banner', text: matState.error }));
     }
     if (this.statusNotice) {
-      container.appendChild(
-        el('div', {
-          className: this.statusNotice.kind === 'error' ? 'error-banner' : 'info-banner',
-          text: this.statusNotice.text,
-        })
-      );
+      const noticeEl = el('div', {
+        className: this.statusNotice.kind === 'error' ? 'error-banner' : 'info-banner',
+      });
+      noticeEl.appendChild(document.createTextNode(this.statusNotice.text));
+      if (this.statusNotice.actionHref && this.statusNotice.actionLabel) {
+        noticeEl.appendChild(document.createTextNode(' '));
+        noticeEl.appendChild(
+          el('a', {
+            className: 'btn btn-sm btn-primary',
+            text: this.statusNotice.actionLabel,
+            attrs: {
+              href: this.statusNotice.actionHref,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+            },
+          })
+        );
+      }
+      container.appendChild(noticeEl);
     }
 
     if (this.showPasscodePanel) {
@@ -363,10 +532,10 @@ export class MaterialsView {
     // Polymorphic Filters (DocType + Format)
     const filterWrap = el('div', { className: 'filter-strip' });
     const typeOptions: Array<{ key: DocumentType | 'all'; label: string }> = [
-      { key: 'all', label: pickLangText(lang, '全部文体', 'All Types') },
-      { key: 'policy', label: pickLangText(lang, '规章制度', 'Policies') },
-      { key: 'course', label: pickLangText(lang, '学科课件', 'Courses') },
-      { key: 'general', label: pickLangText(lang, '通用资料', 'General') },
+      { key: 'all', label: pickUiText(lang, '全部文体', 'All Types') },
+      { key: 'policy', label: pickUiText(lang, '规章制度', 'Policies') },
+      { key: 'course', label: pickUiText(lang, '学科课件', 'Courses') },
+      { key: 'general', label: pickUiText(lang, '通用资料', 'General') },
     ];
     for (const opt of typeOptions) {
       const pill = el('button', {
@@ -381,7 +550,7 @@ export class MaterialsView {
     }
 
     const fmtOptions: Array<{ key: MaterialFormat | 'all'; label: string }> = [
-      { key: 'all', label: pickLangText(lang, '全部格式', 'All Formats') },
+      { key: 'all', label: pickUiText(lang, '全部格式', 'All Formats') },
       { key: 'json', label: 'PACK' },
       { key: 'md', label: 'MD' },
       { key: 'pdf', label: 'PDF' },
@@ -442,6 +611,16 @@ export class MaterialsView {
       this.resetRecordTransientState();
     }
 
+    // Apply deep-link originalViewMode & searchQuery intents AFTER record switch reset
+    if (intent.originalViewMode) {
+      this.originalViewMode = intent.originalViewMode;
+      this.originalViewUserChosen = true;
+    }
+    if (intent.originalSearchQuery !== null) {
+      this.originalSearchQuery = intent.originalSearchQuery;
+      this.originalSearchActiveIdx = 0;
+    }
+
     // Hydrate full rawText on demand for lightweight cloud records
     if (
       selected.source === 'cloud' &&
@@ -478,6 +657,13 @@ export class MaterialsView {
     workspace.appendChild(this.renderDetailReader(lang, selected));
     container.appendChild(workspace);
 
+    if (this.fullscreenOriginal) {
+      this.attachFullscreenEsc();
+      container.appendChild(this.renderFullscreenOriginalModal(lang, selected));
+    } else {
+      this.detachFullscreenEsc();
+    }
+
     if (this.pendingAnchorJump) {
       const targetId = this.pendingAnchorJump;
       const target = document.getElementById(targetId);
@@ -487,11 +673,21 @@ export class MaterialsView {
         this.loadingDetailForId === selected.id;
       if (target) {
         this.pendingAnchorJump = null;
+        target.classList.remove('search-dimmed');
+        target.classList.add('anchor-focused');
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
         pulseHighlight(target);
       } else if (!awaitingCloudText) {
         this.pendingAnchorJump = null;
       }
+    }
+
+    if (this.restoreFocusAfterModal && !this.fullscreenOriginal) {
+      this.restoreFocusAfterModal = false;
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-action="toggle-fullscreen-original"]'
+      );
+      trigger?.focus();
     }
   }
 
@@ -1401,54 +1597,43 @@ export class MaterialsView {
     items: readonly MaterialRecord[],
     selectedId: string
   ): HTMLElement {
-    const rail = el('div', { className: 'materials-catalog' });
+    const strip = el('div', {
+      className: 'materials-switcher-strip',
+      attrs: { role: 'tablist', 'aria-label': 'Documents Switcher' },
+    });
     for (const item of items) {
       const isSelected = item.id === selectedId;
       const btn = el('button', {
-        className: `material-list-card${isSelected ? ' active' : ''}`,
-        attrs: { type: 'button', 'data-material-id': item.id },
+        className: `material-switcher-chip${isSelected ? ' active' : ''}`,
+        attrs: {
+          type: 'button',
+          role: 'tab',
+          'aria-selected': String(isSelected),
+          'data-material-id': item.id,
+        },
       });
-
-      const topRow = el('div', { className: 'material-card-badges' });
-      topRow.appendChild(
+      btn.appendChild(el('span', { className: `hub-dot dot-${item.docType}` }));
+      btn.appendChild(el('span', { className: 'material-switcher-title', text: item.title }));
+      btn.appendChild(
         el('span', {
-          className: `doctype-badge doctype-${item.docType}`,
-          text: getDocTypeLabel(item.docType, lang),
-        })
-      );
-      topRow.appendChild(
-        el('span', {
-          className: 'kp-mod-tag',
-          text: item.source === 'builtin' ? 'BUILT-IN' : item.format.toUpperCase(),
+          className: 'material-switcher-fmt mono',
+          text: item.source === 'builtin' ? 'MD' : item.format.toUpperCase(),
         })
       );
       if (item.visibility === 'private') {
-        topRow.appendChild(
+        btn.appendChild(
           el('span', {
             className: 'vis-badge vis-private',
-            text: pickLangText(lang, '私密', 'Private'),
+            text: pickUiText(lang, '私密', 'Private'),
           })
         );
       }
-      btn.appendChild(topRow);
-
-      btn.appendChild(el('strong', { className: 'material-card-title', text: item.title }));
-      btn.appendChild(
-        el('span', {
-          className: 'search-hit-meta',
-          text:
-            item.source === 'builtin'
-              ? pickLangText(lang, '内置通用脱敏示范 · 开箱即用', 'Built-In Generic Showcase')
-              : `${formatFileSize(item.sizeBytes)} · ${formatTimestamp(item.updatedAt)}`,
-        })
-      );
-
       btn.addEventListener('click', () => {
         this.store.selectMaterial(item.id);
       });
-      rail.appendChild(btn);
+      strip.appendChild(btn);
     }
-    return rail;
+    return strip;
   }
 
   private renderDetailReader(lang: LangMode, record: MaterialRecord): HTMLElement {
@@ -1476,13 +1661,13 @@ export class MaterialsView {
         className: `vis-badge ${record.visibility === 'private' ? 'vis-private' : 'vis-public'}`,
         text:
           record.visibility === 'private'
-            ? pickLangText(lang, '口令私密', 'Private')
-            : pickLangText(lang, '公开可见', 'Public'),
+            ? pickUiText(lang, '口令私密', 'Private')
+            : pickUiText(lang, '公开可见', 'Public'),
       })
     );
     if (record.analysis.aiEnhanced) {
       tagRow.appendChild(
-        el('span', { className: 'status-pill ok', text: pickLangText(lang, 'Agent 精读包', 'Agent Pack') })
+        el('span', { className: 'status-pill ok', text: pickUiText(lang, 'Agent 精读包', 'Agent Pack') })
       );
     }
     metaCol.appendChild(tagRow);
@@ -1491,12 +1676,12 @@ export class MaterialsView {
       el('p', {
         className: 'kp-title-sub',
         text: isBuiltin
-          ? pickLangText(
+          ? pickUiText(
               lang,
               '内置通用脱敏旗舰示范 · 支持 10 秒判定、勾选清单与原文条款双向直跳',
               'Built-in de-identified flagship showcase · Interactive decision filter, checklist & clause jumps'
             )
-          : `${record.fileName} · ${record.format.toUpperCase()} (${formatFileSize(record.sizeBytes)}) · ${record.source === 'cloud' ? 'Cloud' : 'Local'}`,
+          : `${record.fileName} · ${record.format.toUpperCase()} (${formatFileSize(record.sizeBytes)}) · ${formatTimestamp(record.updatedAt)} · ${record.source === 'cloud' ? 'Cloud' : 'Local'}`,
       })
     );
     topBar.appendChild(metaCol);
@@ -1512,7 +1697,7 @@ export class MaterialsView {
     for (const m of modes) {
       const b = el('button', {
         className: `seg-btn${this.readerMode === m.key ? ' active' : ''}`,
-        text: pickLangText(lang, m.zh, m.en),
+        text: pickUiText(lang, m.zh, m.en),
         attrs: { type: 'button', 'data-reader-mode': m.key },
       });
       b.addEventListener('click', () => {
@@ -1523,11 +1708,23 @@ export class MaterialsView {
     }
     headControls.appendChild(seg);
 
+    if (this.readerMode === 'analysis') {
+      const openOrigQuickBtn = el('button', {
+        className: 'btn btn-sm btn-primary',
+        text: pickUiText(lang, '直接打开原格式 ↗', 'Open Original ↗'),
+        attrs: { type: 'button', 'data-action': 'open-original-format' },
+      });
+      openOrigQuickBtn.addEventListener('click', () => {
+        void this.openOriginalInNativeFormat(lang, record);
+      });
+      headControls.appendChild(openOrigQuickBtn);
+    }
+
     const dlBtn = el('button', {
       className: 'btn btn-sm btn-quant',
       text: isBuiltin
-        ? pickLangText(lang, '导出示范文本', 'Export Text')
-        : pickLangText(lang, '下载原件', 'Download'),
+        ? pickUiText(lang, '导出原文', 'Export')
+        : pickUiText(lang, '下载原件', 'Download'),
       attrs: { type: 'button', 'data-action': 'download-material' },
     });
     dlBtn.addEventListener('click', () => {
@@ -1632,8 +1829,8 @@ export class MaterialsView {
     if (this.readerMode === 'split' || this.readerMode === 'analysis') {
       panes.appendChild(this.renderAnalysisPane(lang, record));
     }
-    if (this.readerMode === 'split' || this.readerMode === 'original') {
-      panes.appendChild(this.renderOriginalPane(lang, record));
+    if ((this.readerMode === 'split' || this.readerMode === 'original') && !this.fullscreenOriginal) {
+      panes.appendChild(this.renderOriginalPane(lang, record, false));
     }
 
     wrap.appendChild(panes);
@@ -1777,10 +1974,10 @@ export class MaterialsView {
       el('div', {
         className: 'callout-label',
         text: isPolicy
-          ? pickLangText(lang, '规章制度 6 维交互拆解', 'POLICY 6-PANEL ENGINE')
+          ? pickUiText(lang, '规章制度 6 维交互拆解', 'POLICY 6-PANEL ENGINE')
           : record.docType === 'course'
-            ? pickLangText(lang, '学科课件结构化拆解', 'COURSE STRUCTURED ANALYSIS')
-            : pickLangText(lang, '通用文档结构化分析', 'STRUCTURED ANALYSIS'),
+            ? pickUiText(lang, '学科课件结构化拆解', 'COURSE STRUCTURED ANALYSIS')
+            : pickUiText(lang, '通用文档结构化分析', 'STRUCTURED ANALYSIS'),
       })
     );
 
@@ -1806,7 +2003,7 @@ export class MaterialsView {
       for (const anc of anchors.filter((x) => x.show)) {
         const b = el('button', {
           className: 'pill-btn',
-          text: pickLangText(lang, anc.zh, anc.en),
+          text: pickUiText(lang, anc.zh, anc.en),
           attrs: { type: 'button' },
         });
         b.addEventListener('click', () => {
@@ -2042,221 +2239,780 @@ export class MaterialsView {
     return sec;
   }
 
-  private renderOriginalPane(lang: LangMode, record: MaterialRecord): HTMLElement {
+  private renderFullscreenOriginalModal(lang: LangMode, record: MaterialRecord): HTMLElement {
+    const backdrop = el('div', {
+      className: 'orig-modal-backdrop',
+      attrs: { 'data-modal': 'fullscreen-original', role: 'dialog', 'aria-modal': 'true' },
+    });
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        this.fullscreenOriginal = false;
+        this.restoreFocusAfterModal = true;
+        this.detachFullscreenEsc();
+        this.rerender();
+      }
+    });
+
+    const dialog = el('div', { className: 'orig-modal-dialog' });
+    dialog.appendChild(this.renderOriginalPane(lang, record, true));
+    backdrop.appendChild(dialog);
+    return backdrop;
+  }
+
+  private renderOriginalPane(
+    lang: LangMode,
+    record: MaterialRecord,
+    isFullscreen: boolean
+  ): HTMLElement {
     const pane = el('section', {
-      className: 'card materials-pane',
-      attrs: { 'data-pane': 'original' },
+      className: `card materials-pane orig-pane${isFullscreen ? ' orig-pane-fullscreen' : ''}`,
+      attrs: { 'data-pane': 'original', 'data-format': record.format },
     });
 
     const hasStructuredClauses =
       record.docType === 'policy' &&
       Boolean(record.analysis.policy?.clauses && record.analysis.policy.clauses.length > 0);
+    const activeView = this.getEffectiveOriginalViewMode(record);
+    const formatUpper = record.source === 'builtin' ? 'MD' : record.format.toUpperCase();
 
-    const head = el('div', { className: 'control-row' });
-    head.appendChild(
-      el('div', {
+    // Row 1: Title + View Switcher + Direct Open Original Format + Fullscreen
+    const topBar = el('div', { className: 'orig-pane-head' });
+    const titleBox = el('div', { className: 'orig-pane-title-wrap' });
+    titleBox.appendChild(
+      el('span', {
         className: 'callout-label',
-        text: hasStructuredClauses
-          ? pickLangText(lang, '06 · 原文条款双栏对照', '06 · ANCHORED ORIGINAL CLAUSES')
-          : `${pickLangText(lang, '原文件预览', 'ORIGINAL FILE')} · ${record.fileName}`,
+        text: isFullscreen
+          ? `${pickUiText(lang, '全屏原文件阅读器', 'FULLSCREEN ORIGINAL')} · ${record.title}`
+          : `${pickUiText(lang, '原文件与原文对照', 'ORIGINAL FILE')} · ${formatUpper}`,
       })
     );
+    titleBox.appendChild(
+      el('span', {
+        className: 'search-hit-meta mono orig-filename-meta',
+        text: record.fileName,
+      })
+    );
+    topBar.appendChild(titleBox);
 
-    if (
-      record.format === 'md' ||
-      record.format === 'txt' ||
-      (hasStructuredClauses && record.format !== 'pdf' && record.format !== 'html')
-    ) {
-      const toggleSrcBtn = el('button', {
-        className: 'btn btn-sm',
-        text: this.showMarkdownSource
-          ? pickLangText(lang, '切回结构条款/排版视图', 'Formatted View')
-          : pickLangText(lang, '查看纯文本原文', 'Raw Source'),
-        attrs: { type: 'button' },
+    const actions = el('div', { className: 'orig-pane-actions' });
+
+    // View mode switcher: Original Format | Anchored Clauses (if policy) | Raw Source
+    const viewSeg = el('div', {
+      className: 'segmented',
+      attrs: { role: 'group', 'aria-label': 'Original view mode' },
+    });
+    const viewChoices: Array<{ key: OriginalViewMode; label: string; show: boolean }> = [
+      {
+        key: 'original',
+        label: pickUiText(lang, `原格式 (${formatUpper})`, `Original (${formatUpper})`),
+        show: true,
+      },
+      {
+        key: 'clauses',
+        label: pickUiText(lang, '结构条款', 'Clauses'),
+        show: hasStructuredClauses,
+      },
+      {
+        key: 'source',
+        label: pickUiText(lang, '纯文本', 'Source'),
+        show: true,
+      },
+    ];
+    for (const vc of viewChoices.filter((x) => x.show)) {
+      const b = el('button', {
+        className: `seg-btn${activeView === vc.key ? ' active' : ''}`,
+        text: vc.label,
+        attrs: { type: 'button', 'data-orig-view': vc.key },
       });
-      toggleSrcBtn.addEventListener('click', () => {
-        this.showMarkdownSource = !this.showMarkdownSource;
+      b.addEventListener('click', () => {
+        this.originalViewMode = vc.key;
+        this.originalViewUserChosen = true;
+        this.originalSearchActiveIdx = 0;
         this.rerender();
       });
-      head.appendChild(toggleSrcBtn);
+      viewSeg.appendChild(b);
     }
-    pane.appendChild(head);
+    actions.appendChild(viewSeg);
 
+    // Direct open original format (native PDF link when ready, synced live with search query)
+    this.origOpenLinkEl = null;
+    if (record.format === 'pdf' && this.loadedPreviewForId === record.id && this.activeBlobUrl) {
+      const pdfHref = this.originalSearchQuery.trim()
+        ? `${this.activeBlobUrl}#search=${encodeURIComponent(this.originalSearchQuery.trim())}`
+        : this.activeBlobUrl;
+      const openLink = el('a', {
+        className: 'btn btn-sm btn-primary',
+        text: pickUiText(lang, '新标签开原格式 PDF ↗', 'Open Native PDF ↗'),
+        attrs: {
+          href: pdfHref,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          'data-action': 'open-original-native',
+        },
+      }) as HTMLAnchorElement;
+      openLink.addEventListener('click', () => {
+        // Protect this Blob URL from revocation when user switches FinDeck tabs/documents
+        this.promoteActiveBlobForTab();
+        this.syncPdfOpenLinkHref(record);
+      });
+      this.origOpenLinkEl = openLink;
+      actions.appendChild(openLink);
+    } else {
+      const openNativeBtn = el('button', {
+        className: 'btn btn-sm btn-primary',
+        text:
+          record.format === 'html'
+            ? pickUiText(lang, '安全全屏原格式', 'Safe Fullscreen HTML')
+            : pickUiText(lang, `打开原格式 (${formatUpper}) ↗`, `Open ${formatUpper} ↗`),
+        attrs: { type: 'button', 'data-action': 'open-original-native' },
+      });
+      openNativeBtn.addEventListener('click', () => {
+        void this.openOriginalInNativeFormat(lang, record);
+      });
+      actions.appendChild(openNativeBtn);
+    }
+
+    const fsBtn = el('button', {
+      className: 'btn btn-sm',
+      text: isFullscreen
+        ? pickUiText(lang, '退出全屏 ×', 'Close ×')
+        : pickUiText(lang, '全屏', 'Fullscreen'),
+      attrs: { type: 'button', 'data-action': 'toggle-fullscreen-original' },
+    });
+    fsBtn.addEventListener('click', () => {
+      if (this.fullscreenOriginal) {
+        this.restoreFocusAfterModal = true;
+      }
+      this.fullscreenOriginal = !this.fullscreenOriginal;
+      this.rerender();
+    });
+    actions.appendChild(fsBtn);
+
+    topBar.appendChild(actions);
+    pane.appendChild(topBar);
+
+    // Row 2: Pinned In-Document Original Search Bar (zero focus loss while typing)
+    const searchBar = el('div', {
+      className: 'orig-search-bar',
+      attrs: { 'data-orig-search-bar': 'true' },
+    });
+    const searchField = el('div', { className: 'orig-search-field' });
+    searchField.appendChild(createInlineSearchIcon());
+
+    const searchInput = el('input', {
+      className: 'orig-search-input',
+      attrs: {
+        type: 'search',
+        value: this.originalSearchQuery,
+        'data-search': 'original-doc',
+        placeholder: pickUiText(
+          lang,
+          '在原文件内搜索关键词（Enter 下一处 / Shift+Enter 上一处）...',
+          'Search inside this original document (Enter next / Shift+Enter prev)...'
+        ),
+        'aria-label': pickUiText(lang, '原文件内全文搜索', 'Search inside original file'),
+      },
+    }) as HTMLInputElement;
+
+    const clearBtn = el('button', {
+      className: 'orig-search-clear',
+      text: '×',
+      attrs: {
+        type: 'button',
+        'data-action': 'orig-search-clear',
+        'aria-label': pickUiText(lang, '清空原文件搜索', 'Clear original search'),
+      },
+    }) as HTMLButtonElement;
+    clearBtn.hidden = this.originalSearchQuery.trim().length === 0;
+    this.origClearBtnEl = clearBtn;
+
+    searchField.appendChild(searchInput);
+    searchField.appendChild(clearBtn);
+    searchBar.appendChild(searchField);
+
+    const navCluster = el('div', { className: 'orig-search-nav' });
+    const countPill = el('span', {
+      className: 'orig-search-count mono',
+      attrs: { 'data-orig-search-count': 'true' },
+    });
+    this.origCountEl = countPill;
+    navCluster.appendChild(countPill);
+
+    const prevBtn = el('button', {
+      className: 'btn btn-sm orig-step-btn',
+      text: '↑',
+      attrs: {
+        type: 'button',
+        'data-action': 'orig-search-prev',
+        title: pickUiText(lang, '上一处 (Shift+Enter)', 'Previous match'),
+        'aria-label': pickUiText(lang, '上一处', 'Previous match'),
+      },
+    }) as HTMLButtonElement;
+    this.origPrevBtnEl = prevBtn;
+
+    const nextBtn = el('button', {
+      className: 'btn btn-sm orig-step-btn',
+      text: '↓',
+      attrs: {
+        type: 'button',
+        'data-action': 'orig-search-next',
+        title: pickUiText(lang, '下一处 (Enter)', 'Next match'),
+        'aria-label': pickUiText(lang, '下一处', 'Next match'),
+      },
+    }) as HTMLButtonElement;
+    this.origNextBtnEl = nextBtn;
+
+    navCluster.appendChild(prevBtn);
+    navCluster.appendChild(nextBtn);
+    searchBar.appendChild(navCluster);
+    pane.appendChild(searchBar);
+
+    const bodyHost = el('div', {
+      className: `orig-pane-body${isFullscreen ? ' is-fullscreen' : ''}`,
+      attrs: { 'data-orig-body': 'true' },
+    });
+    this.origBodyEl = bodyHost;
+    this.origSnippetHostEl = null;
+    this.origFrameEl = null;
+    pane.appendChild(bodyHost);
+
+    // Wire zero-focus-loss handlers (keeps PDF/HTML iframes decoupled from keystrokes!)
+    const handleSearchChange = (immediateFrameSync: boolean): void => {
+      this.originalSearchActiveIdx = 0;
+      this.syncPdfOpenLinkHref(record);
+      if (activeView === 'original' && (record.format === 'pdf' || record.format === 'html')) {
+        this.updateDecoupledIframeSearch(lang, record, immediateFrameSync);
+      } else {
+        this.renderOriginalBodyContent(lang, record, activeView, false);
+      }
+    };
+
+    searchInput.addEventListener('input', () => {
+      this.originalSearchQuery = searchInput.value;
+      handleSearchChange(false);
+    });
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && this.originalSearchQuery.trim()) {
+        e.preventDefault();
+        if (activeView === 'original' && record.format === 'pdf') {
+          this.syncPdfIframeFragment(record);
+        }
+        this.stepOriginalSearchHit(e.shiftKey ? -1 : 1);
+      } else if (e.key === 'Escape' && this.originalSearchQuery) {
+        e.preventDefault();
+        this.originalSearchQuery = '';
+        searchInput.value = '';
+        handleSearchChange(true);
+      }
+    });
+    clearBtn.addEventListener('click', () => {
+      this.originalSearchQuery = '';
+      searchInput.value = '';
+      handleSearchChange(true);
+      searchInput.focus();
+    });
+    prevBtn.addEventListener('click', () => this.stepOriginalSearchHit(-1));
+    nextBtn.addEventListener('click', () => this.stepOriginalSearchHit(1));
+
+    // Initial body render
+    this.renderOriginalBodyContent(lang, record, activeView, false);
+    return pane;
+  }
+
+  private syncPdfOpenLinkHref(record: MaterialRecord): void {
+    if (record.format !== 'pdf' || !this.origOpenLinkEl || !this.activeBlobUrl) return;
+    const q = this.originalSearchQuery.trim();
+    this.origOpenLinkEl.href = q
+      ? `${this.activeBlobUrl}#search=${encodeURIComponent(q)}`
+      : this.activeBlobUrl;
+  }
+
+  private syncPdfIframeFragment(record: MaterialRecord): void {
+    if (record.format !== 'pdf' || !this.origFrameEl || !this.activeBlobUrl) return;
+    const q = this.originalSearchQuery.trim();
+    const targetSrc = q
+      ? `${this.activeBlobUrl}#search=${encodeURIComponent(q)}`
+      : this.activeBlobUrl;
+    if (this.origFrameEl.src !== targetSrc) {
+      this.origFrameEl.src = targetSrc;
+    }
+  }
+
+  private updateDecoupledIframeSearch(
+    lang: LangMode,
+    record: MaterialRecord,
+    immediate: boolean
+  ): void {
+    const q = this.originalSearchQuery.trim();
+    if (this.origSnippetHostEl) {
+      clearEl(this.origSnippetHostEl);
+      if (record.format === 'pdf') {
+        const pdfSearchCorpus = [
+          record.rawText,
+          ...(record.analysis.policy?.clauses ?? []).map((c) => `${c.clauseNo} ${c.title} ${c.body}`),
+        ]
+          .filter(Boolean)
+          .join('\n');
+        const snipRes = this.renderSearchSnippetPanel(
+          lang,
+          pdfSearchCorpus,
+          q,
+          pickUiText(
+            lang,
+            '按 Enter 在下方 PDF 定位，或点「新标签开原格式 PDF」用原生 Ctrl+F',
+            'Press Enter to locate in PDF or open Native PDF for Ctrl+F'
+          )
+        );
+        if (snipRes.element) this.origSnippetHostEl.appendChild(snipRes.element);
+        this.originalSearchHitCount = snipRes.hitCount;
+      } else if (record.format === 'html') {
+        const snipRes = this.renderSearchSnippetPanel(
+          lang,
+          record.rawText,
+          q,
+          pickUiText(lang, '下方沙盒页面同步黄色高亮', 'Highlighted inside sandbox below')
+        );
+        if (snipRes.element) this.origSnippetHostEl.appendChild(snipRes.element);
+        this.originalSearchHitCount = snipRes.hitCount;
+
+        // Debounce sandboxed HTML srcdoc rebuild to avoid per-keystroke jank on large HTML files
+        this.clearHtmlDebounce();
+        const applyHtmlSrcdoc = (): void => {
+          if (
+            this.origFrameEl &&
+            this.loadedPreviewForId === record.id &&
+            this.loadedRawHtml !== null
+          ) {
+            const prepared = prepareSandboxedHtmlPreview(this.loadedRawHtml, this.originalSearchQuery.trim());
+            this.origFrameEl.srcdoc = prepared.srcdoc;
+            if (this.originalSearchHitCount === 0 && prepared.highlightCount > 0) {
+              this.originalSearchHitCount = prepared.highlightCount;
+              this.updateOrigSearchControls(lang);
+            }
+          }
+        };
+        if (immediate) {
+          applyHtmlSrcdoc();
+        } else {
+          this.htmlDebounceTimer = window.setTimeout(applyHtmlSrcdoc, 220);
+        }
+      }
+    }
+    this.updateOrigSearchControls(lang);
+  }
+
+  private updateOrigSearchControls(lang: LangMode): void {
+    const q = this.originalSearchQuery.trim();
+    if (this.origClearBtnEl) {
+      this.origClearBtnEl.hidden = q.length === 0;
+    }
+    if (this.origCountEl) {
+      if (!q) {
+        this.origCountEl.textContent = '';
+        this.origCountEl.hidden = true;
+      } else {
+        this.origCountEl.hidden = false;
+        if (this.originalSearchHitCount === 0) {
+          this.origCountEl.textContent = pickUiText(lang, '0 处', '0');
+          this.origCountEl.className = 'orig-search-count mono is-empty';
+        } else {
+          const cur = Math.min(this.originalSearchHitCount, this.originalSearchActiveIdx + 1);
+          this.origCountEl.textContent = `${cur} / ${this.originalSearchHitCount}`;
+          this.origCountEl.className = 'orig-search-count mono is-hit';
+        }
+      }
+    }
+    const disabled = !q || this.originalSearchHitCount === 0;
+    if (this.origPrevBtnEl) this.origPrevBtnEl.disabled = disabled;
+    if (this.origNextBtnEl) this.origNextBtnEl.disabled = disabled;
+  }
+
+  private applyActiveOrigSearchMark(scrollIntoView: boolean): void {
+    if (!this.origBodyEl) return;
+    const domHits = Array.from(
+      this.origBodyEl.querySelectorAll<HTMLElement>('mark.doc-search-hit[data-hit-idx]')
+    );
+    const snippetHits = Array.from(
+      this.origBodyEl.querySelectorAll<HTMLElement>('.orig-snippet-item[data-snippet-idx]')
+    );
+    const targets = snippetHits.length > 0 ? snippetHits : domHits;
+    if (targets.length === 0) return;
+
+    const clamped =
+      ((this.originalSearchActiveIdx % targets.length) + targets.length) % targets.length;
+    this.originalSearchActiveIdx = clamped;
+
+    for (let i = 0; i < targets.length; i += 1) {
+      targets[i].classList.toggle('active', i === clamped);
+    }
+
+    if (scrollIntoView) {
+      targets[clamped].scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+
+  private stepOriginalSearchHit(delta: number): void {
+    if (this.originalSearchHitCount <= 0) return;
+    this.originalSearchActiveIdx =
+      (this.originalSearchActiveIdx + delta + this.originalSearchHitCount) %
+      this.originalSearchHitCount;
+    this.applyActiveOrigSearchMark(true);
+    this.updateOrigSearchControls(this.store.getLang());
+  }
+
+  private renderNumberedTextViewer(text: string, query: string): { element: HTMLElement; hitCount: number } {
+    const wrap = el('div', { className: 'orig-lines-viewer mono' });
+    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    let hitIdx = 0;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const row = el('div', { className: 'orig-line-row' });
+      row.appendChild(el('span', { className: 'orig-line-num', text: String(i + 1) }));
+      const codeEl = el('span', { className: 'orig-line-text' });
+      const before = hitIdx;
+      hitIdx = appendHighlightedText(codeEl, lines[i] || ' ', query, {
+        markClass: 'doc-search-hit',
+        startHitIndex: hitIdx,
+      });
+      if (query.trim() && hitIdx > before) {
+        row.classList.add('has-hit');
+      }
+      row.appendChild(codeEl);
+      wrap.appendChild(row);
+    }
+    return { element: wrap, hitCount: hitIdx };
+  }
+
+  private renderSearchSnippetPanel(
+    lang: LangMode,
+    searchableText: string,
+    query: string,
+    noteText: string
+  ): { element: HTMLElement | null; hitCount: number } {
+    const q = query.trim();
+    if (!q) return { element: null, hitCount: 0 };
+
+    const summary = findTextMatches(searchableText, q, 120);
+    const box = el('div', {
+      className: 'orig-snippets-box',
+      attrs: { 'data-orig-snippets': 'true' },
+    });
+    const head = el('div', { className: 'control-row' });
+    head.appendChild(
+      el('strong', {
+        className: 'orig-snippets-title',
+        text: pickUiText(
+          lang,
+          `原文件文本索引命中 ${summary.totalCount} 处${summary.truncated ? '（显示前 120 处）' : ''}`,
+          `${summary.totalCount} text matches${summary.truncated ? ' (showing first 120)' : ''}`
+        ),
+      })
+    );
+    head.appendChild(el('span', { className: 'search-hit-meta', text: noteText }));
+    box.appendChild(head);
+
+    if (summary.matches.length === 0) {
+      box.appendChild(
+        el('p', {
+          className: 'search-hit-meta',
+          text: pickUiText(
+            lang,
+            '未在提取文本中命中该词（如为扫描版 PDF，请点上方「新标签开原格式 PDF」阅读）。',
+            'No match in extracted text (for scanned PDFs, open the native PDF viewer above).'
+          ),
+        })
+      );
+      return { element: box, hitCount: 0 };
+    }
+
+    const list = el('div', { className: 'orig-snippets-list' });
+    summary.matches.forEach((m, idx) => {
+      const item = el('button', {
+        className: `orig-snippet-item${idx === this.originalSearchActiveIdx ? ' active' : ''}`,
+        attrs: { type: 'button', 'data-snippet-idx': String(idx) },
+      });
+      item.appendChild(el('span', { className: 'orig-snippet-line mono', text: `L${m.lineNo}` }));
+      const txt = el('span', { className: 'orig-snippet-text' });
+      txt.appendChild(document.createTextNode(m.prefix));
+      txt.appendChild(el('mark', { className: 'doc-search-hit', text: m.matched }));
+      txt.appendChild(document.createTextNode(m.suffix));
+      item.appendChild(txt);
+      item.addEventListener('click', () => {
+        this.originalSearchActiveIdx = idx;
+        this.applyActiveOrigSearchMark(false);
+        this.updateOrigSearchControls(lang);
+      });
+      list.appendChild(item);
+    });
+    box.appendChild(list);
+    return { element: box, hitCount: summary.matches.length };
+  }
+
+  private renderOriginalBodyContent(
+    lang: LangMode,
+    record: MaterialRecord,
+    activeView: OriginalViewMode,
+    scrollToHit: boolean
+  ): void {
+    const host = this.origBodyEl;
+    if (!host) return;
+    clearEl(host);
+
+    const q = this.originalSearchQuery.trim();
+    const hasStructuredClauses =
+      record.docType === 'policy' &&
+      Boolean(record.analysis.policy?.clauses && record.analysis.policy.clauses.length > 0);
+
+    // Waiting for cloud rawText hydration
     if (
       record.source === 'cloud' &&
       !record.rawTextLoaded &&
       (record.format === 'md' || record.format === 'txt' || record.format === 'docx') &&
-      !hasStructuredClauses
+      activeView !== 'clauses'
     ) {
+      this.originalSearchHitCount = 0;
+      this.updateOrigSearchControls(lang);
       if (this.failedDetailForId === record.id) {
-        pane.appendChild(
+        host.appendChild(
           el('div', {
             className: 'error-banner',
-            text: pickLangText(lang, '云端正文加载失败，请检查网络或重试。', 'Failed to load full text from cloud.'),
+            text: pickUiText(lang, '云端正文加载失败，请检查网络或重试。', 'Failed to load full text from cloud.'),
           })
         );
         const retryDetailBtn = el('button', {
           className: 'btn btn-sm',
-          text: pickLangText(lang, '重试加载正文', 'Retry Loading Text'),
+          text: pickUiText(lang, '重试加载正文', 'Retry Loading Text'),
           attrs: { type: 'button' },
         });
         retryDetailBtn.addEventListener('click', () => {
           this.failedDetailForId = null;
           this.rerender();
         });
-        pane.appendChild(retryDetailBtn);
-        return pane;
+        host.appendChild(retryDetailBtn);
+        return;
       }
-      pane.appendChild(
+      host.appendChild(
         el('div', {
           className: 'info-banner',
-          text: pickLangText(lang, '正在从云端加载正文内容……', 'Loading full document text from cloud...'),
+          text: pickUiText(lang, '正在从云端加载正文内容……', 'Loading full document text from cloud...'),
         })
       );
-      return pane;
+      return;
     }
 
-    // Policy anchored clause view (when not overridden by raw source or binary PDF/HTML)
-    if (
-      hasStructuredClauses &&
-      record.analysis.policy?.clauses &&
-      !this.showMarkdownSource &&
-      record.format !== 'pdf' &&
-      record.format !== 'html'
-    ) {
-      pane.appendChild(renderPolicyClausesPane(lang, record.analysis.policy.clauses));
-      return pane;
+    // Mode A: Structured Anchored Clauses (with in-place <mark> search!)
+    if (activeView === 'clauses' && hasStructuredClauses && record.analysis.policy?.clauses) {
+      const rendered = renderPolicyClausesPane(lang, record.analysis.policy.clauses, q);
+      host.appendChild(rendered.element);
+      this.originalSearchHitCount = rendered.hitCount;
+      this.updateOrigSearchControls(lang);
+      this.applyActiveOrigSearchMark(scrollToHit);
+      return;
     }
 
-    if (
-      (record.format === 'md' || record.format === 'docx' || record.format === 'json') &&
-      record.rawText &&
-      !this.showMarkdownSource
-    ) {
-      const rendered = el('div', { className: 'material-rendered-body' });
-      rendered.innerHTML = renderSafeMarkdown(record.rawText).html;
-      pane.appendChild(rendered);
-      return pane;
+    // Mode B: Raw Source (line-numbered text / JSON with <mark> search)
+    if (activeView === 'source') {
+      const sourceText =
+        record.format === 'json' && this.loadedJsonSource
+          ? this.loadedJsonSource
+          : record.rawText || record.fileName;
+      const rendered = this.renderNumberedTextViewer(sourceText, q);
+      host.appendChild(rendered.element);
+      this.originalSearchHitCount = rendered.hitCount;
+      this.updateOrigSearchControls(lang);
+      this.applyActiveOrigSearchMark(scrollToHit);
+      return;
     }
 
-    if (record.format === 'md' || record.format === 'txt' || record.format === 'json') {
-      pane.appendChild(el('pre', { className: 'md-plain-text', text: record.rawText }));
-      return pane;
-    }
-
-    if (record.format === 'html' || record.format === 'pdf') {
-      if (this.failedPreviewForId === record.id) {
-        const errBox = el('div', { className: 'error-banner' });
-        errBox.appendChild(
-          document.createTextNode(
-            this.failedPreviewMessage ||
-              pickLangText(lang, '原文件加载失败。', 'Failed to load original file preview.')
-          )
-        );
-        pane.appendChild(errBox);
-
-        const retryBtn = el('button', {
-          className: 'btn btn-sm',
-          text: pickLangText(lang, '重试加载预览', 'Retry Preview'),
-          attrs: { type: 'button' },
-        });
-        retryBtn.addEventListener('click', () => {
-          this.failedPreviewForId = null;
-          this.failedPreviewMessage = null;
-          this.rerender();
-        });
-        pane.appendChild(retryBtn);
-        return pane;
+    // Mode C: Native / Original Format View
+    // C1. DOCX High-Fidelity Word A4 Paper Sheet
+    if (record.format === 'docx') {
+      if (this.loadedPreviewForId !== record.id && record.hasFileBlob && this.failedPreviewForId !== record.id) {
+        if (this.loadingPreviewForId !== record.id) {
+          void this.loadBinaryPreview(record);
+        }
       }
 
-      if (record.format === 'html') {
-        pane.appendChild(
-          el('p', {
-            className: 'search-hit-meta',
-            text: pickLangText(
+      if (this.loadedPreviewForId === record.id && this.loadedDocxHtml) {
+        const sheet = el('div', {
+          className: 'docx-paper-sheet material-rendered-body',
+          attrs: { 'data-docx-sheet': 'true' },
+        });
+        const hl = highlightSafeHtml(this.loadedDocxHtml, q);
+        sheet.innerHTML = hl.html;
+        host.appendChild(sheet);
+        this.originalSearchHitCount = hl.count;
+        this.updateOrigSearchControls(lang);
+        this.applyActiveOrigSearchMark(scrollToHit);
+        return;
+      }
+
+      // Graceful fallback while loading or if binary blob is absent
+      if (record.rawText) {
+        const sheet = el('div', { className: 'docx-paper-sheet material-rendered-body' });
+        const mdHtml = renderSafeMarkdown(record.rawText).html;
+        const hl = highlightSafeHtml(mdHtml, q);
+        sheet.innerHTML = hl.html;
+        host.appendChild(sheet);
+        this.originalSearchHitCount = hl.count;
+        this.updateOrigSearchControls(lang);
+        this.applyActiveOrigSearchMark(scrollToHit);
+        return;
+      }
+
+      host.appendChild(
+        el('div', {
+          className: 'info-banner',
+          text: pickUiText(lang, '正在解析 DOCX 原格式版式……', 'Rendering DOCX original sheet...'),
+        })
+      );
+      this.originalSearchHitCount = 0;
+      this.updateOrigSearchControls(lang);
+      return;
+    }
+
+    // C2. Markdown & Built-In Policy Original Document Sheet
+    if (record.format === 'md') {
+      const sheet = el('div', { className: 'material-rendered-body orig-md-sheet' });
+      const mdHtml = renderSafeMarkdown(record.rawText || '').html;
+      const hl = highlightSafeHtml(mdHtml, q);
+      sheet.innerHTML = hl.html;
+      host.appendChild(sheet);
+      this.originalSearchHitCount = hl.count;
+      this.updateOrigSearchControls(lang);
+      this.applyActiveOrigSearchMark(scrollToHit);
+      return;
+    }
+
+    // C3. JSON (.findeck.json) & Plain TXT Original View
+    if (record.format === 'json' || record.format === 'txt') {
+      if (
+        record.format === 'json' &&
+        record.hasFileBlob &&
+        this.loadedPreviewForId !== record.id &&
+        this.failedPreviewForId !== record.id &&
+        this.loadingPreviewForId !== record.id
+      ) {
+        void this.loadBinaryPreview(record);
+      }
+      const displayText =
+        record.format === 'json'
+          ? formatPrettyJson(this.loadedJsonSource ?? record.rawText)
+          : record.rawText || record.fileName;
+      const rendered = this.renderNumberedTextViewer(displayText, q);
+      host.appendChild(rendered.element);
+      this.originalSearchHitCount = rendered.hitCount;
+      this.updateOrigSearchControls(lang);
+      this.applyActiveOrigSearchMark(scrollToHit);
+      return;
+    }
+
+    // C4. HTML Sandboxed Original Preview (decoupled snippet host + persistent iframe)
+    if (record.format === 'html') {
+      if (this.failedPreviewForId === record.id) {
+        this.renderBinaryPreviewError(lang, host);
+        this.originalSearchHitCount = 0;
+        this.updateOrigSearchControls(lang);
+        return;
+      }
+
+      const snippetHost = el('div', { className: 'orig-snippet-host' });
+      this.origSnippetHostEl = snippetHost;
+      host.appendChild(snippetHost);
+
+      host.appendChild(
+        el('p', {
+          className: 'search-hit-meta',
+          text: pickUiText(
+            lang,
+            'HTML 原件在零脚本 + 零外链 CSP 安全沙盒（sandbox=""）内原样渲染，确保安全隔离。',
+            'HTML rendered in a zero-script, zero-network CSP sandbox (sandbox="").'
+          ),
+        })
+      );
+
+      if (this.htmlTooLargeForId === record.id) {
+        host.appendChild(
+          el('div', {
+            className: 'info-banner',
+            text: pickUiText(
               lang,
-              'HTML 原文件在零脚本 + 零外链 CSP 安全沙盒（sandbox=""）内隔离预览。',
-              'HTML rendered inside a zero-script, zero-network CSP sandbox (sandbox="").'
+              '该 HTML 文件超过 2 MB，为避免移动设备卡顿已停用内嵌预览，请点击上方「下载原件」查看。',
+              'HTML exceeds 2 MB inline preview limit; please click Download above.'
             ),
           })
         );
-
-        if (this.htmlTooLargeForId === record.id) {
-          pane.appendChild(
-            el('div', {
-              className: 'info-banner',
-              text: pickLangText(
-                lang,
-                '该 HTML 文件超过 2 MB，为避免移动设备卡顿已停用内嵌预览，请点击上方「下载原件」查看。',
-                'HTML exceeds 2 MB inline preview limit; please click Download above.'
-              ),
-            })
-          );
-          return pane;
-        }
-
-        const frame = el('iframe', {
-          className: 'material-iframe-preview',
-          attrs: {
-            sandbox: '',
-            referrerpolicy: 'no-referrer',
-            title: record.title,
-          },
-        }) as HTMLIFrameElement;
-
-        if (this.loadedPreviewForId === record.id && this.loadedHtmlSource !== null) {
-          frame.srcdoc = this.loadedHtmlSource;
-        } else {
-          frame.srcdoc =
-            '<!doctype html><html><head>' +
-            SANDBOX_HTML_CSP +
-            '</head><body style="font-family:sans-serif;color:#666;padding:12px;">Loading preview...</body></html>';
-          if (this.loadingPreviewForId !== record.id) {
-            void this.loadBinaryPreview(record);
-          }
-        }
-        pane.appendChild(frame);
-        return pane;
+        this.origFrameEl = null;
+        this.updateDecoupledIframeSearch(lang, record, true);
+        return;
       }
 
-      // PDF Preview (plus anchored clauses below if a policy PDF had paired clauses)
-      const pdfActions = el('div', { className: 'kp-actions' });
-      if (this.loadedPreviewForId === record.id && this.activeBlobUrl) {
-        const openLink = el('a', {
-          className: 'btn btn-sm btn-primary',
-          text: pickLangText(lang, '新标签页全屏看 PDF ↗', 'Open PDF Fullscreen ↗'),
-          attrs: {
-            href: this.activeBlobUrl,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-          },
-        });
-        pdfActions.appendChild(openLink);
+      const frame = el('iframe', {
+        className: 'material-iframe-preview',
+        attrs: {
+          sandbox: '',
+          referrerpolicy: 'no-referrer',
+          title: record.title,
+        },
+      }) as HTMLIFrameElement;
+      this.origFrameEl = frame;
+
+      if (this.loadedPreviewForId === record.id && this.loadedRawHtml !== null) {
+        frame.srcdoc = prepareSandboxedHtmlPreview(this.loadedRawHtml, q).srcdoc;
+      } else {
+        frame.srcdoc =
+          '<!doctype html><html><head>' +
+          SANDBOX_HTML_CSP +
+          '</head><body style="font-family:sans-serif;color:#666;padding:12px;">Loading preview...</body></html>';
+        if (this.loadingPreviewForId !== record.id) {
+          void this.loadBinaryPreview(record);
+        }
       }
-      pdfActions.appendChild(
-        el('span', {
+      host.appendChild(frame);
+      this.updateDecoupledIframeSearch(lang, record, true);
+      return;
+    }
+
+    // C5. PDF Native Viewer (decoupled snippet host + persistent iframe that never reloads per keystroke!)
+    if (record.format === 'pdf') {
+      if (this.failedPreviewForId === record.id) {
+        this.renderBinaryPreviewError(lang, host);
+        this.originalSearchHitCount = 0;
+        this.updateOrigSearchControls(lang);
+        return;
+      }
+
+      const snippetHost = el('div', { className: 'orig-snippet-host' });
+      this.origSnippetHostEl = snippetHost;
+      host.appendChild(snippetHost);
+
+      host.appendChild(
+        el('p', {
           className: 'search-hit-meta',
-          text: pickLangText(
+          text: pickUiText(
             lang,
             'iOS Safari / 微信内置浏览器如仅显示首页，请点「下载原件」用系统阅读器打开',
             'On iOS Safari / WeChat WebView, use Download if inline PDF shows only page 1'
           ),
         })
       );
-      pane.appendChild(pdfActions);
 
       if (this.loadedPreviewForId === record.id && this.activeBlobUrl) {
-        pane.appendChild(
-          el('iframe', {
-            className: 'material-iframe-preview pdf-preview-frame',
-            attrs: { src: this.activeBlobUrl, title: record.title },
-          })
-        );
+        const pdfSrc = q
+          ? `${this.activeBlobUrl}#search=${encodeURIComponent(q)}`
+          : this.activeBlobUrl;
+        const pdfFrame = el('iframe', {
+          className: 'material-iframe-preview pdf-preview-frame',
+          attrs: { src: pdfSrc, title: record.title },
+        }) as HTMLIFrameElement;
+        this.origFrameEl = pdfFrame;
+        host.appendChild(pdfFrame);
       } else {
-        pane.appendChild(
+        this.origFrameEl = null;
+        host.appendChild(
           el('div', {
             className: 'info-banner',
-            text: pickLangText(lang, '正在载入 PDF 原文件预览……', 'Loading PDF preview...'),
+            text: pickUiText(lang, '正在载入 PDF 原文件预览……', 'Loading PDF preview...'),
           })
         );
         if (this.loadingPreviewForId !== record.id) {
@@ -2264,14 +3020,197 @@ export class MaterialsView {
         }
       }
 
-      if (hasStructuredClauses && record.analysis.policy?.clauses) {
-        pane.appendChild(renderPolicyClausesPane(lang, record.analysis.policy.clauses));
-      }
-      return pane;
+      this.syncPdfOpenLinkHref(record);
+      this.updateDecoupledIframeSearch(lang, record, true);
+      return;
     }
 
-    pane.appendChild(el('pre', { className: 'md-plain-text', text: record.rawText || record.fileName }));
-    return pane;
+    const fallback = this.renderNumberedTextViewer(record.rawText || record.fileName, q);
+    host.appendChild(fallback.element);
+    this.originalSearchHitCount = fallback.hitCount;
+    this.updateOrigSearchControls(lang);
+    this.applyActiveOrigSearchMark(scrollToHit);
+  }
+
+  private renderBinaryPreviewError(lang: LangMode, host: HTMLElement): void {
+    const errBox = el('div', { className: 'error-banner' });
+    errBox.appendChild(
+      document.createTextNode(
+        this.failedPreviewMessage ||
+          pickUiText(lang, '原文件加载失败。', 'Failed to load original file preview.')
+      )
+    );
+    host.appendChild(errBox);
+
+    const retryBtn = el('button', {
+      className: 'btn btn-sm',
+      text: pickUiText(lang, '重试加载预览', 'Retry Preview'),
+      attrs: { type: 'button' },
+    });
+    retryBtn.addEventListener('click', () => {
+      this.failedPreviewForId = null;
+      this.failedPreviewMessage = null;
+      this.rerender();
+    });
+    host.appendChild(retryBtn);
+  }
+
+  private registerSessionBlobUrl(blob: Blob): string {
+    const url = URL.createObjectURL(blob);
+    this.openTabBlobUrls.push(url);
+    // Keep session-lived URLs (FIFO cap 24; browser auto-reclaims all on page unload)
+    while (this.openTabBlobUrls.length > 24) {
+      const oldest = this.openTabBlobUrls.shift();
+      if (oldest) URL.revokeObjectURL(oldest);
+    }
+    return url;
+  }
+
+  private deliverUrlToTab(
+    lang: LangMode,
+    url: string,
+    preOpenedWin: Window | null,
+    fragment = ''
+  ): void {
+    const fullUrl = fragment ? `${url}${fragment}` : url;
+    if (preOpenedWin && !preOpenedWin.closed) {
+      try {
+        preOpenedWin.opener = null;
+        preOpenedWin.location.replace(fullUrl);
+        return;
+      } catch {
+        // Fall through to synchronous-link fallback banner
+      }
+    }
+    // Popup blocked or closed during async read: surface an immediately clickable synchronous link
+    this.statusNotice = {
+      kind: 'info',
+      text: pickUiText(
+        lang,
+        '原格式文件已准备就绪（如浏览器拦截了自动弹窗，请直接点击右侧链接打开）：',
+        'Original document is ready (if your browser blocked the popup, click here to open):'
+      ),
+      actionHref: fullUrl,
+      actionLabel: pickUiText(lang, '点此打开原格式 ↗', 'Open Original ↗'),
+    };
+    this.rerender();
+  }
+
+  private deliverBlobToTab(
+    lang: LangMode,
+    blob: Blob,
+    preOpenedWin: Window | null,
+    fragment = ''
+  ): void {
+    const url = this.registerSessionBlobUrl(blob);
+    this.deliverUrlToTab(lang, url, preOpenedWin, fragment);
+  }
+
+  /**
+   * Opens the document in its original / highest-fidelity native format safely:
+   * - Synchronously acquires a blank tab inside the user click gesture before async byte loading (prevents Safari/iOS popup blocking)
+   * - PDF: native browser PDF tab (with #search= if active)
+   * - HTML: strict zero-XSS fullscreen sandboxed modal (never runs untrusted scripts on host origin)
+   * - DOCX: zero-script CSP-locked standalone A4 Word sheet in new tab (plus Download .docx for Word/WPS)
+   * - MD / Built-in Policy: zero-script CSP-locked standalone rendered document in new tab
+   * - TXT / JSON: native browser text/plain or application/json tab
+   */
+  private async openOriginalInNativeFormat(lang: LangMode, record: MaterialRecord): Promise<void> {
+    if (record.format === 'html') {
+      this.originalViewMode = 'original';
+      this.originalViewUserChosen = true;
+      this.fullscreenOriginal = true;
+      this.rerender();
+      return;
+    }
+
+    // Synchronous popup allocation inside user click gesture (prevents Safari/iOS/Firefox popup blockers)
+    let preWin: Window | null = null;
+    try {
+      preWin = window.open('', '_blank');
+      if (preWin) {
+        preWin.opener = null;
+      }
+    } catch {
+      preWin = null;
+    }
+
+    try {
+      if (record.format === 'pdf') {
+        const frag = this.originalSearchQuery.trim()
+          ? `#search=${encodeURIComponent(this.originalSearchQuery.trim())}`
+          : '';
+        if (this.loadedPreviewForId === record.id && this.activeBlobUrl) {
+          const sharedUrl = this.promoteActiveBlobForTab()!;
+          this.deliverUrlToTab(lang, sharedUrl, preWin, frag);
+          return;
+        }
+        const payload = await this.store.getMaterialFileBytes(record.id);
+        if (!payload) throw new Error('未找到 PDF 原文件数据。');
+        const copy = new Uint8Array(payload.bytes.byteLength);
+        copy.set(payload.bytes);
+        this.deliverBlobToTab(lang, new Blob([copy.buffer], { type: 'application/pdf' }), preWin, frag);
+        return;
+      }
+
+      if (record.format === 'txt') {
+        const payload = record.hasFileBlob ? await this.store.getMaterialFileBytes(record.id) : null;
+        const text = payload ? decodeUtf8Bytes(payload.bytes) : record.rawText;
+        this.deliverBlobToTab(lang, new Blob([text], { type: 'text/plain;charset=utf-8' }), preWin);
+        return;
+      }
+
+      if (record.format === 'json') {
+        const payload = record.hasFileBlob ? await this.store.getMaterialFileBytes(record.id) : null;
+        const text = payload ? formatPrettyJson(decodeUtf8Bytes(payload.bytes)) : formatPrettyJson(record.rawText);
+        this.deliverBlobToTab(lang, new Blob([text], { type: 'application/json;charset=utf-8' }), preWin);
+        return;
+      }
+
+      if (record.format === 'docx') {
+        let docxHtml = this.loadedPreviewForId === record.id ? this.loadedDocxHtml : null;
+        if (!docxHtml && record.hasFileBlob) {
+          const payload = await this.store.getMaterialFileBytes(record.id);
+          if (payload) {
+            const rendered = await renderRichDocxHtml(payload.bytes, browserInflate);
+            if (rendered.html) docxHtml = rendered.html;
+          }
+        }
+        const bodyHtml = docxHtml || renderSafeMarkdown(record.rawText || '').html;
+        const standalone = buildStandaloneOriginalHtml({
+          title: record.title,
+          fileName: record.fileName,
+          formatLabel: 'DOCX · WORD ORIGINAL',
+          bodyHtml,
+          isDocxSheet: true,
+        });
+        this.deliverBlobToTab(lang, new Blob([standalone], { type: 'text/html;charset=utf-8' }), preWin);
+        return;
+      }
+
+      // MD / Built-in Policy standalone zero-script rendered document
+      const mdHtml = renderSafeMarkdown(record.rawText || '').html;
+      const standalone = buildStandaloneOriginalHtml({
+        title: record.title,
+        fileName: record.fileName,
+        formatLabel: 'MARKDOWN ORIGINAL',
+        bodyHtml: mdHtml,
+      });
+      this.deliverBlobToTab(lang, new Blob([standalone], { type: 'text/html;charset=utf-8' }), preWin);
+    } catch (err) {
+      if (preWin && !preWin.closed) {
+        try {
+          preWin.close();
+        } catch {
+          // ignore
+        }
+      }
+      this.statusNotice = {
+        kind: 'error',
+        text: err instanceof Error ? err.message : pickUiText(lang, '打开原格式失败。', 'Failed to open original format.'),
+      };
+      this.rerender();
+    }
   }
 
   private async loadBinaryPreview(record: MaterialRecord): Promise<void> {
@@ -2296,8 +3235,7 @@ export class MaterialsView {
           this.htmlTooLargeForId = record.id;
           this.loadedPreviewForId = record.id;
         } else {
-          const rawHtml = new TextDecoder('utf-8').decode(payload.bytes);
-          this.loadedHtmlSource = injectSandboxCspIntoHtml(rawHtml);
+          this.loadedRawHtml = decodeUtf8Bytes(payload.bytes);
           this.loadedPreviewForId = record.id;
         }
       } else if (record.format === 'pdf') {
@@ -2306,6 +3244,14 @@ export class MaterialsView {
         copy.set(payload.bytes);
         const blob = new Blob([copy.buffer], { type: 'application/pdf' });
         this.activeBlobUrl = URL.createObjectURL(blob);
+        this.loadedPreviewForId = record.id;
+      } else if (record.format === 'docx') {
+        const rendered = await renderRichDocxHtml(payload.bytes, browserInflate);
+        if (seq !== this.previewSeq || this.lastRenderedRecordId !== record.id) return;
+        this.loadedDocxHtml = rendered.html || null;
+        this.loadedPreviewForId = record.id;
+      } else if (record.format === 'json') {
+        this.loadedJsonSource = decodeUtf8Bytes(payload.bytes);
         this.loadedPreviewForId = record.id;
       }
     } catch (err) {

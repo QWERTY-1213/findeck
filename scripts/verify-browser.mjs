@@ -313,6 +313,70 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   const desktopHubLightShot = path.join(shotDir, 'desktop-hub-light.png');
   await cdp.screenshot(desktopHubLightShot);
 
+  // 1b. v3.1 Homepage Directory Search (live filtering, zero focus loss, <mark> highlight across cards & directory tree)
+  const hubDirSearch = await cdp.evaluate(`
+    const dirInput = document.querySelector('input[data-search="hub-directory"]');
+    if (!dirInput) return { ok: false, reason: 'Hub directory search input missing' };
+    dirInput.focus();
+    dirInput.value = '缓考';
+    dirInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 150));
+
+    const keptFocus = document.activeElement === dirInput;
+    const courseVisible = Boolean(document.querySelector('[data-hub-card="builtin-course-finance"]'));
+    const policyVisible = Boolean(document.querySelector('[data-hub-card="builtin-policy-academic-guide"]'));
+    const markCount = document.querySelectorAll('mark.hub-search-mark').length;
+    const statText = document.querySelector('[data-hub-search-stat]')?.textContent || '';
+
+    // Clear search cleanly
+    document.querySelector('[data-action="clear-hub-search"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const restoredBoth =
+      Boolean(document.querySelector('[data-hub-card="builtin-course-finance"]')) &&
+      Boolean(document.querySelector('[data-hub-card="builtin-policy-academic-guide"]'));
+
+    return {
+      ok: keptFocus && !courseVisible && policyVisible && markCount >= 1 && restoredBoth,
+      keptFocus,
+      courseVisible,
+      policyVisible,
+      markCount,
+      statText,
+      restoredBoth,
+    };
+  `);
+  assert(hubDirSearch.ok, `Homepage Directory Search failed: ${JSON.stringify(hubDirSearch)}`);
+
+  // Also verify multi-token Hub search (`缓考 旷考`) & domain-filtered stat accuracy
+  const hubMultiSearch = await cdp.evaluate(`
+    const dirInput = document.querySelector('input[data-search="hub-directory"]');
+    dirInput.focus();
+    dirInput.value = '缓考 旷考';
+    dirInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 120));
+    const markTexts = Array.from(document.querySelectorAll('mark.hub-search-mark')).map((m) => m.textContent);
+    const hasDefer = markTexts.includes('缓考');
+
+    // Switch domain filter to course while searching '缓考 旷考' -> stat should report 0 in current tab
+    document.querySelector('[data-hub-filter="course"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const tabStat = document.querySelector('[data-hub-search-stat]')?.textContent || '';
+
+    // Reset back to all & clear search
+    document.querySelector('[data-hub-filter="all"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    document.querySelector('[data-action="clear-hub-search"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    return { ok: hasDefer && /0/.test(tabStat), hasDefer, tabStat };
+  `);
+  assert(hubMultiSearch.ok, `Hub multi-token & domain-filtered stat failed: ${JSON.stringify(hubMultiSearch)}`);
+
+  // Scroll to capture Directory Tree screenshot
+  await cdp.evaluate(`document.querySelector('[data-hub-section="directory-tree"]')?.scrollIntoView({ block: 'start' }); await new Promise((r) => setTimeout(r, 150));`);
+  const desktopTreeLightShot = path.join(shotDir, 'desktop-tree-light.png');
+  await cdp.screenshot(desktopTreeLightShot);
+  await cdp.evaluate(`window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 100));`);
+
   // 2. Theme Toggle -> Dark Mode on Hub
   const themeResult = await cdp.evaluate(`
     const btn = document.querySelector('[data-action="toggle-theme"]');
@@ -414,8 +478,66 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     `Desktop Policy view overflow: ${policyFlow.scrollWidth} > ${policyFlow.innerWidth}`
   );
 
+  // Scroll to top of Materials/Policy view to capture clean Split Header + Original Pane Toolbar & Search Bar
+  await cdp.evaluate(`window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 120));`);
   const desktopPolicyShot = path.join(shotDir, 'desktop-policy-light.png');
   await cdp.screenshot(desktopPolicyShot);
+
+  // 4b. v3.1 Original Pane: In-Document Search + Next/Prev Hit + Switch to Original Format (MD) + Fullscreen Modal
+  const origPaneCheck = await cdp.evaluate(`
+    const origInput = document.querySelector('input[data-search="original-doc"]');
+    if (!origInput) return { ok: false, reason: 'Original search input missing' };
+    origInput.focus();
+    origInput.value = '缓考';
+    origInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 140));
+    const keptFocus = document.activeElement === origInput;
+    const clauseHits = document.querySelectorAll('[data-pane="original"] mark.doc-search-hit').length;
+    const countText1 = document.querySelector('[data-orig-search-count]')?.textContent || '';
+
+    // Step to next match
+    document.querySelector('[data-action="orig-search-next"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    const countText2 = document.querySelector('[data-orig-search-count]')?.textContent || '';
+
+    // Switch Original Pane to Original Format view (MD rendered sheet) and confirm search highlights persist!
+    const origFmtBtn = document.querySelector('[data-orig-view="original"]');
+    if (!origFmtBtn) return { ok: false, reason: 'Original format view switch missing' };
+    origFmtBtn.click();
+    await new Promise((r) => setTimeout(r, 140));
+    const mdSheetHits = document.querySelectorAll('.orig-md-sheet mark.doc-search-hit').length;
+    const hasOpenNativeBtn = Boolean(document.querySelector('[data-action="open-original-native"]'));
+
+    // Open Fullscreen Original Modal and verify search bar exists inside modal
+    document.querySelector('[data-action="toggle-fullscreen-original"]')?.click();
+    await new Promise((r) => setTimeout(r, 140));
+    const hasModal = Boolean(document.querySelector('[data-modal="fullscreen-original"]'));
+    const hasModalSearch = Boolean(document.querySelector('[data-modal="fullscreen-original"] input[data-search="original-doc"]'));
+
+    return {
+      ok: keptFocus && clauseHits >= 2 && countText1.startsWith('1 /') && countText2.startsWith('2 /') && mdSheetHits >= 2 && hasOpenNativeBtn && hasModal && hasModalSearch,
+      keptFocus,
+      clauseHits,
+      countText1,
+      countText2,
+      mdSheetHits,
+      hasOpenNativeBtn,
+      hasModal,
+      hasModalSearch,
+    };
+  `);
+  assert(origPaneCheck.ok, `v3.1 Original pane search/format/modal failed: ${JSON.stringify(origPaneCheck)}`);
+
+  const desktopOrigModalShot = path.join(shotDir, 'desktop-original-fullscreen.png');
+  await cdp.screenshot(desktopOrigModalShot);
+
+  // Close fullscreen modal & clear original search
+  await cdp.evaluate(`
+    document.querySelector('[data-action="toggle-fullscreen-original"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    document.querySelector('[data-action="orig-search-clear"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+  `);
 
   // Verify Breadcrumb returns to Hub
   const breadcrumbBack = await cdp.evaluate(`
@@ -605,23 +727,26 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   const mobileHubLightShot = path.join(shotDir, 'mobile-hub-light.png');
   await cdp.screenshot(mobileHubLightShot);
 
-  // Mobile Dark Policy view
+  // Mobile Dark Policy view + Original Pane (390x844 overflow & toolbar check)
   await cdp.evaluate(`
     document.querySelector('[data-action="toggle-theme"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
-    document.querySelector('[data-hub-jump="builtin-policy-academic-guide:policy-redlines"]')?.click();
+    document.querySelector('[data-hub-jump="builtin-policy-academic-guide:original"]')?.click();
     await new Promise((r) => setTimeout(r, 220));
   `);
   const mobilePolicyDark = await cdp.evaluate(`
     return {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
-      hasPolicy: Boolean(document.getElementById('policy-redlines')),
+      hasOriginalPane: Boolean(document.querySelector('[data-pane="original"]')),
+      hasOriginalSearch: Boolean(document.querySelector('input[data-search="original-doc"]')),
     };
   `);
   assert(
-    mobilePolicyDark.hasPolicy && mobilePolicyDark.scrollWidth <= mobilePolicyDark.innerWidth,
-    `Mobile Policy Dark failed: ${JSON.stringify(mobilePolicyDark)}`
+    mobilePolicyDark.hasOriginalPane &&
+      mobilePolicyDark.hasOriginalSearch &&
+      mobilePolicyDark.scrollWidth <= mobilePolicyDark.innerWidth,
+    `Mobile Original Dark failed: ${JSON.stringify(mobilePolicyDark)}`
   );
   const mobilePolicyDarkShot = path.join(shotDir, 'mobile-policy-dark.png');
   await cdp.screenshot(mobilePolicyDarkShot);
@@ -644,8 +769,10 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   return {
     screenshots: [
       desktopHubLightShot,
+      desktopTreeLightShot,
       desktopHubDarkShot,
       desktopPolicyShot,
+      desktopOrigModalShot,
       mobileHubLightShot,
       mobilePolicyDarkShot,
       mobileToolsDarkShot,

@@ -1,6 +1,6 @@
 <div align="center">
 
-# FinDeck v3.0
+# FinDeck v3.1
 
 **Polymorphic Academic Document Decomposition & Interactive Knowledge Workbench**  
 **高校多类型文档拆解与交互知识工作台（学科课件 · 规章制度 · 办事手册 · 通用资料）**
@@ -11,7 +11,7 @@
 [![Offline First](https://img.shields.io/badge/Offline--First-100%25-1B4965?style=flat-square)](#key-capabilities)
 [![License: MIT](https://img.shields.io/badge/License-MIT-4E4840?style=flat-square)](./LICENSE)
 
-[Live App](https://qwerty-1213.github.io/findeck/) · [English](#english-overview) · [中文简介](#中文简介) · [Architecture](./docs/ARCHITECTURE.md) · [Agent Ingest Spec](./docs/AGENT_INGEST_SPEC.md) · [Cloud Sync Setup](./docs/CLOUD_SETUP.md) · [Mini Program Guide](./docs/MINI_PROGRAM_MIGRATION.md) · [Contributing](./docs/CONTRIBUTING.md)
+[Live App](https://qwerty-1213.github.io/findeck/) · [English](#english-overview) · [中文简介](#中文简介) · [Architecture](./docs/ARCHITECTURE.md) · [Redesign Prompt](./docs/REDESIGN_PROMPT.md) · [Agent Ingest Spec](./docs/AGENT_INGEST_SPEC.md) · [Cloud Sync Setup](./docs/CLOUD_SETUP.md) · [Mini Program Guide](./docs/MINI_PROGRAM_MIGRATION.md) · [Contributing](./docs/CONTRIBUTING.md)
 
 </div>
 
@@ -41,10 +41,15 @@ Through the open **`findeck-pack/v1` Agent Ingestion Protocol** (`.findeck.json`
 
 ## Key Capabilities | 核心能力
 
-1. **Global Navigation Hub & Breadcrumb Shell (`hub`)**
-   - Multi-dimensional domain partitions (`All`, `Courses`, `Policies`, `General`, `Private Passcode Zone`) with live mastery & checklist progress bars.
-   - **Document × Sub-Section Direct-Jump Matrix**: Jump straight from any card into `Notes / SM-2 / Quiz / Sandboxes` (courses) or `Red Lines / Decision Tree / Workflow & Checklist / FAQ / Original Clauses` (policies).
-   - **Cross-Library Unified Directory Tree & Instant Search (`/`)**: Real-time search across built-in KPs, flashcards, quizzes, policy red lines, decision rules, FAQs, clauses, and uploaded documents with deep anchor highlighting.
+1. **Searchable Global Navigation Hub & Editorial Directory (`hub`)**
+   - Integrated **In-Hub Directory Search** that instantaneously filters both the Document Matrix and the collapsible Cross-Library Directory Tree with live hit counters and `<mark>` highlights.
+   - Precision Broadsheet editorial domain tabs (`All`, `Courses`, `Policies`, `General`, `Private`) with live mastery & checklist progress bars.
+   - **Document × Sub-Section Direct-Jump Matrix** plus one-click **Original Format ↗** launchers and cross-library `/` instant search.
+
+2. **Native Original-Format Viewer & In-Document Search (`materials`)**
+   - Switch effortlessly between **Original Format**, **Anchored Clauses**, and **Raw Source**, or launch **Open Original Format ↗** / **Fullscreen Original Reader**.
+   - Built-in zero-dependency **Rich DOCX A4 Renderer** (bold, italic, underline, alignment, headings, tables), native PDF viewer (`#search=` support), zero-script CSP sandboxed HTML preview, and line-numbered TXT/JSON viewing.
+   - Pinned **In-Document Original Search Bar** with `X / Y` hit counter, `↑`/`↓` (`Enter` / `Shift+Enter`) hit stepping, entity-safe `<mark>` highlighting, and PDF/HTML matched snippet index.
 
 2. **Polymorphic Document Decomposition (`course` · `policy` · `general`)**
    - **`course`**: Full bilingual derivatives workbench + support for importing external course `.findeck.json` packs (including interactive diagnostic MCQs, formulas, pitfalls, and flashcards).

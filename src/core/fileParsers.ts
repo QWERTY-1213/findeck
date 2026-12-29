@@ -130,7 +130,7 @@ export function guessTitleFromFileName(fileName: string): string {
   return stem.replace(/[_-]+/g, ' ').trim() || clean;
 }
 
-function decodeXmlEntities(str: string): string {
+export function decodeXmlEntities(str: string): string {
   return str
     .replace(/&nbsp;/gi, ' ')
     .replace(/&lt;/gi, '<')
@@ -206,11 +206,28 @@ function stripHtmlCommentsLinear(html: string): string {
 export const SANDBOX_HTML_CSP =
   '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\';">';
 
+function findPrologueTagEnd(src: string, startLt: number): number {
+  let i = startLt + 1;
+  let quote: string | null = null;
+  while (i < src.length) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
 /**
  * Strict HTML prologue-only <head> locator for sandbox CSP injection (zero DOM, linear O(n)).
+ * Quote-aware tag end scanning prevents `<head data-x=">">` attribute injection bypasses.
  * Only skips whitespace, HTML comments, <!doctype ...>, and <html ...> before <head>;
- * any other token (e.g. <title><head></title>, <div data-x="<head>">, raw text) immediately
- * falls back to wrapping with a guaranteed top-level CSP <head>.
+ * any other token or unclosed tag immediately falls back to wrapping with a guaranteed top-level CSP <head>.
  */
 export function injectSandboxCspIntoHtml(rawHtml: string): string {
   const src = rawHtml.replace(/^\uFEFF/, '');
@@ -235,7 +252,7 @@ export function injectSandboxCspIntoHtml(rawHtml: string): string {
 
     // Skip <!doctype ...>
     if (lower.startsWith('<!doctype', i)) {
-      const endDoc = lower.indexOf('>', i + 9);
+      const endDoc = findPrologueTagEnd(src, i);
       if (endDoc < 0) break;
       i = endDoc + 1;
       continue;
@@ -243,15 +260,15 @@ export function injectSandboxCspIntoHtml(rawHtml: string): string {
 
     // Skip <html ...>
     if (lower.startsWith('<html', i) && (i + 5 >= lower.length || /[\s>]/.test(lower[i + 5]))) {
-      const endHtml = lower.indexOf('>', i + 5);
+      const endHtml = findPrologueTagEnd(src, i);
       if (endHtml < 0) break;
       i = endHtml + 1;
       continue;
     }
 
-    // Match genuine prologue <head ...>
+    // Match genuine prologue <head ...> with quote-aware tag boundary
     if (lower.startsWith('<head', i) && (i + 5 >= lower.length || /[\s>]/.test(lower[i + 5]))) {
-      const endHead = lower.indexOf('>', i + 5);
+      const endHead = findPrologueTagEnd(src, i);
       if (endHead > -1 && src[endHead - 1] !== '/') {
         headInsertIdx = endHead + 1;
       }
@@ -466,12 +483,12 @@ function escapeMarkdownTableCell(raw: string): string {
 }
 
 /**
- * Pure DOCX archive + OOXML parser producing structured Markdown text and headings.
+ * Hardened DOCX main XML extractor (validates ZIP magic bytes, rejects ZIP64 & >20MB zip-bombs).
  */
-export async function parseDocxBytes(
+export async function extractDocxMainXml(
   bytes: Uint8Array,
   inflate?: InflateFn
-): Promise<{ text: string; headings: MaterialHeading[]; warning?: string }> {
+): Promise<{ xml: string | null; warning?: string }> {
   if (
     bytes.length < 4 ||
     bytes[0] !== 0x50 ||
@@ -484,15 +501,33 @@ export async function parseDocxBytes(
   const extracted = await extractZipEntry(bytes, OOXML_MAIN_ENTRY, inflate);
   if (!extracted.data) {
     return {
-      text: '',
-      headings: [],
+      xml: null,
       warning:
         extracted.warning ??
         '无法在 DOCX 压缩包中读取主正文 XML，原文件仍可下载，建议手动补充摘要。 / Could not locate main OOXML payload inside DOCX archive.',
     };
   }
 
-  const xml = decodeUtf8Bytes(extracted.data);
+  return { xml: decodeUtf8Bytes(extracted.data) };
+}
+
+/**
+ * Pure DOCX archive + OOXML parser producing structured Markdown text and headings.
+ */
+export async function parseDocxBytes(
+  bytes: Uint8Array,
+  inflate?: InflateFn
+): Promise<{ text: string; headings: MaterialHeading[]; warning?: string }> {
+  const extracted = await extractDocxMainXml(bytes, inflate);
+  if (!extracted.xml) {
+    return {
+      text: '',
+      headings: [],
+      warning: extracted.warning,
+    };
+  }
+
+  const xml = extracted.xml;
   const bodyMatch = /<w:body\b[^>]*>([\s\S]*?)<\/w:body>/i.exec(xml);
   const body = bodyMatch ? bodyMatch[1] : xml;
 

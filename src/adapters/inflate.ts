@@ -2,6 +2,8 @@ import { MAX_DECOMPRESSED_BYTES, type InflateFn } from '../core/fileParsers';
 
 /**
  * Browser-native Deflate/Inflate adapter using Web Streams DecompressionStream (0 external deps).
+ * Runs write & read concurrently so maxOutputBytes hard-stops zip bombs mid-stream without
+ * buffering full output or leaving unhandled promise rejections on abort/corrupt streams.
  */
 export const browserInflate: InflateFn = async (
   compressed: Uint8Array,
@@ -15,25 +17,62 @@ export const browserInflate: InflateFn = async (
   const format = rawDeflate ? 'deflate-raw' : 'deflate';
   const ds = new DecompressionStream(format);
   const writer = ds.writable.getWriter();
+  const reader = ds.readable.getReader();
+
   const safeCopy = new Uint8Array(compressed.byteLength);
   safeCopy.set(compressed);
-  await writer.write(safeCopy);
-  await writer.close();
 
-  const reader = ds.readable.getReader();
+  let aborted = false;
+  let writeError: unknown = null;
+  const writePromise = (async () => {
+    try {
+      await writer.write(safeCopy);
+      await writer.close();
+    } catch (err) {
+      if (!aborted) {
+        writeError = err;
+      }
+    }
+  })();
+
   const chunks: Uint8Array[] = [];
   let total = 0;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > maxOutputBytes) {
-        await reader.cancel();
-        throw new Error('Decompressed stream exceeded safety size limit.');
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxOutputBytes) {
+          aborted = true;
+          await reader.cancel().catch(() => {});
+          await writer.abort().catch(() => {});
+          throw new Error('Decompressed stream exceeded safety size limit.');
+        }
+        chunks.push(value);
       }
-      chunks.push(value);
+    }
+    await writePromise;
+    if (writeError) {
+      throw writeError;
+    }
+  } catch (err) {
+    aborted = true;
+    await reader.cancel().catch(() => {});
+    await writer.abort().catch(() => {});
+    await writePromise;
+    throw err;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+    try {
+      writer.releaseLock();
+    } catch {
+      // ignore
     }
   }
 

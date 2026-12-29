@@ -277,6 +277,7 @@ tags: 实验室, 安全红线, 设备借用
    - faqs（4~8条）：直击学生最容易踩坑的反直觉问题，每条给出 trapWarning。
    - clauses：保留关键原条款（id 格式严格为 "clause-01"、"clause-12"），确保所有 clauseAnchor 都能一一命中 clauses[].id。
 3. 严禁在 JSON 字符串中写入 HTML 标签；严禁遗漏关键数字、比例、学分或截止天数；若原文件未写明某口径，明确标注「以当年正式通知为准」，绝不臆造。
+4. 建议在顶层附带完整可读原文 `"rawText"`（或在导入 FinDeck 时附挂原始 `.pdf`/`.docx`/`.md`/`.html` 原件），以便学习者在右栏「原文件」区直接以原格式打开并使用原文件内全文搜索与高亮定位核对每一句出处。
 ```
 
 ### 4.2 Template B — Course Deck / Exam Syllabus (`docType: "course"`)

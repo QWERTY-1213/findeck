@@ -1,3 +1,4 @@
+import { splitTextByQuery } from '../core/originalViewer';
 import type { LangMode } from '../data/types';
 
 export function escapeHtml(raw: string): string {
@@ -70,6 +71,44 @@ export function pickLangText(lang: LangMode, zh: string, en: string): string {
   if (lang === 'zh') return zh;
   if (lang === 'en') return en;
   return zh === en ? zh : `${zh} · ${en}`;
+}
+
+/**
+ * Clean UI chrome label picker: keeps buttons, badges, tabs, and Hub directory chrome
+ * crisp and single-language in 'bi' mode (reserving dual-language pairing for study content).
+ */
+export function pickUiText(lang: LangMode, zh: string, en: string): string {
+  return lang === 'en' ? en : zh;
+}
+
+/**
+ * Safely appends plain text to container with <mark> highlights for matched query tokens (zero innerHTML).
+ */
+export function appendHighlightedText(
+  container: HTMLElement,
+  text: string,
+  query: string,
+  options?: { markClass?: string; startHitIndex?: number; maxHits?: number }
+): number {
+  const { parts, nextHitIndex } = splitTextByQuery(
+    text,
+    query,
+    options?.startHitIndex ?? 0,
+    options?.maxHits ?? 500
+  );
+  const cls = options?.markClass ?? 'hub-search-mark';
+  for (const part of parts) {
+    if (part.hit) {
+      const attrs: Record<string, string> = {};
+      if (part.hitIndex !== undefined) {
+        attrs['data-hit-idx'] = String(part.hitIndex);
+      }
+      container.appendChild(el('mark', { className: cls, text: part.text, attrs }));
+    } else {
+      container.appendChild(document.createTextNode(part.text));
+    }
+  }
+  return nextHitIndex;
 }
 
 export function createBiSpan(lang: LangMode, zh: string, en: string): HTMLElement {

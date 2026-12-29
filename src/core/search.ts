@@ -1,5 +1,5 @@
 import type { MaterialRecord } from '../data/materialsTypes';
-import type { Flashcard, KnowledgePoint, QuizQuestion } from '../data/types';
+import type { Flashcard, KnowledgePoint, ModuleId, ModuleMeta, QuizQuestion } from '../data/types';
 
 export interface SearchHit<T> {
   item: T;
@@ -12,6 +12,42 @@ export interface SearchResults {
   knowledgePoints: Array<SearchHit<KnowledgePoint>>;
   flashcards: Array<SearchHit<Flashcard>>;
   quizzes: Array<SearchHit<QuizQuestion>>;
+}
+
+export interface HubCourseSearchMatch {
+  matched: boolean;
+  kpIds: string[];
+  moduleIds: ModuleId[];
+  flashcardCount: number;
+  quizCount: number;
+  snippets: Array<{
+    label: string;
+    targetTab: 'notes' | 'cards' | 'quiz';
+    kpId?: string;
+    mod?: ModuleId;
+  }>;
+}
+
+export interface HubMaterialSearchMatch {
+  matched: boolean;
+  score: number;
+  matchedClauseIds: string[];
+  matchedOutlineAnchors: string[];
+  matchLabels: Array<{
+    text: string;
+    anchor?: string;
+    readerMode: 'split' | 'original';
+  }>;
+  hitNodeCount: number;
+}
+
+export interface HubDirectorySearchResult {
+  active: boolean;
+  normalizedQuery: string;
+  course: HubCourseSearchMatch;
+  materials: Record<string, HubMaterialSearchMatch>;
+  totalMatchedDocs: number;
+  totalMatchedNodes: number;
 }
 
 interface WeightedField {
@@ -235,4 +271,232 @@ export function searchMaterials(
   }
   hits.sort((a, b) => b.score - a.score);
   return hits;
+}
+
+function tokensMatchText(tokens: readonly string[], text: string): boolean {
+  const lower = text.toLowerCase();
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (!lower.includes(tokens[i])) return false;
+  }
+  return true;
+}
+
+/**
+ * Pure-TS Homepage Directory search & node filter (0 DOM, ES2015-safe).
+ * Synchronously evaluates both the flagship Course (modules/KPs/cards/quizzes)
+ * and all polymorphic MaterialRecords (titles, summaries, policy panels, clauses, outlines, rawText).
+ */
+export function filterHubDirectory(
+  query: string,
+  corpus: {
+    modules: readonly ModuleMeta[];
+    knowledgePoints: readonly KnowledgePoint[];
+    flashcards: readonly Flashcard[];
+    quizzes: readonly QuizQuestion[];
+    materials: readonly MaterialRecord[];
+  }
+): HubDirectorySearchResult {
+  const phrase = query.trim().toLowerCase();
+  const materialMap = Object.create(null) as Record<string, HubMaterialSearchMatch>;
+
+  if (!phrase) {
+    for (const mat of corpus.materials) {
+      materialMap[mat.id] = {
+        matched: true,
+        score: 0,
+        matchedClauseIds: (mat.analysis.policy?.clauses ?? []).map((c) => c.id),
+        matchedOutlineAnchors: mat.analysis.outline.map((h) => h.anchor),
+        matchLabels: [],
+        hitNodeCount: 0,
+      };
+    }
+    return {
+      active: false,
+      normalizedQuery: '',
+      course: {
+        matched: true,
+        kpIds: corpus.knowledgePoints.map((k) => k.id),
+        moduleIds: corpus.modules.map((m) => m.id),
+        flashcardCount: corpus.flashcards.length,
+        quizCount: corpus.quizzes.length,
+        snippets: [],
+      },
+      materials: materialMap,
+      totalMatchedDocs: 1 + corpus.materials.length,
+      totalMatchedNodes: 0,
+    };
+  }
+
+  const tokens = phrase.split(/\s+/).filter(Boolean);
+
+  // 1. Flagship Course matching
+  const currHits = searchCurriculum(phrase, {
+    knowledgePoints: corpus.knowledgePoints,
+    flashcards: corpus.flashcards,
+    quizzes: corpus.quizzes,
+  });
+
+  const matchedKpIdSet = new Set<string>(currHits.knowledgePoints.map((h) => h.item.id));
+  const matchedModIdSet = new Set<ModuleId>(currHits.knowledgePoints.map((h) => h.item.mod));
+
+  for (const mod of corpus.modules) {
+    if (tokensMatchText(tokens, `${mod.code} ${mod.titleZh} ${mod.titleEn} ${mod.summaryZh} ${mod.summaryEn}`)) {
+      matchedModIdSet.add(mod.id);
+      for (const kp of corpus.knowledgePoints) {
+        if (kp.mod === mod.id) matchedKpIdSet.add(kp.id);
+      }
+    }
+  }
+
+  const courseMetaText =
+    '金融市场与金融产品 双语衍生品工作台 Financial Markets Derivatives Risk Workbench SM-2 闪卡 量化沙盒 BSM IRP HWM Beta Margin';
+  const courseHeaderMatched = tokensMatchText(tokens, courseMetaText);
+  const courseMatched =
+    courseHeaderMatched ||
+    matchedKpIdSet.size > 0 ||
+    currHits.flashcards.length > 0 ||
+    currHits.quizzes.length > 0;
+
+  const courseSnippets: HubCourseSearchMatch['snippets'] = [];
+  for (const h of currHits.knowledgePoints.slice(0, 3)) {
+    courseSnippets.push({
+      label: `${h.item.id} · ${h.item.titleZh}`,
+      targetTab: 'notes',
+      kpId: h.item.id,
+    });
+  }
+  if (courseSnippets.length < 3 && currHits.flashcards.length > 0) {
+    const fc = currHits.flashcards[0].item;
+    courseSnippets.push({
+      label: `闪卡 · ${fc.qZh.slice(0, 28)}`,
+      targetTab: 'cards',
+      mod: fc.mod,
+    });
+  }
+  if (courseSnippets.length < 3 && currHits.quizzes.length > 0) {
+    const q = currHits.quizzes[0].item;
+    courseSnippets.push({
+      label: `测验 · ${q.topicZh}`,
+      targetTab: 'quiz',
+      mod: q.mod,
+    });
+  }
+
+  // 2. Materials matching (with deep node-level match extraction)
+  const matHits = searchMaterials(phrase, corpus.materials);
+  const scoreById = new Map<string, number>();
+  for (const h of matHits) {
+    scoreById.set(h.item.id, h.score);
+  }
+
+  let totalMatchedDocs = courseMatched ? 1 : 0;
+  let totalMatchedNodes =
+    matchedKpIdSet.size +
+    (currHits.flashcards.length > 0 ? 1 : 0) +
+    (currHits.quizzes.length > 0 ? 1 : 0);
+
+  for (const mat of corpus.materials) {
+    const baseScore = scoreById.get(mat.id) ?? 0;
+    const matchedClauseIds: string[] = [];
+    const matchedOutlineAnchors: string[] = [];
+    const matchLabels: HubMaterialSearchMatch['matchLabels'] = [];
+    const p = mat.analysis.policy;
+
+    if (p) {
+      for (const rl of p.redLines) {
+        if (tokensMatchText(tokens, `${rl.title} ${rl.detail} ${rl.consequence} ${rl.clauseRef}`)) {
+          if (matchLabels.length < 3) {
+            matchLabels.push({
+              text: `红线 · ${rl.title.slice(0, 24)} (${rl.clauseRef})`,
+              anchor: 'policy-redlines',
+              readerMode: 'split',
+            });
+          }
+        }
+      }
+      for (const dr of p.decisionRules) {
+        if (tokensMatchText(tokens, `${dr.scenario} ${dr.condition} ${dr.outcome} ${dr.exceptions ?? ''} ${dr.clauseRef}`)) {
+          if (matchLabels.length < 3) {
+            matchLabels.push({
+              text: `判定 · ${dr.scenario} (${dr.clauseRef})`,
+              anchor: 'policy-decisions',
+              readerMode: 'split',
+            });
+          }
+        }
+      }
+      for (const fq of p.faqs) {
+        if (tokensMatchText(tokens, `${fq.question} ${fq.answer} ${fq.trapWarning ?? ''}`)) {
+          if (matchLabels.length < 3) {
+            matchLabels.push({
+              text: `FAQ · ${fq.question.slice(0, 24)}`,
+              anchor: 'policy-faq',
+              readerMode: 'split',
+            });
+          }
+        }
+      }
+      for (const cl of p.clauses ?? []) {
+        if (tokensMatchText(tokens, `${cl.clauseNo} ${cl.chapter} ${cl.title} ${cl.body}`)) {
+          matchedClauseIds.push(cl.id);
+          if (matchLabels.length < 3) {
+            matchLabels.push({
+              text: `${cl.clauseNo} · ${cl.title || cl.body.slice(0, 20)}`,
+              anchor: cl.id,
+              readerMode: 'split',
+            });
+          }
+        }
+      }
+    }
+
+    for (const h of mat.analysis.outline) {
+      if (tokensMatchText(tokens, h.text)) {
+        matchedOutlineAnchors.push(h.anchor);
+        if (matchLabels.length < 3) {
+          matchLabels.push({
+            text: `目录 · ${h.text.slice(0, 24)}`,
+            anchor: h.anchor,
+            readerMode: 'split',
+          });
+        }
+      }
+    }
+
+    const matched = baseScore > 0 || matchedClauseIds.length > 0 || matchedOutlineAnchors.length > 0;
+    const hitNodeCount =
+      matchedClauseIds.length +
+      matchedOutlineAnchors.length +
+      (matched && matchedClauseIds.length === 0 && matchedOutlineAnchors.length === 0 ? 1 : 0);
+
+    if (matched) {
+      totalMatchedDocs += 1;
+      totalMatchedNodes += hitNodeCount;
+    }
+
+    materialMap[mat.id] = {
+      matched,
+      score: baseScore,
+      matchedClauseIds,
+      matchedOutlineAnchors,
+      matchLabels,
+      hitNodeCount,
+    };
+  }
+
+  return {
+    active: true,
+    normalizedQuery: phrase,
+    course: {
+      matched: courseMatched,
+      kpIds: Array.from(matchedKpIdSet),
+      moduleIds: Array.from(matchedModIdSet),
+      flashcardCount: currHits.flashcards.length,
+      quizCount: currHits.quizzes.length,
+      snippets: courseSnippets,
+    },
+    materials: materialMap,
+    totalMatchedDocs,
+    totalMatchedNodes,
+  };
 }

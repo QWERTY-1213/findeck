@@ -5,7 +5,7 @@ import type {
   PolicyClauseItem,
 } from '../../data/materialsTypes';
 import type { LangMode } from '../../data/types';
-import { el, pickLangText } from '../dom';
+import { appendHighlightedText, el, pickUiText } from '../dom';
 import type { AppStore } from '../store';
 
 export interface PolicyInteractiveState {
@@ -46,14 +46,14 @@ export function renderPolicyAnalysisPanels(options: {
   scopeSec.appendChild(
     el('h4', {
       className: 'analysis-subhead',
-      text: `01 · ${pickLangText(lang, '适用对象与生效口径', 'Scope & Eligibility')}`,
+      text: `01 · ${pickUiText(lang, '适用对象与生效口径', 'Scope & Eligibility')}`,
     })
   );
   const scopeGrid = el('div', { className: 'policy-scope-grid' });
   const scopePairs = [
-    { label: pickLangText(lang, '适用对象', 'Audience'), val: policy.scope.audience },
-    { label: pickLangText(lang, '生效口径', 'Effective'), val: policy.scope.effectiveDate },
-    { label: pickLangText(lang, '主管口径', 'Authority'), val: policy.scope.issuingBody },
+    { label: pickUiText(lang, '适用对象', 'Audience'), val: policy.scope.audience },
+    { label: pickUiText(lang, '生效口径', 'Effective'), val: policy.scope.effectiveDate },
+    { label: pickUiText(lang, '主管口径', 'Authority'), val: policy.scope.issuingBody },
   ];
   for (const item of scopePairs) {
     const box = el('div', { className: 'policy-scope-cell' });
@@ -78,7 +78,7 @@ export function renderPolicyAnalysisPanels(options: {
     redSec.appendChild(
       el('h4', {
         className: 'analysis-subhead',
-        text: `02 · ${pickLangText(lang, '红线禁区与必守条款', 'Red Lines & Mandatory Rules')} (${policy.redLines.length})`,
+        text: `02 · ${pickUiText(lang, '红线禁区与必守条款', 'Red Lines & Mandatory Rules')} (${policy.redLines.length})`,
       })
     );
     const grid = el('div', { className: 'redline-grid' });
@@ -93,8 +93,8 @@ export function renderPolicyAnalysisPanels(options: {
           className: `redline-pill sev-${rl.severity}`,
           text:
             rl.severity === 'must-not'
-              ? pickLangText(lang, '红线禁区', 'MUST NOT')
-              : pickLangText(lang, '必守底线', 'MUST'),
+              ? pickUiText(lang, '红线禁区', 'MUST NOT')
+              : pickUiText(lang, '必守底线', 'MUST'),
         })
       );
       if (rl.clauseAnchor) {
@@ -116,7 +116,7 @@ export function renderPolicyAnalysisPanels(options: {
         cons.appendChild(
           el('span', {
             className: 'callout-label',
-            text: pickLangText(lang, '触发后果', 'Consequence'),
+            text: pickUiText(lang, '触发后果', 'Consequence'),
           })
         );
         cons.appendChild(document.createTextNode(rl.consequence));
@@ -137,7 +137,7 @@ export function renderPolicyAnalysisPanels(options: {
     decSec.appendChild(
       el('h4', {
         className: 'analysis-subhead',
-        text: `03 · ${pickLangText(lang, '10 秒条件判定矩阵（If-Then）', '10-Second Eligibility Matrix (If-Then)')}`,
+        text: `03 · ${pickUiText(lang, '10 秒条件判定矩阵（If-Then）', '10-Second Eligibility Matrix (If-Then)')}`,
       })
     );
 
@@ -157,7 +157,7 @@ export function renderPolicyAnalysisPanels(options: {
       });
       scenarioRow.appendChild(btn);
     };
-    addScenarioPill('all', pickLangText(lang, '全部场景', 'All Scenarios'));
+    addScenarioPill('all', pickUiText(lang, '全部场景', 'All Scenarios'));
     for (const sc of scenarios) {
       addScenarioPill(sc, sc);
     }
@@ -190,7 +190,7 @@ export function renderPolicyAnalysisPanels(options: {
       attrs: {
         type: 'search',
         value: uiState.keyword,
-        placeholder: pickLangText(
+        placeholder: pickUiText(
           lang,
           '输入你的情况速查（如：挂科、缓考、体测、转专业）...',
           'Filter your situation (e.g. deferred, GPA, transfer)...'
@@ -223,7 +223,7 @@ export function renderPolicyAnalysisPanels(options: {
         rulesListWrap.appendChild(
           el('div', {
             className: 'info-banner',
-            text: pickLangText(
+            text: pickUiText(
               lang,
               '未匹配到对应判定规则，请尝试清空筛选词或切换场景。',
               'No decision rules match the current filter.'
@@ -246,10 +246,10 @@ export function renderPolicyAnalysisPanels(options: {
             className: `elig-badge elig-${rule.eligibilityTag}`,
             text:
               rule.eligibilityTag === 'eligible'
-                ? pickLangText(lang, '符合条件', 'Eligible')
+                ? pickUiText(lang, '符合条件', 'Eligible')
                 : rule.eligibilityTag === 'conditional'
-                  ? pickLangText(lang, '附条件 / 需审批', 'Conditional')
-                  : pickLangText(lang, '不符合 / 一票否决', 'Ineligible'),
+                  ? pickUiText(lang, '附条件 / 需审批', 'Conditional')
+                  : pickUiText(lang, '不符合 / 一票否决', 'Ineligible'),
           })
         );
         top.appendChild(metaBadges);
@@ -281,7 +281,7 @@ export function renderPolicyAnalysisPanels(options: {
           card.appendChild(
             el('p', {
               className: 'decision-exception',
-              text: `${pickLangText(lang, '例外 / 提示：', 'Note: ')}${rule.exceptions}`,
+              text: `${pickUiText(lang, '例外 / 提示：', 'Note: ')}${rule.exceptions}`,
             })
           );
         }
@@ -309,7 +309,7 @@ export function renderPolicyAnalysisPanels(options: {
     procSec.appendChild(
       el('h4', {
         className: 'analysis-subhead',
-        text: `04 · ${pickLangText(lang, '办事流程时间轴与材料准备清单', 'Workflow Timeline & Preparation Checklist')}`,
+        text: `04 · ${pickUiText(lang, '办事流程时间轴与材料准备清单', 'Workflow Timeline & Preparation Checklist')}`,
       })
     );
 
@@ -358,7 +358,7 @@ export function renderPolicyAnalysisPanels(options: {
       const ckHead = el('div', { className: 'control-row' });
       ckHead.appendChild(
         el('strong', {
-          text: pickLangText(lang, '材料准备清单（本地自动保存勾选）', 'Material Checklist (Auto-Saved)'),
+          text: pickUiText(lang, '材料准备清单（本地自动保存勾选）', 'Material Checklist (Auto-Saved)'),
         })
       );
       ckHead.appendChild(
@@ -399,8 +399,8 @@ export function renderPolicyAnalysisPanels(options: {
           el('span', {
             className: `vis-badge ${item.required ? 'vis-private' : 'vis-public'}`,
             text: item.required
-              ? pickLangText(lang, '必交', 'Required')
-              : pickLangText(lang, '按需', 'Optional'),
+              ? pickUiText(lang, '必交', 'Required')
+              : pickUiText(lang, '按需', 'Optional'),
           })
         );
         if (item.clauseRef) {
@@ -430,7 +430,7 @@ export function renderPolicyAnalysisPanels(options: {
     faqSec.appendChild(
       el('h4', {
         className: 'analysis-subhead',
-        text: `05 · ${pickLangText(lang, '高频误区与实操 FAQ', 'Common Traps & Practical FAQ')} (${policy.faqs.length})`,
+        text: `05 · ${pickUiText(lang, '高频误区与实操 FAQ', 'Common Traps & Practical FAQ')} (${policy.faqs.length})`,
       })
     );
 
@@ -471,7 +471,7 @@ export function renderPolicyAnalysisPanels(options: {
           trap.appendChild(
             el('span', {
               className: 'callout-label',
-              text: pickLangText(lang, '反直觉避坑', 'Counter-Intuitive Trap'),
+              text: pickUiText(lang, '反直觉避坑', 'Counter-Intuitive Trap'),
             })
           );
           trap.appendChild(document.createTextNode(fq.trapWarning));
@@ -480,7 +480,7 @@ export function renderPolicyAnalysisPanels(options: {
         if (fq.clauseAnchor) {
           const jBtn = el('button', {
             className: 'clause-jump-btn',
-            text: `${pickLangText(lang, '定位原文', 'Read Clause')} ${fq.clauseRef ?? ''} ↗`,
+            text: `${pickUiText(lang, '定位原文', 'Read Clause')} ${fq.clauseRef ?? ''} ↗`,
             attrs: { type: 'button', 'data-clause-jump': fq.clauseAnchor },
           });
           jBtn.addEventListener('click', () => onJumpClause(fq.clauseAnchor!));
@@ -499,12 +499,15 @@ export function renderPolicyAnalysisPanels(options: {
 }
 
 /**
- * Renders structured anchored clauses in the Original Pane for dual-pane proof & instant jump.
+ * Renders structured anchored clauses in the Original Pane for dual-pane proof & instant jump,
+ * with optional in-document search highlighting (zero innerHTML).
  */
 export function renderPolicyClausesPane(
   lang: LangMode,
-  clauses: readonly PolicyClauseItem[]
-): HTMLElement {
+  clauses: readonly PolicyClauseItem[],
+  searchQuery = ''
+): { element: HTMLElement; hitCount: number } {
+  const q = searchQuery.trim();
   const wrap = el('div', {
     className: 'clauses-reader',
     attrs: { id: 'policy-clauses' },
@@ -512,7 +515,7 @@ export function renderPolicyClausesPane(
   wrap.appendChild(
     el('p', {
       className: 'search-hit-meta',
-      text: pickLangText(
+      text: pickUiText(
         lang,
         `已锚定 ${clauses.length} 条核心原文条款：点击左侧任意红线、判定规则或 FAQ 中的条号即可自动滚动高亮定位。`,
         `${clauses.length} anchored clauses: click any article reference on the left to jump and highlight here.`
@@ -520,26 +523,56 @@ export function renderPolicyClausesPane(
     })
   );
 
+  let hitIdx = 0;
   let lastChapter = '';
   for (const cl of clauses) {
     if (cl.chapter && cl.chapter !== lastChapter) {
       lastChapter = cl.chapter;
-      wrap.appendChild(el('h4', { className: 'clause-chapter-head', text: cl.chapter }));
+      const chapEl = el('h4', { className: 'clause-chapter-head' });
+      hitIdx = appendHighlightedText(chapEl, cl.chapter, q, {
+        markClass: 'doc-search-hit',
+        startHitIndex: hitIdx,
+      });
+      wrap.appendChild(chapEl);
     }
+
+    const startHits = hitIdx;
     const card = el('article', {
       className: 'clause-card',
       attrs: { id: cl.id, 'data-clause-id': cl.id },
     });
     const head = el('div', { className: 'clause-card-head' });
-    head.appendChild(el('span', { className: 'kp-mod-tag', text: cl.clauseNo }));
+    const numSpan = el('span', { className: 'kp-mod-tag' });
+    hitIdx = appendHighlightedText(numSpan, cl.clauseNo, q, {
+      markClass: 'doc-search-hit',
+      startHitIndex: hitIdx,
+    });
+    head.appendChild(numSpan);
     if (cl.title) {
-      head.appendChild(el('strong', { className: 'clause-card-title', text: cl.title }));
+      const titleEl = el('strong', { className: 'clause-card-title' });
+      hitIdx = appendHighlightedText(titleEl, cl.title, q, {
+        markClass: 'doc-search-hit',
+        startHitIndex: hitIdx,
+      });
+      head.appendChild(titleEl);
     }
     card.appendChild(head);
-    card.appendChild(el('p', { className: 'clause-card-body', text: cl.body }));
+
+    const bodyEl = el('p', { className: 'clause-card-body' });
+    hitIdx = appendHighlightedText(bodyEl, cl.body, q, {
+      markClass: 'doc-search-hit',
+      startHitIndex: hitIdx,
+    });
+    card.appendChild(bodyEl);
+
+    if (q && hitIdx > startHits) {
+      card.classList.add('has-search-hit');
+    } else if (q) {
+      card.classList.add('search-dimmed');
+    }
     wrap.appendChild(card);
   }
-  return wrap;
+  return { element: wrap, hitCount: hitIdx };
 }
 
 /**
@@ -560,7 +593,7 @@ export function renderCoursePackQuizzesSection(options: {
   sec.appendChild(
     el('h4', {
       className: 'analysis-subhead',
-      text: pickLangText(
+      text: pickUiText(
         lang,
         `随堂诊断测验（${quizzes.length} 题 · 导入课程包）`,
         `Diagnostic Quiz (${quizzes.length} items · Course Pack)`
@@ -609,8 +642,8 @@ export function renderCoursePackQuizzesSection(options: {
         el('strong', {
           text:
             chosen === q.answerIndex
-              ? pickLangText(lang, '回答正确', 'Correct')
-              : pickLangText(lang, `回答有误 · 正确答案：${letters[q.answerIndex]}`, `Incorrect · Answer: ${letters[q.answerIndex]}`),
+              ? pickUiText(lang, '回答正确', 'Correct')
+              : pickUiText(lang, `回答有误 · 正确答案：${letters[q.answerIndex]}`, `Incorrect · Answer: ${letters[q.answerIndex]}`),
         })
       );
       fb.appendChild(el('span', { text: q.explanation }));
@@ -618,7 +651,7 @@ export function renderCoursePackQuizzesSection(options: {
         fb.appendChild(
           el('div', {
             className: 'callout-pitfall',
-            text: `${pickLangText(lang, '干扰项拆解：', 'Distractor Trap: ')}${q.trapNote}`,
+            text: `${pickUiText(lang, '干扰项拆解：', 'Distractor Trap: ')}${q.trapNote}`,
           })
         );
       }

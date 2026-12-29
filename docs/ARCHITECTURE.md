@@ -1,6 +1,6 @@
-# FinDeck v3.0 — System Architecture & Evolution Blueprint
+# FinDeck v3.1 — System Architecture & Evolution Blueprint
 
-> **Architecture Thesis**: Evolve FinDeck from a single-course bilingual derivatives workbench into a **Polymorphic Academic Document Decomposition & Interactive Knowledge Workbench** (`course` · `policy` · `general`) grounded in four first-principles invariants: **Separation of Read/Write & Intelligence**, **Polymorphic Document Model**, **Navigation Hub First**, and **Public Shell vs. Private Content Isolation** — while preserving a **100% DOM-free, browser-global-free, ES2015-compatible pure TypeScript core** for zero-rewrite WeChat Mini Program / Taro portability.
+> **Architecture Thesis**: Evolve FinDeck from a single-course bilingual derivatives workbench into a **Polymorphic Academic Document Decomposition & Interactive Knowledge Workbench** (`course` · `policy` · `general`) grounded in four first-principles invariants: **Separation of Read/Write & Intelligence**, **Polymorphic Document Model**, **Navigation Hub First**, and **Public Shell vs. Private Content Isolation** — extended in **v3.1** with **In-Hub Directory Search & Precision Editorial Directory Aesthetics**, **Native/Original-Format Opening (including zero-dep Rich DOCX A4 rendering)**, and **Entity-Safe In-Document Original Search & Hit Navigation** — while preserving a **100% DOM-free, browser-global-free, ES2015-compatible pure TypeScript core** for zero-rewrite WeChat Mini Program / Taro portability.
 
 ---
 
@@ -258,3 +258,22 @@ Option B directly fulfills all four first-principles invariants simultaneously:
 - **Teachers & Presenters** get a cohesive Navigation Hub and live file/pack upload with optional private passcode protection.
 - **AI Agents & Open-Source Contributors** get an open, deterministic `.findeck.json` & Frontmatter ingestion specification (`docs/AGENT_INGEST_SPEC.md`) that turns any local document pipeline into an interactive workbench without exposing API keys or burning runtime tokens.
 - **Future Mini Program Engineering** inherits a statically verified, 100% DOM-free TypeScript core ready for drop-in `wx.*` integration.
+
+---
+
+## 9. v3.1 Upgrades — Searchable Hub Directory, Original-Format Viewing & In-Document Search
+
+Building directly on the v3.0 hexagonal core, **v3.1** closes four critical discovery and document-verification gaps while preserving the 0-DOM / 0-runtime-dep / ES2015 portability invariants:
+
+1. **In-Hub Directory Search (`src/core/search.ts#filterHubDirectory` + `HubView`)**
+   - Dedicated real-time directory search bar inside the Homepage Directory that synchronously filters both the **Documents × Sub-Section Direct Matrix** and the **Unified Cross-Library Directory Tree** without ever losing input focus.
+   - Displays live matched document/node counts, `<mark>` keyword highlights on cards and tree nodes, branch-level expand/collapse, and direct jump links to exact clauses, KPs, or Original Format views.
+2. **Editorial Broadsheet Directory Aesthetics**
+   - Eliminates bilingual chrome clutter in `bi` mode (reserving dual-language pairing for study content while keeping buttons, pills, and directory labels crisp and scannable), refines typography weights (`500`/`600`) to avoid faux-bold serif artifacts on Windows, condenses oversized partition boxes into a refined editorial filter bar, and reclaims ~35% horizontal reading width in `MaterialsView` via a compact collapsible document switcher.
+3. **Native & High-Fidelity Original-Format Opening (`src/core/originalViewer.ts`)**
+   - Policies and paired Agent packs no longer obscure the original document behind structured clause cards: users switch freely between **Original Format**, **Anchored Clauses**, and **Raw Source**, or launch **Open Original Format ↗** / **Fullscreen Original Reader**.
+   - **DOCX** archives render via a zero-dependency pure-TS OOXML rich formatter (`renderRichDocxHtml`) preserving bold, italic, underline, alignment, headings, lists, and tables on an A4 archival sheet; **PDF** opens directly in native browser PDF viewers (`#search=` fragment supported); **HTML** remains strictly isolated inside `<iframe sandbox="">` with prologue-only CSP injection (including fullscreen modal mode); **MD/TXT/JSON** open directly in native/print-ready zero-script views.
+4. **Entity-Safe In-Document Original Search (`findTextMatches` & `highlightSafeHtml`)**
+   - Every Original Pane and Fullscreen Original Reader carries a pinned search bar (`第 X / Y 处`, `↑`/`↓`, `Enter`/`Shift+Enter`).
+   - Uses a linear-time O(n), HTML-entity-aware text highlighter so searching `lt`, `amp`, or `<script>` never corrupts escaped HTML entities and never introduces XSS or ReDoS; PDF and sandboxed HTML views pair visual highlights with an interactive matched-snippet index.
+   - Complete reusable product redesign prompt maintained in [`docs/REDESIGN_PROMPT.md`](./REDESIGN_PROMPT.md).

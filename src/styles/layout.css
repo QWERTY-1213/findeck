@@ -65,6 +65,8 @@
 .global-search-bar {
   position: relative;
   width: 100%;
+  max-width: var(--stage-max);
+  margin: 0 auto;
 }
 
 .search-dropdown {
@@ -80,6 +82,16 @@
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
   padding: 10px;
+}
+
+@media (min-width: 960px) {
+  .global-search-bar {
+    padding: 14px 28px 0 !important;
+  }
+  .search-dropdown {
+    left: 28px;
+    right: 28px;
+  }
 }
 
 /* Mobile Bottom Nav (<960px) */
