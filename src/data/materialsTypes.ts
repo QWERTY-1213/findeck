@@ -1,8 +1,10 @@
 import type { ModuleId } from './types';
 
-export type MaterialFormat = 'md' | 'pdf' | 'docx' | 'html' | 'txt';
+export type DocumentType = 'course' | 'policy' | 'general';
+export type MaterialFormat = 'md' | 'pdf' | 'docx' | 'html' | 'txt' | 'json';
 export type MaterialVisibility = 'public' | 'private';
 export type MaterialModuleTag = ModuleId | 'general';
+export type MaterialSource = 'builtin' | 'cloud' | 'local';
 
 export const MIN_PASSCODE_LENGTH = 8;
 
@@ -23,7 +25,92 @@ export interface MaterialFlashcardDraft {
   a: string;
 }
 
+export interface CoursePackQuizItem {
+  id: string;
+  question: string;
+  options: [string, string, string, string];
+  answerIndex: 0 | 1 | 2 | 3;
+  explanation: string;
+  trapNote?: string;
+}
+
+export interface PolicyScope {
+  audience: string;
+  effectiveDate: string;
+  issuingBody: string;
+  summary: string;
+}
+
+export interface PolicyRedLine {
+  id: string;
+  severity: 'must-not' | 'must';
+  title: string;
+  detail: string;
+  consequence: string;
+  clauseRef: string;
+  clauseAnchor?: string;
+}
+
+export interface PolicyDecisionRule {
+  id: string;
+  scenario: string;
+  condition: string;
+  outcome: string;
+  eligibilityTag: 'eligible' | 'conditional' | 'ineligible';
+  exceptions?: string;
+  clauseRef: string;
+  clauseAnchor?: string;
+}
+
+export interface PolicyProcedureStep {
+  step: number;
+  title: string;
+  actor: string;
+  deadline: string;
+  action: string;
+  clauseRef?: string;
+  clauseAnchor?: string;
+}
+
+export interface PolicyChecklistItem {
+  id: string;
+  label: string;
+  required: boolean;
+  note?: string;
+  clauseRef?: string;
+}
+
+export interface PolicyFaqItem {
+  id: string;
+  question: string;
+  answer: string;
+  trapWarning?: string;
+  clauseRef?: string;
+  clauseAnchor?: string;
+}
+
+export interface PolicyClauseItem {
+  id: string;
+  clauseNo: string;
+  chapter: string;
+  title: string;
+  body: string;
+}
+
+export interface PolicyAnalysis {
+  scope: PolicyScope;
+  redLines: PolicyRedLine[];
+  decisionRules: PolicyDecisionRule[];
+  procedures: PolicyProcedureStep[];
+  checklist: PolicyChecklistItem[];
+  faqs: PolicyFaqItem[];
+  clauses?: PolicyClauseItem[];
+}
+
 export interface MaterialAnalysis {
+  docType: DocumentType;
+  domainLabel?: string;
+  tags?: string[];
   summary: string;
   charCount: number;
   wordCount: number;
@@ -36,7 +123,30 @@ export interface MaterialAnalysis {
   pitfalls: string[];
   glossary: MaterialGlossaryItem[];
   flashcardDrafts: MaterialFlashcardDraft[];
+  policy?: PolicyAnalysis;
+  courseQuizzes?: CoursePackQuizItem[];
+  aiEnhanced?: boolean;
   extractionWarning?: string;
+}
+
+export interface FinDeckDocumentPackV1 {
+  schema: 'findeck-pack/v1';
+  docType: DocumentType;
+  title: string;
+  domainLabel?: string;
+  moduleTag?: MaterialModuleTag;
+  visibility?: MaterialVisibility;
+  tags?: string[];
+  summary: string;
+  outline?: MaterialHeading[];
+  keyPoints?: string[];
+  formulas?: string[];
+  pitfalls?: string[];
+  glossary?: MaterialGlossaryItem[];
+  flashcardDrafts?: MaterialFlashcardDraft[];
+  courseQuizzes?: CoursePackQuizItem[];
+  policy?: PolicyAnalysis;
+  rawText?: string;
 }
 
 export interface MaterialRecord {
@@ -46,6 +156,7 @@ export interface MaterialRecord {
   format: MaterialFormat;
   mimeType: string;
   sizeBytes: number;
+  docType: DocumentType;
   moduleTag: MaterialModuleTag;
   visibility: MaterialVisibility;
   analysis: MaterialAnalysis;
@@ -53,7 +164,7 @@ export interface MaterialRecord {
   rawTextLoaded?: boolean;
   createdAt: number;
   updatedAt: number;
-  source: 'cloud' | 'local';
+  source: MaterialSource;
   hasFileBlob: boolean;
 }
 
@@ -63,6 +174,7 @@ export interface MaterialUploadInput {
   format: MaterialFormat;
   mimeType: string;
   bytes: Uint8Array;
+  docType?: DocumentType;
   moduleTag: MaterialModuleTag;
   visibility: MaterialVisibility;
   passcode?: string;
@@ -72,6 +184,7 @@ export interface MaterialUploadInput {
 
 export interface MaterialUpdatePatch {
   title?: string;
+  docType?: DocumentType;
   moduleTag?: MaterialModuleTag;
   visibility?: MaterialVisibility;
   passcode?: string;
@@ -95,6 +208,20 @@ export interface CloudBackendConfig {
   functionName: string;
 }
 
+export interface CloudAiAnalyzeRequest {
+  title: string;
+  docType: DocumentType;
+  text: string;
+}
+
+export interface CloudAiAnalyzeResult {
+  ok: boolean;
+  aiAvailable: boolean;
+  fallback?: boolean;
+  analysis?: MaterialAnalysis;
+  message?: string;
+}
+
 export interface MaterialsRepository {
   readonly mode: 'cloud' | 'local';
   listMaterials(options?: MaterialQueryOptions): Promise<MaterialRecord[]>;
@@ -110,4 +237,8 @@ export interface MaterialsRepository {
     options?: { adminToken?: string }
   ): Promise<MaterialRecord>;
   deleteMaterial(id: string, options?: { adminToken?: string }): Promise<void>;
+  analyzeWithCloudAi?(
+    payload: CloudAiAnalyzeRequest,
+    options?: { adminToken?: string }
+  ): Promise<CloudAiAnalyzeResult>;
 }

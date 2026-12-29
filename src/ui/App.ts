@@ -9,6 +9,7 @@ import { clearEl, el, pickLangText } from './dom';
 import type { AppStore, WorkspaceTab } from './store';
 import { renderMasteryRingSvg } from './svgCharts';
 import { FlashcardsView } from './views/FlashcardsView';
+import { HubView } from './views/HubView';
 import { MaterialsView } from './views/MaterialsView';
 import { NotesView } from './views/NotesView';
 import { QuizView } from './views/QuizView';
@@ -20,17 +21,20 @@ interface TabMeta {
   en: string;
   shortZh: string;
   shortEn: string;
+  group: 'hub' | 'course' | 'docs';
 }
 
 const TABS: readonly TabMeta[] = [
-  { key: 'notes', zh: '核心笔记', en: 'Notes', shortZh: '笔记', shortEn: 'Notes' },
-  { key: 'cards', zh: '记忆卡', en: 'Flashcards', shortZh: '记忆卡', shortEn: 'Cards' },
-  { key: 'quiz', zh: '实战测验', en: 'Quiz', shortZh: '测验', shortEn: 'Quiz' },
-  { key: 'tools', zh: '量化沙盒', en: 'Tools', shortZh: '沙盒', shortEn: 'Tools' },
-  { key: 'materials', zh: '资料分析', en: 'Materials', shortZh: '资料', shortEn: 'Docs' },
+  { key: 'hub', zh: '总览导航', en: 'Directory Hub', shortZh: '总览', shortEn: 'Hub', group: 'hub' },
+  { key: 'notes', zh: '核心笔记', en: 'Notes', shortZh: '笔记', shortEn: 'Notes', group: 'course' },
+  { key: 'cards', zh: '记忆卡', en: 'Flashcards', shortZh: '闪卡', shortEn: 'Cards', group: 'course' },
+  { key: 'quiz', zh: '实战测验', en: 'Quiz', shortZh: '测验', shortEn: 'Quiz', group: 'course' },
+  { key: 'tools', zh: '量化沙盒', en: 'Tools', shortZh: '沙盒', shortEn: 'Tools', group: 'course' },
+  { key: 'materials', zh: '文档与规章', en: 'Docs & Policy', shortZh: '文档', shortEn: 'Docs', group: 'docs' },
 ];
 
 export class FinDeckApp {
+  private readonly hubView: HubView;
   private readonly notesView: NotesView;
   private readonly cardsView: FlashcardsView;
   private readonly quizView: QuizView;
@@ -39,16 +43,20 @@ export class FinDeckApp {
 
   private sidebarEl!: HTMLElement;
   private mobileHeaderEl!: HTMLElement;
+  private breadcrumbEl!: HTMLElement;
+  private searchWrapEl!: HTMLElement;
   private searchDropdownEl!: HTMLElement;
   private searchInputEl!: HTMLInputElement;
   private stageEl!: HTMLElement;
   private mobileBottomNavEl!: HTMLElement;
+  private lastChromeKey = '';
   private lastStageKey = '';
 
   constructor(
     private readonly root: HTMLElement,
     private readonly store: AppStore
   ) {
+    this.hubView = new HubView(store);
     this.notesView = new NotesView(store);
     this.cardsView = new FlashcardsView(store);
     this.quizView = new QuizView(store);
@@ -61,6 +69,7 @@ export class FinDeckApp {
     this.bindGlobalShortcuts();
     this.store.subscribe(() => this.render());
     this.render();
+    void this.store.ensureMaterialsLoaded();
   }
 
   private buildShell(): void {
@@ -75,8 +84,8 @@ export class FinDeckApp {
     const mainCol = el('div', { className: 'main-column' });
     this.mobileHeaderEl = el('header', { className: 'mobile-header' });
 
-    // Single shared global search bar (visible on both desktop & mobile, keeps focus across renders)
     const searchWrap = el('div', { className: 'global-search-bar' });
+    this.searchWrapEl = searchWrap;
     searchWrap.style.padding = '12px 14px 0';
     const inputWrap = el('div', { className: 'search-input-wrap' });
     this.searchInputEl = el('input', {
@@ -84,12 +93,17 @@ export class FinDeckApp {
       attrs: {
         type: 'search',
         'data-search': 'global',
-        placeholder: '搜索知识点、公式、记忆卡或真题 (快捷键 /)...',
+        placeholder: '全库检索知识点、公式、规章红线、条款与 FAQ (快捷键 /)...',
         'aria-label': 'Global search',
       },
     }) as HTMLInputElement;
     this.searchInputEl.addEventListener('input', () => {
       this.store.setSearchQuery(this.searchInputEl.value);
+    });
+    this.searchInputEl.addEventListener('focus', () => {
+      if (this.searchInputEl.value.trim()) {
+        this.searchDropdownEl.hidden = false;
+      }
     });
     inputWrap.appendChild(this.searchInputEl);
     inputWrap.appendChild(el('span', { className: 'search-kbd', text: '/' }));
@@ -99,6 +113,12 @@ export class FinDeckApp {
     this.searchDropdownEl.hidden = true;
     searchWrap.appendChild(this.searchDropdownEl);
 
+    this.breadcrumbEl = el('nav', {
+      className: 'breadcrumb-bar',
+      attrs: { 'aria-label': 'Breadcrumb' },
+    });
+    this.breadcrumbEl.hidden = true;
+
     this.stageEl = el('main', {
       className: 'stage-wrap',
       attrs: { id: 'main-stage' },
@@ -106,6 +126,7 @@ export class FinDeckApp {
 
     mainCol.appendChild(this.mobileHeaderEl);
     mainCol.appendChild(searchWrap);
+    mainCol.appendChild(this.breadcrumbEl);
     mainCol.appendChild(this.stageEl);
 
     this.mobileBottomNavEl = el('nav', {
@@ -137,6 +158,15 @@ export class FinDeckApp {
       } else if (e.key === 'Escape' && this.store.getUi().searchQuery) {
         this.searchInputEl.value = '';
         this.store.setSearchQuery('');
+        this.searchInputEl.blur();
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!this.store.getUi().searchQuery) return;
+      const target = e.target as Node | null;
+      if (target && this.searchWrapEl && !this.searchWrapEl.contains(target)) {
+        this.searchDropdownEl.hidden = true;
       }
     });
   }
@@ -153,6 +183,7 @@ export class FinDeckApp {
     const quizStats = computeQuizAnalytics(QUIZZES, progress.quizAnswers);
     const matCount = this.store.getMaterialsState().items.length;
     return {
+      hub: String(1 + matCount),
       notes: String(KNOWLEDGE_POINTS.length),
       cards: `${dueCount}/${FLASHCARDS.length}`,
       quiz: `${quizStats.answered}/${quizStats.total}`,
@@ -202,19 +233,18 @@ export class FinDeckApp {
   private renderSidebar(lang: LangMode, activeTab: WorkspaceTab, counts: Record<WorkspaceTab, string>): void {
     clearEl(this.sidebarEl);
 
-    // Brand Masthead
     const brand = el('div');
     const title = el('h1', { className: 'masthead-title' });
     title.appendChild(document.createTextNode('FinDeck'));
-    title.appendChild(el('span', { className: 'masthead-badge', text: 'v2.0' }));
+    title.appendChild(el('span', { className: 'masthead-badge', text: 'v3.0' }));
     brand.appendChild(title);
     brand.appendChild(
       el('p', {
         className: 'masthead-sub',
         text: pickLangText(
           lang,
-          '金融市场 · 衍生品 · 风险管理工作台',
-          'Precision Finance & Derivatives Workbench'
+          '高校多类型文档拆解与交互知识工作台',
+          'Polymorphic Academic Knowledge Workbench'
         ),
       })
     );
@@ -240,7 +270,7 @@ export class FinDeckApp {
     const stats = el('div', { className: 'mastery-stats' });
     stats.appendChild(
       el('strong', {
-        text: pickLangText(lang, '学习掌握度', 'Mastery Index'),
+        text: pickLangText(lang, '课程掌握指数', 'Course Mastery'),
       })
     );
     stats.appendChild(
@@ -248,7 +278,7 @@ export class FinDeckApp {
         className: 'mono',
         text: pickLangText(
           lang,
-          `记忆卡: ${masteredCards}/${FLASHCARDS.length}`,
+          `闪卡: ${masteredCards}/${FLASHCARDS.length}`,
           `Cards: ${masteredCards}/${FLASHCARDS.length}`
         ),
       })
@@ -258,7 +288,7 @@ export class FinDeckApp {
         className: 'mono',
         text: pickLangText(
           lang,
-          `测验正确: ${quizStats.correct}/${quizStats.total}`,
+          `测验: ${quizStats.correct}/${quizStats.total}`,
           `Quiz: ${quizStats.correct}/${quizStats.total}`
         ),
       })
@@ -266,9 +296,9 @@ export class FinDeckApp {
     masteryCard.appendChild(stats);
     this.sidebarEl.appendChild(masteryCard);
 
-    // Navigation Tabs
+    // Grouped Navigation Tabs
     const nav = el('nav', { className: 'sidebar-nav', attrs: { role: 'tablist' } });
-    for (const tab of TABS) {
+    const renderTabBtn = (tab: TabMeta) => {
       const isActive = activeTab === tab.key;
       const btn = el('button', {
         className: `sidebar-tab-btn${isActive ? ' active' : ''}`,
@@ -279,19 +309,46 @@ export class FinDeckApp {
           'aria-selected': String(isActive),
         },
       });
-      btn.appendChild(
-        el('span', { text: pickLangText(lang, tab.zh, tab.en) })
-      );
-      btn.appendChild(
-        el('span', { className: 'tab-count-pill', text: counts[tab.key] })
-      );
+      btn.appendChild(el('span', { text: pickLangText(lang, tab.zh, tab.en) }));
+      btn.appendChild(el('span', { className: 'tab-count-pill', text: counts[tab.key] }));
       btn.addEventListener('click', () => this.store.setTab(tab.key));
       nav.appendChild(btn);
+    };
+
+    renderTabBtn(TABS[0]); // Hub
+
+    nav.appendChild(
+      el('div', {
+        className: 'sidebar-group-label',
+        text: pickLangText(lang, '金融课程示范', 'FLAGSHIP COURSE'),
+      })
+    );
+    for (const tab of TABS.filter((t) => t.group === 'course')) {
+      renderTabBtn(tab);
     }
+
+    nav.appendChild(
+      el('div', {
+        className: 'sidebar-group-label',
+        text: pickLangText(lang, '规章与多文体', 'POLICIES & DOCS'),
+      })
+    );
+    for (const tab of TABS.filter((t) => t.group === 'docs')) {
+      renderTabBtn(tab);
+    }
+
     this.sidebarEl.appendChild(nav);
 
-    // Bottom Controls (Language, Theme, Quick Backup Jump)
+    // Bottom Controls
     const controls = el('div', { className: 'sidebar-controls' });
+
+    const importQuickBtn = el('button', {
+      className: 'btn btn-primary btn-sm',
+      text: lang === 'en' ? '+ Import Doc / Pack' : '+ 导入文档 / 知识包',
+      attrs: { type: 'button' },
+    });
+    importQuickBtn.addEventListener('click', () => this.store.openMaterialUploader());
+    controls.appendChild(importQuickBtn);
 
     const langRow = el('div', { className: 'control-row' });
     langRow.appendChild(
@@ -318,16 +375,74 @@ export class FinDeckApp {
     this.sidebarEl.appendChild(controls);
   }
 
+  private renderBreadcrumb(lang: LangMode, activeTab: WorkspaceTab): void {
+    clearEl(this.breadcrumbEl);
+    if (activeTab === 'hub') {
+      this.breadcrumbEl.hidden = true;
+      return;
+    }
+
+    this.breadcrumbEl.hidden = false;
+    const homeBtn = el('button', {
+      className: 'breadcrumb-btn',
+      text: `← ${pickLangText(lang, '总览导航', 'Directory Hub')}`,
+      attrs: { type: 'button', 'data-action': 'breadcrumb-home' },
+    });
+    homeBtn.addEventListener('click', () => this.store.jumpToHub());
+    this.breadcrumbEl.appendChild(homeBtn);
+    this.breadcrumbEl.appendChild(el('span', { className: 'breadcrumb-sep', text: '/' }));
+
+    if (activeTab === 'materials') {
+      const ui = this.store.getUi();
+      const mat = this.store
+        .getMaterialsState()
+        .items.find((m) => m.id === ui.selectedMaterialId);
+      const docTag = mat
+        ? mat.docType === 'policy'
+          ? pickLangText(lang, '规章制度', 'POLICY')
+          : mat.docType === 'course'
+            ? pickLangText(lang, '学科课件', 'COURSE')
+            : pickLangText(lang, '通用资料', 'GENERAL')
+        : '';
+      const label = mat
+        ? `${docTag} · ${mat.title}`
+        : pickLangText(lang, '多文体文档与规章', 'Documents & Policies');
+      this.breadcrumbEl.appendChild(
+        el('span', { className: 'breadcrumb-current', text: label })
+      );
+      return;
+    }
+
+    const tabMeta = TABS.find((t) => t.key === activeTab);
+    this.breadcrumbEl.appendChild(
+      el('span', {
+        className: 'breadcrumb-mid',
+        text: pickLangText(lang, '金融市场与金融产品', 'Financial Markets Course'),
+      })
+    );
+    this.breadcrumbEl.appendChild(el('span', { className: 'breadcrumb-sep', text: '/' }));
+    this.breadcrumbEl.appendChild(
+      el('span', {
+        className: 'breadcrumb-current',
+        text: tabMeta ? pickLangText(lang, tabMeta.zh, tabMeta.en) : activeTab,
+      })
+    );
+  }
+
   private renderMobileChrome(lang: LangMode, activeTab: WorkspaceTab): void {
     clearEl(this.mobileHeaderEl);
     const top = el('div', { className: 'mobile-header-top' });
-    const brand = el('div');
-    const title = el('h1', { className: 'masthead-title' });
-    title.style.fontSize = '1.1rem';
+    const brandBtn = el('button', {
+      className: 'mobile-brand-btn',
+      attrs: { type: 'button', 'aria-label': 'Return to Directory Hub' },
+    });
+    const title = el('span', { className: 'masthead-title' });
+    title.style.fontSize = '1.08rem';
     title.appendChild(document.createTextNode('FinDeck'));
-    title.appendChild(el('span', { className: 'masthead-badge', text: 'v2' }));
-    brand.appendChild(title);
-    top.appendChild(brand);
+    title.appendChild(el('span', { className: 'masthead-badge', text: 'v3' }));
+    brandBtn.appendChild(title);
+    brandBtn.addEventListener('click', () => this.store.jumpToHub());
+    top.appendChild(brandBtn);
 
     const controls = el('div', { className: 'mobile-header-controls' });
     controls.appendChild(this.createLangSegmented(lang));
@@ -361,8 +476,8 @@ export class FinDeckApp {
   private renderSearchDropdown(lang: LangMode, query: string): void {
     this.searchInputEl.placeholder = pickLangText(
       lang,
-      '搜索知识点、公式、记忆卡或真题 (快捷键 /)...',
-      'Search KPs, formulas, flashcards, or quizzes (shortcut /)...'
+      '全库检索知识点、公式、规章红线、条款与 FAQ (快捷键 /)...',
+      'Search KPs, formulas, policy red lines, clauses, or FAQs (shortcut /)...'
     );
     if (this.searchInputEl.value !== query) {
       this.searchInputEl.value = query;
@@ -392,17 +507,51 @@ export class FinDeckApp {
       this.searchDropdownEl.appendChild(
         el('div', {
           className: 'search-hit-meta',
-          text: pickLangText(lang, '未找到匹配内容。', 'No matching curriculum results.'),
+          text: pickLangText(lang, '未找到匹配内容。', 'No matching results across courses or policies.'),
         })
       );
       return;
+    }
+
+    if (materialHits.length > 0) {
+      this.searchDropdownEl.appendChild(
+        el('div', {
+          className: 'search-group-title',
+          text: pickLangText(lang, '规章与多文体文档 Policies & Docs', 'Policies & Documents'),
+        })
+      );
+      for (const h of materialHits.slice(0, 6)) {
+        const btn = el('button', { className: 'search-hit-btn', attrs: { type: 'button' } });
+        btn.appendChild(
+          el('span', {
+            className: 'search-hit-title',
+            text: h.item.title,
+          })
+        );
+        btn.appendChild(
+          el('span', {
+            className: 'search-hit-meta',
+            text: h.matchLabel
+              ? `[${h.item.docType.toUpperCase()}] ${h.matchLabel}`
+              : `[${h.item.docType.toUpperCase()}] ${h.item.fileName}`,
+          })
+        );
+        btn.addEventListener('click', () => {
+          this.searchInputEl.value = '';
+          this.store.jumpToMaterial(h.item.id, {
+            anchor: h.matchAnchor,
+            readerMode: 'split',
+          });
+        });
+        this.searchDropdownEl.appendChild(btn);
+      }
     }
 
     if (hits.knowledgePoints.length > 0) {
       this.searchDropdownEl.appendChild(
         el('div', {
           className: 'search-group-title',
-          text: pickLangText(lang, '知识点 Knowledge Points', 'Knowledge Points'),
+          text: pickLangText(lang, '课程知识点 Knowledge Points', 'Knowledge Points'),
         })
       );
       for (const h of hits.knowledgePoints.slice(0, 5)) {
@@ -413,10 +562,15 @@ export class FinDeckApp {
             text: pickLangText(lang, h.item.titleZh, h.item.titleEn),
           })
         );
+        const formulaHint =
+          h.item.formula &&
+          h.item.formula.toLowerCase().includes(query.trim().toLowerCase())
+            ? ` · ${h.item.formula.split('\n')[0].slice(0, 64)}`
+            : '';
         btn.appendChild(
           el('span', {
             className: 'search-hit-meta',
-            text: `${h.item.id} · ${pickLangText(lang, h.item.modLabelZh, h.item.modLabelEn)}`,
+            text: `${h.item.id} · ${pickLangText(lang, h.item.modLabelZh, h.item.modLabelEn)}${formulaHint}`,
           })
         );
         btn.addEventListener('click', () => {
@@ -434,7 +588,7 @@ export class FinDeckApp {
           text: pickLangText(lang, '记忆卡 Flashcards', 'Flashcards'),
         })
       );
-      for (const h of hits.flashcards.slice(0, 5)) {
+      for (const h of hits.flashcards.slice(0, 4)) {
         const btn = el('button', { className: 'search-hit-btn', attrs: { type: 'button' } });
         btn.appendChild(
           el('span', {
@@ -463,7 +617,7 @@ export class FinDeckApp {
           text: pickLangText(lang, '测验题 Quizzes', 'Quizzes'),
         })
       );
-      for (const h of hits.quizzes.slice(0, 5)) {
+      for (const h of hits.quizzes.slice(0, 4)) {
         const btn = el('button', { className: 'search-hit-btn', attrs: { type: 'button' } });
         btn.appendChild(
           el('span', {
@@ -484,55 +638,41 @@ export class FinDeckApp {
         this.searchDropdownEl.appendChild(btn);
       }
     }
-
-    if (materialHits.length > 0) {
-      this.searchDropdownEl.appendChild(
-        el('div', {
-          className: 'search-group-title',
-          text: pickLangText(lang, '资料分析 Materials', 'Materials & Analysis'),
-        })
-      );
-      for (const h of materialHits.slice(0, 5)) {
-        const btn = el('button', { className: 'search-hit-btn', attrs: { type: 'button' } });
-        btn.appendChild(
-          el('span', {
-            className: 'search-hit-title',
-            text: h.item.title,
-          })
-        );
-        btn.appendChild(
-          el('span', {
-            className: 'search-hit-meta',
-            text: `${h.item.format.toUpperCase()} · ${h.item.fileName}`,
-          })
-        );
-        btn.addEventListener('click', () => {
-          this.searchInputEl.value = '';
-          this.store.jumpToMaterial(h.item.id);
-        });
-        this.searchDropdownEl.appendChild(btn);
-      }
-    }
   }
 
   render(): void {
     const ui = this.store.getUi();
     const progress = this.store.getProgress();
     const lang = progress.lang;
-    const counts = this.getTabCounts();
 
-    this.renderSidebar(lang, ui.activeTab, counts);
-    this.renderMobileChrome(lang, ui.activeTab);
+    // Always keep search dropdown responsive without tearing down sidebar/chrome on pure typing
     this.renderSearchDropdown(lang, ui.searchQuery);
+
+    const chromeKey = JSON.stringify([
+      ui.activeTab,
+      ui.selectedMaterialId,
+      this.store.getMutationRevision(),
+      progress.lang,
+      progress.theme,
+    ]);
+    if (chromeKey !== this.lastChromeKey) {
+      this.lastChromeKey = chromeKey;
+      const counts = this.getTabCounts();
+      this.renderSidebar(lang, ui.activeTab, counts);
+      this.renderMobileChrome(lang, ui.activeTab);
+      this.renderBreadcrumb(lang, ui.activeTab);
+    }
 
     const stageKey = JSON.stringify([
       ui.activeTab,
+      ui.hubDomainFilter,
       ui.notesModFilter,
       ui.notesBookmarksOnly,
       ui.cardsModFilter,
       ui.cardsQueueMode,
       ui.quizModFilter,
       ui.quizWrongOnly,
+      ui.materialsDocTypeFilter,
       ui.materialsModFilter,
       ui.materialsFormatFilter,
       ui.selectedMaterialId,
@@ -551,7 +691,9 @@ export class FinDeckApp {
       this.materialsView.dispose();
     }
 
-    if (ui.activeTab === 'notes') {
+    if (ui.activeTab === 'hub') {
+      this.hubView.render(this.stageEl);
+    } else if (ui.activeTab === 'notes') {
       this.notesView.render(this.stageEl);
     } else if (ui.activeTab === 'cards') {
       this.cardsView.render(this.stageEl);

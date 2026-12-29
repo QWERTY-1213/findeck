@@ -4,6 +4,8 @@ import type { Flashcard, KnowledgePoint, QuizQuestion } from '../data/types';
 export interface SearchHit<T> {
   item: T;
   score: number;
+  matchAnchor?: string;
+  matchLabel?: string;
 }
 
 export interface SearchResults {
@@ -122,6 +124,61 @@ export function searchCurriculum(
   };
 }
 
+function findDeepPolicyAnchor(
+  tokens: readonly string[],
+  mat: MaterialRecord
+): { anchor?: string; label?: string } {
+  const p = mat.analysis.policy;
+  if (!p) return {};
+
+  const matchesAll = (txt: string): boolean => {
+    const lower = txt.toLowerCase();
+    return tokens.every((t) => lower.includes(t));
+  };
+
+  for (const rl of p.redLines) {
+    if (matchesAll(`${rl.title} ${rl.detail} ${rl.consequence} ${rl.clauseRef}`)) {
+      return {
+        anchor: 'policy-redlines',
+        label: `红线 · ${rl.title.slice(0, 28)} (${rl.clauseRef})`,
+      };
+    }
+  }
+  for (const dr of p.decisionRules) {
+    if (matchesAll(`${dr.scenario} ${dr.condition} ${dr.outcome} ${dr.exceptions ?? ''} ${dr.clauseRef}`)) {
+      return {
+        anchor: 'policy-decisions',
+        label: `判定 · ${dr.scenario} (${dr.clauseRef})`,
+      };
+    }
+  }
+  for (const fq of p.faqs) {
+    if (matchesAll(`${fq.question} ${fq.answer} ${fq.trapWarning ?? ''}`)) {
+      return {
+        anchor: 'policy-faq',
+        label: `FAQ · ${fq.question.slice(0, 28)}`,
+      };
+    }
+  }
+  for (const st of p.procedures) {
+    if (matchesAll(`${st.title} ${st.action} ${st.deadline} ${st.actor}`)) {
+      return {
+        anchor: 'policy-procedures',
+        label: `流程第${st.step}步 · ${st.title}`,
+      };
+    }
+  }
+  for (const cl of p.clauses ?? []) {
+    if (matchesAll(`${cl.clauseNo} ${cl.chapter} ${cl.title} ${cl.body}`)) {
+      return {
+        anchor: cl.id,
+        label: `${cl.clauseNo} · ${cl.title}`,
+      };
+    }
+  }
+  return {};
+}
+
 export function searchMaterials(
   query: string,
   materials: readonly MaterialRecord[]
@@ -136,17 +193,44 @@ export function searchMaterials(
     const glossaryText = mat.analysis.glossary
       .map((g) => `${g.termZh} ${g.termEn} ${g.definition}`)
       .join(' ');
+    const p = mat.analysis.policy;
+    const policyText = p
+      ? [
+          p.scope.audience,
+          p.scope.summary,
+          ...p.redLines.map((r) => `${r.title} ${r.detail} ${r.consequence} ${r.clauseRef}`),
+          ...p.decisionRules.map((d) => `${d.scenario} ${d.condition} ${d.outcome} ${d.exceptions ?? ''}`),
+          ...p.procedures.map((s) => `${s.title} ${s.actor} ${s.deadline} ${s.action}`),
+          ...p.checklist.map((c) => `${c.label} ${c.note ?? ''}`),
+          ...p.faqs.map((f) => `${f.question} ${f.answer} ${f.trapWarning ?? ''}`),
+          ...(p.clauses ?? []).map((cl) => `${cl.clauseNo} ${cl.chapter} ${cl.title} ${cl.body}`),
+        ].join(' ')
+      : '';
+    const quizText = (mat.analysis.courseQuizzes ?? [])
+      .map((q) => `${q.question} ${q.options.join(' ')} ${q.explanation}`)
+      .join(' ');
+
     const score = scoreFields(phrase, tokens, [
-      { text: `${mat.title} ${mat.fileName}`, weight: 10 },
-      { text: mat.analysis.summary, weight: 6 },
       {
-        text: `${mat.analysis.keyPoints.join(' ')} ${mat.analysis.formulas.join(' ')} ${mat.analysis.pitfalls.join(' ')} ${glossaryText}`,
+        text: `${mat.title} ${mat.fileName} ${mat.docType} ${mat.analysis.domainLabel ?? ''} ${(mat.analysis.tags ?? []).join(' ')}`,
+        weight: 10,
+      },
+      { text: mat.analysis.summary, weight: 6 },
+      { text: policyText, weight: 6 },
+      {
+        text: `${mat.analysis.keyPoints.join(' ')} ${mat.analysis.formulas.join(' ')} ${mat.analysis.pitfalls.join(' ')} ${glossaryText} ${quizText}`,
         weight: 4,
       },
-      { text: mat.rawText.slice(0, 8000), weight: 2 },
+      { text: mat.rawText.slice(0, 48_000), weight: 2 },
     ]);
     if (score > 0) {
-      hits.push({ item: mat, score });
+      const deep = findDeepPolicyAnchor(tokens, mat);
+      hits.push({
+        item: mat,
+        score,
+        matchAnchor: deep.anchor,
+        matchLabel: deep.label,
+      });
     }
   }
   hits.sort((a, b) => b.score - a.score);

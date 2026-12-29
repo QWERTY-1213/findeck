@@ -1,4 +1,5 @@
 import type {
+  DocumentType,
   MaterialAnalysis,
   MaterialFlashcardDraft,
   MaterialFormat,
@@ -7,6 +8,13 @@ import type {
   MaterialModuleTag,
 } from '../data/materialsTypes';
 import type { ModuleId } from '../data/types';
+import {
+  detectDocumentType,
+  extractPolicyAnalysis,
+  normalizeCourseQuizzes,
+  normalizePolicyAnalysis,
+  parseMarkdownFrontmatter,
+} from './documentPack';
 import { slugifyHeading } from './markdown';
 
 const ALLOWED_MODULE_TAGS = new Set<MaterialModuleTag>([
@@ -18,6 +26,8 @@ const ALLOWED_MODULE_TAGS = new Set<MaterialModuleTag>([
   'm5',
   'm6',
 ]);
+
+const ALLOWED_DOC_TYPES = new Set<DocumentType>(['course', 'policy', 'general']);
 
 const MODULE_KEYWORDS: Record<ModuleId, RegExp[]> = {
   m1: [
@@ -44,7 +54,7 @@ const ESSENCE_SIGNAL_RE =
   /(?:核心|本质|定义|结论|原则|机制|关键|综上|是指|意味着|决定|取决于|核心区别|core|essence|defined as|therefore|key takeaway|fundamental|in summary|determines)/i;
 
 const PITFALL_SIGNAL_RE =
-  /(?:陷阱|易错|误区|注意|切忌|绝不|并非|不等于|不等同|区别于|反直觉|常见错|pitfall|trap|caveat|common mistake|do not confuse|unlike|never|excluding)/i;
+  /(?:陷阱|易错|误区|注意|切忌|绝不|并非|不等于|不等同|区别于|反直觉|常见错|一票否决|严禁|不得|pitfall|trap|caveat|common mistake|do not confuse|unlike|never|excluding)/i;
 
 const FORMULA_SIGNAL_RE =
   /(?:[A-Za-z][A-Za-z0-9_*^()]{0,12}\s*=\s*[^=\s].{2,}|e\^\(?-?[a-z0-9+* -]+\)?|N\(d[12]\)|Δ|Γ|σ|β\*|∂|∑|≤|≥|IRP|BSM|HWM|IM\b|MM\b|VM\b)/;
@@ -87,7 +97,7 @@ function inferOutlineFromText(text: string): MaterialHeading[] {
       continue;
     }
 
-    if (/^(?:第[一二三四五六七八九十\d]+[章节部分讲]|Chapter\s+\d+|Module\s+\d+|Part\s+\d+|[一二三四五六七八九十]+、)/i.test(line)) {
+    if (/^(?:第[一二三四五六七八九十\d]+[章节部分讲条]|Chapter\s+\d+|Article\s+\d+|Module\s+\d+|Part\s+\d+|[一二三四五六七八九十]+、)/i.test(line)) {
       headings.push({
         level: 2,
         text: line,
@@ -231,7 +241,7 @@ function buildFlashcardDrafts(
 
   for (const p of pitfalls.slice(0, 2)) {
     drafts.push({
-      q: `考场避坑辨析：关于「${p.slice(0, 24)}${p.length > 24 ? '…' : ''}」最容易踩什么坑？`,
+      q: `避坑辨析：关于「${p.slice(0, 24)}${p.length > 24 ? '…' : ''}」最容易踩什么坑？`,
       a: p,
     });
   }
@@ -302,7 +312,27 @@ export function normalizeMaterialAnalysis(raw: unknown): MaterialAnalysis {
     ? suggestedRaw
     : 'general';
 
+  const policy = normalizePolicyAnalysis(obj.policy);
+  const courseQuizzes = normalizeCourseQuizzes(obj.courseQuizzes);
+
+  const rawDocType = String(obj.docType ?? '').toLowerCase() as DocumentType;
+  const docType: DocumentType = ALLOWED_DOC_TYPES.has(rawDocType)
+    ? rawDocType
+    : policy
+      ? 'policy'
+      : suggestedModule !== 'general' || courseQuizzes.length > 0
+        ? 'course'
+        : 'general';
+
+  const tags = strArray(obj.tags).slice(0, 8);
+
   return {
+    docType,
+    domainLabel:
+      typeof obj.domainLabel === 'string' && obj.domainLabel.trim()
+        ? obj.domainLabel.trim().slice(0, 60)
+        : undefined,
+    tags: tags.length > 0 ? tags : undefined,
     summary: typeof obj.summary === 'string' ? obj.summary : '',
     charCount: Math.max(0, Math.floor(Number(obj.charCount) || 0)),
     wordCount: Math.max(0, Math.floor(Number(obj.wordCount) || 0)),
@@ -315,6 +345,9 @@ export function normalizeMaterialAnalysis(raw: unknown): MaterialAnalysis {
     pitfalls: strArray(obj.pitfalls),
     glossary,
     flashcardDrafts,
+    policy,
+    courseQuizzes: courseQuizzes.length > 0 ? courseQuizzes : undefined,
+    aiEnhanced: obj.aiEnhanced === true ? true : undefined,
     extractionWarning:
       typeof obj.extractionWarning === 'string' && obj.extractionWarning.trim()
         ? obj.extractionWarning
@@ -323,7 +356,8 @@ export function normalizeMaterialAnalysis(raw: unknown): MaterialAnalysis {
 }
 
 /**
- * Deterministic, zero-cost, offline-capable structured material analyzer.
+ * Deterministic, zero-cost, offline-capable polymorphic structured material analyzer.
+ * Supports `course`, `policy`, and `general` documents with YAML Frontmatter support.
  * 100% pure ES2015-safe TypeScript with zero browser globals.
  */
 export function analyzeMaterialContent(input: {
@@ -332,8 +366,14 @@ export function analyzeMaterialContent(input: {
   text: string;
   headings?: MaterialHeading[];
   warning?: string;
+  docTypeHint?: DocumentType;
 }): MaterialAnalysis {
-  const text = input.text.replace(/\r\n?/g, '\n').trim();
+  const fm =
+    input.format === 'md'
+      ? parseMarkdownFrontmatter(input.text)
+      : { body: input.text };
+
+  const text = fm.body.replace(/\r\n?/g, '\n').trim();
   const charCount = text.replace(/\s+/g, '').length;
   const enWords = (text.match(/[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*/g) ?? []).length;
   const zhChars = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
@@ -353,11 +393,12 @@ export function analyzeMaterialContent(input: {
   const narrativeSentences = sentences.filter((s) => s.length >= 18 && !/^\|.*\|$/.test(s));
   const summaryParts = narrativeSentences.slice(0, 3);
   const summary =
-    summaryParts.length > 0
+    fm.summary ||
+    (summaryParts.length > 0
       ? summaryParts.join(' ').slice(0, 320)
       : input.warning
-        ? '已导入原文件，当前可在线查看或下载原件；建议在此补充人工摘要以便检索与复习。'
-        : `已收录资料《${input.fileName}》（${input.format.toUpperCase()}），可在原文件视图查阅完整内容。`;
+        ? '已导入原文件，当前可在线查看或下载原件；建议在此补充人工摘要以便检索与查阅。'
+        : `已收录资料《${input.fileName}》（${input.format.toUpperCase()}），可在原文件视图查阅完整内容。`);
 
   const scoredKeyPoints = sentences
     .filter((s) => s.length >= 16 && s.length <= 240 && !/^\|.*\|$/.test(s))
@@ -388,9 +429,38 @@ export function analyzeMaterialContent(input: {
 
   const glossary = extractBilingualGlossary(text);
   const flashcardDrafts = buildFlashcardDrafts(outline, keyPoints, pitfalls, glossary);
-  const suggestedModule = classifyModule(`${input.fileName}\n${text}`);
+  const suggestedModule = fm.moduleTag ?? classifyModule(`${input.fileName}\n${text}`);
+
+  const docType = detectDocumentType(
+    input.fileName,
+    text,
+    input.docTypeHint ?? fm.docType ?? (suggestedModule !== 'general' ? 'course' : undefined)
+  );
+
+  const policy =
+    docType === 'policy'
+      ? extractPolicyAnalysis({
+          title: fm.title ?? input.fileName,
+          text,
+          frontmatter: fm,
+          outline,
+        })
+      : undefined;
+
+  const domainLabel =
+    fm.domainLabel ??
+    (docType === 'policy'
+      ? '规章制度 · 办事指南'
+      : docType === 'course'
+        ? suggestedModule !== 'general'
+          ? '金融工程 · 课程资料'
+          : '学科课件 · 复习笔记'
+        : '通用参考资料');
 
   return {
+    docType,
+    domainLabel,
+    tags: fm.tags,
     summary,
     charCount,
     wordCount,
@@ -403,6 +473,7 @@ export function analyzeMaterialContent(input: {
     pitfalls,
     glossary,
     flashcardDrafts,
+    policy,
     extractionWarning: input.warning,
   };
 }

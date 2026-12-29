@@ -5,6 +5,99 @@ export interface RenderedMarkdownResult {
   headings: MaterialHeading[];
 }
 
+const MAX_MARKDOWN_RENDER_CHARS = 200_000;
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function detectClauseAnchorFromHeading(plainText: string): string | null {
+  const zhMatch = /^第\s*([一二三四五六七八九十百零〇\d]+)\s*条/.exec(plainText);
+  if (zhMatch) {
+    const raw = zhMatch[1];
+    if (/^\d+$/.test(raw)) {
+      const n = Number.parseInt(raw, 10);
+      if (Number.isFinite(n) && n > 0) return `clause-${pad2(n)}`;
+    } else {
+      const digits: Record<string, number> = {
+        零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+      };
+      let sec = 0;
+      let num = 0;
+      for (let k = 0; k < raw.length; k += 1) {
+        const ch = raw[k];
+        if (ch in digits) num = digits[ch];
+        else if (ch === '十') { sec += (num === 0 ? 1 : num) * 10; num = 0; }
+        else if (ch === '百') { sec += (num === 0 ? 1 : num) * 100; num = 0; }
+        else return null;
+      }
+      const total = sec + num;
+      if (total > 0) return `clause-${pad2(total)}`;
+    }
+  }
+  const enMatch = /^(?:Article|Section)\s+(\d+)/i.exec(plainText);
+  if (enMatch) {
+    const n = Number.parseInt(enMatch[1], 10);
+    if (Number.isFinite(n) && n > 0) return `clause-${pad2(n)}`;
+  }
+  return null;
+}
+
+/**
+ * Linear-time O(n) Markdown link parser avoiding quadratic regex backtracking on repeated '['.
+ */
+function replaceMarkdownLinksLinear(
+  text: string,
+  putSlot: (html: string) => string
+): string {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const openBracket = text.indexOf('[', i);
+    if (openBracket < 0) {
+      out += text.slice(i);
+      break;
+    }
+    const closeBracket = text.indexOf(']', openBracket + 1);
+    if (closeBracket < 0) {
+      // No remaining ']' anywhere in text -> guaranteed O(n) termination
+      out += text.slice(i);
+      break;
+    }
+    // If another '[' appears inside label, advance directly to that inner '['
+    const nestedOpen = text.indexOf('[', openBracket + 1);
+    if (nestedOpen > -1 && nestedOpen < closeBracket) {
+      out += text.slice(i, nestedOpen);
+      i = nestedOpen;
+      continue;
+    }
+    if (text[closeBracket + 1] !== '(') {
+      out += text.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+      continue;
+    }
+    const closeParen = text.indexOf(')', closeBracket + 2);
+    if (closeParen < 0) {
+      // No remaining ')' anywhere in text -> guaranteed O(n) termination even on '[a]('.repeat(N)
+      out += text.slice(i);
+      break;
+    }
+    const label = text.slice(openBracket + 1, closeBracket);
+    const href = text.slice(closeBracket + 2, closeParen);
+    out += text.slice(i, openBracket);
+    const safeUrl = sanitizeSafeHref(href.replace(/&amp;/g, '&'));
+    if (!safeUrl) {
+      out += label;
+    } else {
+      const isExternal = /^https?:\/\//i.test(safeUrl);
+      const extra = isExternal ? ' target="_blank" rel="noopener noreferrer"' : '';
+      out += putSlot(`<a href="${escapeSafeHtml(safeUrl)}"${extra}>${label}</a>`);
+    }
+    i = closeParen + 1;
+  }
+  return out;
+}
+
 export function escapeSafeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -54,14 +147,8 @@ function formatInlineMarkdown(raw: string): string {
   // 2. Escape all remaining raw HTML
   text = escapeSafeHtml(text);
 
-  // 3. Protect safe links BEFORE emphasis rules so underscores/asterisks in URLs are never corrupted
-  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, href: string) => {
-    const safeUrl = sanitizeSafeHref(href.replace(/&amp;/g, '&'));
-    if (!safeUrl) return label;
-    const isExternal = /^https?:\/\//i.test(safeUrl);
-    const extra = isExternal ? ' target="_blank" rel="noopener noreferrer"' : '';
-    return putSlot(`<a href="${escapeSafeHtml(safeUrl)}"${extra}>${label}</a>`);
-  });
+  // 3. Protect safe links BEFORE emphasis rules using linear-time scanner
+  text = replaceMarkdownLinksLinear(text, putSlot);
 
   // 4. Strong & emphasis (ES2015-safe, zero lookbehind)
   text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
@@ -97,9 +184,14 @@ function splitTableCells(line: string): string[] {
  * Pure, XSS-safe, ES2015-compatible Markdown-to-HTML renderer (0 deps, 0 browser globals).
  */
 export function renderSafeMarkdown(rawMarkdown: string): RenderedMarkdownResult {
-  const normalized = rawMarkdown.replace(/^\uFEFF/, '').replace(/\u0000/g, '').replace(/\r\n?/g, '\n');
+  const normalized = rawMarkdown
+    .slice(0, MAX_MARKDOWN_RENDER_CHARS)
+    .replace(/^\uFEFF/, '')
+    .replace(/\u0000/g, '')
+    .replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
   const headings: MaterialHeading[] = [];
+  const seenAnchors = new Set<string>();
   const blocks: string[] = [];
 
   let i = 0;
@@ -140,7 +232,14 @@ export function renderSafeMarkdown(rawMarkdown: string): RenderedMarkdownResult 
       const rawLevel = headingMatch[1].length;
       const level = Math.min(4, Math.max(1, rawLevel)) as 1 | 2 | 3 | 4;
       const plainText = headingMatch[2].replace(/[*_`~]/g, '').trim();
-      const anchor = slugifyHeading(plainText, headings.length);
+      const baseAnchor = detectClauseAnchorFromHeading(plainText) ?? slugifyHeading(plainText, headings.length);
+      let anchor = baseAnchor;
+      let suffix = 2;
+      while (seenAnchors.has(anchor)) {
+        anchor = `${baseAnchor}-${suffix}`;
+        suffix += 1;
+      }
+      seenAnchors.add(anchor);
       headings.push({ level, text: plainText, anchor });
       blocks.push(
         `<h${level} id="${escapeSafeHtml(anchor)}" class="md-h md-h${level}">${formatInlineMarkdown(headingMatch[2])}</h${level}>`

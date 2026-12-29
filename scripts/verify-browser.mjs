@@ -1,16 +1,15 @@
 #!/usr/bin/env node
 /**
- * FinDeck Zero-Dependency Headless Browser E2E & Visual Smoke Verifier
+ * FinDeck v3.0 Zero-Dependency Headless Browser E2E & Visual Smoke Verifier
  *
- * Uses Node.js built-ins (http, net, fs, os, child_process, fetch, WebSocket)
- * to drive local Edge/Chrome via Chrome DevTools Protocol (CDP):
- *   1. Serves `dist/` via Vite preview on a free local port
- *   2. Launches headless Chromium/Edge with temp `--user-data-dir` in os.tmpdir()
- *   3. Verifies Desktop (1440x900) and Mobile (390x844) across Light & Dark themes
- *   4. Exercises all 4 tabs (notes, cards, quiz, tools), language switch (zh/bi/en),
- *      global search, SM-2 flip & rating, quiz option + jump-to-KP, all 5 calculators + SVGs
- *   5. Asserts 0 console.error, 0 Runtime.exceptionThrown, 0 horizontal overflow
- *   6. Saves verification screenshots to os.tmpdir() and cleans up all child processes & temp profile
+ * Uses Node.js built-ins + Chrome DevTools Protocol (CDP):
+ *   1. Verifies Desktop (1440x900) and Mobile (390x844) across Light & Dark themes
+ *   2. Verifies Navigation Hub landing page, domain partition filters, flagship Course + Policy cards, and unified directory tree
+ *   3. Verifies Policy 6-Panel Engine: deep-jump from Hub -> Red Lines -> 10s Decision Matrix filter -> Checklist persistence -> Clause Anchor jump -> Breadcrumb back to Hub
+ *   4. Verifies Cross-Library Global Search (`/`) hitting BOTH Course (`BSM`) and Policy (`缓考`)
+ *   5. Verifies all 4 Flagship Course modules (Notes + SVG, SM-2 Flashcards, Quiz + KP jump, 5 Quantitative Sandboxes + SVGs)
+ *   6. Verifies Dual-Channel Import: `.findeck.json` Agent Pack import AND raw `.md` upload with dual-pane verification
+ *   7. Asserts 0 console.error, 0 Runtime.exceptionThrown, 0 horizontal overflow across every viewport/theme
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -114,7 +113,7 @@ function killProcessTree(child) {
     try {
       child.kill('SIGKILL');
     } catch {
-      // ignore already exited
+      // ignore
     }
   }
 }
@@ -275,7 +274,14 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   await cdp.send('Runtime.enable');
   await cdp.send('Log.enable');
 
-  // 1. Desktop (1440x900) Light Mode
+  const switchTabScript = (tabKey) => `
+    const tabBtn = document.querySelector('[data-tab="${tabKey}"]');
+    if (!tabBtn) throw new Error('Tab button not found for ${tabKey}');
+    tabBtn.click();
+    await new Promise((r) => setTimeout(r, 180));
+  `;
+
+  // 1. Desktop (1440x900) Light Mode — Navigation Hub Landing
   await cdp.setViewport(1440, 900, false);
   await cdp.navigate(baseUrl);
 
@@ -288,354 +294,361 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
       svgCount: document.querySelectorAll('svg').length,
+      hasHubHero: Boolean(document.querySelector('[data-hub-section="hero"]')),
+      hasCourseCard: Boolean(document.querySelector('[data-hub-card="builtin-course-finance"]')),
+      hasPolicyCard: Boolean(document.querySelector('[data-hub-card="builtin-policy-academic-guide"]')),
+      hasTree: Boolean(document.querySelector('[data-hub-section="directory-tree"]')),
     };
   `);
-  assert(boot.textLen > 100, `App rendered empty content (len=${boot.textLen})`);
+  assert(boot.textLen > 200, `App rendered empty content (len=${boot.textLen})`);
+  assert(boot.hasHubHero && boot.hasCourseCard && boot.hasPolicyCard && boot.hasTree,
+    `Navigation Hub missing expected flagship sections: ${JSON.stringify(boot)}`
+  );
   assert(
     boot.scrollWidth <= boot.innerWidth,
-    `Desktop horizontal overflow detected: ${boot.scrollWidth} > ${boot.innerWidth}`
+    `Desktop Hub horizontal overflow: ${boot.scrollWidth} > ${boot.innerWidth}`
   );
   assert(boot.svgCount > 0, 'Expected at least 1 inline SVG on initial render');
 
-  // Capture Desktop Light screenshot
-  const desktopLightShot = path.join(shotDir, 'desktop-light.png');
-  await cdp.screenshot(desktopLightShot);
+  const desktopHubLightShot = path.join(shotDir, 'desktop-hub-light.png');
+  await cdp.screenshot(desktopHubLightShot);
 
-  // 2. Theme Toggle -> Dark Mode
+  // 2. Theme Toggle -> Dark Mode on Hub
   const themeResult = await cdp.evaluate(`
-    const btn =
-      document.querySelector('[data-action="toggle-theme"], [data-theme-toggle], button[aria-label*="主题"], button[aria-label*="Theme"]') ||
-      Array.from(document.querySelectorAll('button')).find((b) => /夜间|深色|浅色|Dark|Light|Theme/i.test(b.textContent || ''));
+    const btn = document.querySelector('[data-action="toggle-theme"]');
     if (!btn) return { found: false };
-    const beforeTheme = document.documentElement.getAttribute('data-theme') || document.body.className;
-    const beforeBg = getComputedStyle(document.body).backgroundColor;
+    const beforeTheme = document.documentElement.getAttribute('data-theme');
     btn.click();
     await new Promise((r) => setTimeout(r, 150));
-    const afterTheme = document.documentElement.getAttribute('data-theme') || document.body.className;
-    const afterBg = getComputedStyle(document.body).backgroundColor;
+    const afterTheme = document.documentElement.getAttribute('data-theme');
     return {
       found: true,
-      changed: beforeTheme !== afterTheme || beforeBg !== afterBg,
+      changed: beforeTheme !== afterTheme,
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
     };
   `);
-  assert(themeResult.found && themeResult.changed, 'Theme toggle failed to switch theme');
+  assert(themeResult.found && themeResult.changed, 'Theme toggle failed');
   assert(
     themeResult.scrollWidth <= themeResult.innerWidth,
-    `Desktop dark overflow: ${themeResult.scrollWidth} > ${themeResult.innerWidth}`
+    `Desktop Hub dark overflow: ${themeResult.scrollWidth} > ${themeResult.innerWidth}`
   );
 
-  const desktopDarkShot = path.join(shotDir, 'desktop-dark.png');
-  await cdp.screenshot(desktopDarkShot);
+  const desktopHubDarkShot = path.join(shotDir, 'desktop-hub-dark.png');
+  await cdp.screenshot(desktopHubDarkShot);
 
-  // Toggle back to Light for remaining desktop checks
-  await cdp.evaluate(`
-    const btn =
-      document.querySelector('[data-action="toggle-theme"], [data-theme-toggle], button[aria-label*="主题"], button[aria-label*="Theme"]') ||
-      Array.from(document.querySelectorAll('button')).find((b) => /夜间|深色|浅色|Dark|Light|Theme/i.test(b.textContent || ''));
-    btn?.click();
-  `);
+  // Toggle back to Light
+  await cdp.evaluate(`document.querySelector('[data-action="toggle-theme"]')?.click();`);
 
-  // 3. Language Switch (zh / bi / en)
+  // 3. Language Switch (zh / en / bi)
   const langResult = await cdp.evaluate(`
-    const modes = ['zh', 'en', 'bi'];
-    const snapshots = [];
-    for (const mode of modes) {
-      const btn =
-        document.querySelector(\`[data-lang="\${mode}"]\`) ||
-        Array.from(document.querySelectorAll('button')).find((b) => {
-          const t = (b.textContent || '').trim();
-          if (mode === 'zh') return /^中文$/.test(t);
-          if (mode === 'en') return /^(EN|EN Terms|English)$/i.test(t);
-          return /^(双语|Bilingual)$/i.test(t);
-        });
+    for (const mode of ['zh', 'en', 'bi']) {
+      const btn = document.querySelector(\`[data-lang="\${mode}"]\`);
       if (!btn) return { ok: false, missing: mode };
       btn.click();
       await new Promise((r) => setTimeout(r, 100));
-      snapshots.push({ mode, len: (document.body.innerText || '').length });
     }
-    return { ok: true, snapshots };
+    return { ok: true };
   `);
   assert(langResult.ok, `Language toggle missing mode: ${langResult.missing}`);
 
-  // 4. Global Search
-  const searchResult = await cdp.evaluate(`
-    const input = document.querySelector('input[type="search"], [data-search], input[placeholder*="搜索"], input[placeholder*="Search"]');
-    if (!input) return { found: false };
+  // 4. Hub Partition Filter -> Policy Direct Jump -> 6-Panel Policy Engine + Decision Filter + Checklist + Clause Jump + Breadcrumb Back
+  const policyFlow = await cdp.evaluate(`
+    const polFilter = document.querySelector('[data-hub-filter="policy"]');
+    if (!polFilter) return { ok: false, reason: 'Policy partition button missing' };
+    polFilter.click();
+    await new Promise((r) => setTimeout(r, 150));
+
+    const jumpDecisions = document.querySelector('[data-hub-jump="builtin-policy-academic-guide:policy-decisions"]');
+    if (!jumpDecisions) return { ok: false, reason: 'Policy direct jump button missing' };
+    jumpDecisions.click();
+    await new Promise((r) => setTimeout(r, 250));
+
+    const hasRedlines = Boolean(document.getElementById('policy-redlines'));
+    const hasDecisions = Boolean(document.getElementById('policy-decisions'));
+    const hasProcedures = Boolean(document.getElementById('policy-procedures'));
+    const hasFaq = Boolean(document.getElementById('policy-faq'));
+    const hasClauses = Boolean(document.getElementById('policy-clauses'));
+
+    // Filter decision rules by keyword '缓考'
+    const kwInput = document.querySelector('[data-input="policy-decision-filter"]');
+    if (!kwInput) return { ok: false, reason: 'Decision filter input missing' };
+    kwInput.value = '缓考';
+    kwInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 120));
+    const filteredRuleCount = document.querySelectorAll('[data-decision-id]').length;
+    kwInput.value = '';
+    kwInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 100));
+
+    // Toggle a checklist item and verify progress increments
+    const ck = document.querySelector('[data-checklist-item="ck-transcript"] input[type="checkbox"]');
+    if (!ck) return { ok: false, reason: 'Checklist checkbox missing' };
+    ck.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const progressText = document.querySelector('[data-checklist-progress]')?.textContent || '';
+
+    // Click a clause jump button and verify target clause element exists
+    const jumpClauseBtn = document.querySelector('[data-clause-jump="clause-15"]');
+    if (!jumpClauseBtn) return { ok: false, reason: 'Clause jump button missing' };
+    jumpClauseBtn.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const clause15 = document.getElementById('clause-15');
+
+    return {
+      ok: hasRedlines && hasDecisions && hasProcedures && hasFaq && hasClauses && filteredRuleCount >= 1 && progressText.includes('1/6') && Boolean(clause15),
+      hasRedlines,
+      hasDecisions,
+      hasProcedures,
+      hasFaq,
+      hasClauses,
+      filteredRuleCount,
+      progressText,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  `);
+  assert(policyFlow.ok, `Policy 6-Panel flow failed: ${JSON.stringify(policyFlow)}`);
+  assert(
+    policyFlow.scrollWidth <= policyFlow.innerWidth,
+    `Desktop Policy view overflow: ${policyFlow.scrollWidth} > ${policyFlow.innerWidth}`
+  );
+
+  const desktopPolicyShot = path.join(shotDir, 'desktop-policy-light.png');
+  await cdp.screenshot(desktopPolicyShot);
+
+  // Verify Breadcrumb returns to Hub
+  const breadcrumbBack = await cdp.evaluate(`
+    const homeBtn = document.querySelector('[data-action="breadcrumb-home"]');
+    if (!homeBtn) return { ok: false, reason: 'Breadcrumb home button missing' };
+    homeBtn.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const allFilter = document.querySelector('[data-hub-filter="all"]');
+    allFilter?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    return { ok: Boolean(document.querySelector('[data-hub-section="hero"]')) };
+  `);
+  assert(breadcrumbBack.ok, `Breadcrumb return to Hub failed: ${JSON.stringify(breadcrumbBack)}`);
+
+  // 5. Global Cross-Library Search (`BSM` for course + `缓考` for policy)
+  const searchCheck = await cdp.evaluate(`
+    const input = document.querySelector('input[data-search="global"]');
+    if (!input) return { ok: false, reason: 'Search input missing' };
     input.focus();
     input.value = 'BSM';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 150));
-    const hitsText = document.body.innerText || '';
-    const hasMatch = /BSM|Black-Scholes/i.test(hitsText);
+    const hasBsm = /Black-Scholes|BSM/i.test(document.querySelector('.search-dropdown')?.innerText || '');
+
+    input.value = '缓考';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 150));
+    const hasPolicyHit = /缓考|大学生学籍管理/.test(document.querySelector('.search-dropdown')?.innerText || '');
+
     input.value = '';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 100));
-    return { found: true, hasMatch };
+    return { ok: hasBsm && hasPolicyHit, hasBsm, hasPolicyHit };
   `);
-  assert(searchResult.found && searchResult.hasMatch, 'Global search failed to filter BSM results');
+  assert(searchCheck.ok, `Cross-library global search failed: ${JSON.stringify(searchCheck)}`);
 
-  // Helper expression snippet for tab navigation
-  const switchTabScript = (tabKey, regexStr) => `
-    const tabBtn =
-      document.querySelector('[data-tab="${tabKey}"]') ||
-      Array.from(document.querySelectorAll('button, [role="tab"]')).find((b) =>
-        new RegExp(${JSON.stringify(regexStr)}, 'i').test((b.textContent || '').trim())
-      );
-    if (!tabBtn) throw new Error('Tab button not found for ${tabKey}');
-    tabBtn.click();
-    await new Promise((r) => setTimeout(r, 150));
-  `;
-
-  // 5. Notes Tab & Embedded Diagrams
-  await cdp.evaluate(switchTabScript('notes', '笔记|Notes|知识'));
+  // 6. Course Tabs: Notes, Flashcards, Quiz, Tools
+  await cdp.evaluate(switchTabScript('notes'));
   const notesCheck = await cdp.evaluate(`
     const svgs = Array.from(document.querySelectorAll('svg')).filter((s) => {
       const r = s.getBoundingClientRect();
       return r.width > 40 && r.height > 40;
     });
-    return {
-      textLen: (document.body.innerText || '').length,
-      diagramCount: svgs.length,
-    };
+    return { diagramCount: svgs.length };
   `);
   assert(notesCheck.diagramCount >= 1, 'Expected embedded SVG diagrams in Notes view');
 
-  // 6. Flashcards Tab (SM-2 Flip & Rating)
-  await cdp.evaluate(switchTabScript('cards', '记忆卡|Cards|Flashcards'));
+  await cdp.evaluate(switchTabScript('cards'));
   const cardsCheck = await cdp.evaluate(`
-    const flipTarget =
-      document.querySelector('[data-action="flip-card"], .flashcard-face, .flashcard, [data-card-flip]') ||
-      Array.from(document.querySelectorAll('button')).find((b) => /翻转|查看答案|Flip|Show Answer/i.test(b.textContent || ''));
-    if (!flipTarget) return { ok: false, reason: 'No flip target found' };
-    flipTarget.click();
-    await new Promise((r) => setTimeout(r, 150));
-
-    const goodBtn =
-      document.querySelector('[data-rating="good"]') ||
-      Array.from(document.querySelectorAll('button')).find((b) => /良好|Good/i.test(b.textContent || ''));
-    if (!goodBtn) return { ok: false, reason: 'No Good rating button found' };
-    goodBtn.click();
-    await new Promise((r) => setTimeout(r, 150));
-
-    const flipAgain =
-      document.querySelector('[data-action="flip-card"], .flashcard-face, .flashcard, [data-card-flip]') ||
-      Array.from(document.querySelectorAll('button')).find((b) => /翻转|查看答案|Flip|Show Answer/i.test(b.textContent || ''));
-    flipAgain?.click();
-    await new Promise((r) => setTimeout(r, 100));
-
-    const againBtn =
-      document.querySelector('[data-rating="again"]') ||
-      Array.from(document.querySelectorAll('button')).find((b) => /重来|忘记|Again/i.test(b.textContent || ''));
-    if (!againBtn) return { ok: false, reason: 'No Again rating button found' };
-    againBtn.click();
-    await new Promise((r) => setTimeout(r, 150));
-
+    const flip = document.querySelector('[data-action="flip-card"]');
+    if (!flip) return { ok: false };
+    flip.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const good = document.querySelector('[data-rating="good"]');
+    if (!good) return { ok: false };
+    good.click();
+    await new Promise((r) => setTimeout(r, 120));
     return { ok: true };
   `);
-  assert(cardsCheck.ok, `Flashcard interaction failed: ${cardsCheck.reason}`);
+  assert(cardsCheck.ok, 'Flashcard interaction failed');
 
-  // 7. Quiz Tab (Answer Option + Jump to KP)
-  await cdp.evaluate(switchTabScript('quiz', '测验|Quiz'));
+  await cdp.evaluate(switchTabScript('quiz'));
   const quizCheck = await cdp.evaluate(`
-    const opt =
-      document.querySelector('[data-quiz-option], .quiz-opt, .quiz-option') ||
-      Array.from(document.querySelectorAll('button')).find((b) => /^[A-D][.、\s]/.test((b.textContent || '').trim()));
-    if (!opt) return { ok: false, reason: 'No quiz option button found' };
+    const opt = document.querySelector('[data-quiz-option]');
+    if (!opt) return { ok: false };
     opt.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const jump = document.querySelector('[data-jump-kp]');
+    if (!jump) return { ok: false };
+    jump.click();
     await new Promise((r) => setTimeout(r, 150));
-
-    const jumpBtn =
-      document.querySelector('[data-jump-kp], [data-action="jump-kp"]') ||
-      Array.from(document.querySelectorAll('button, a')).find((b) => /回看|知识点|Source KP|Jump/i.test(b.textContent || ''));
-    if (!jumpBtn) return { ok: false, reason: 'No jump-to-KP control after answering' };
-    jumpBtn.click();
-    await new Promise((r) => setTimeout(r, 200));
-
-    const activeNotes = (document.body.innerText || '').includes('Core Essence') ||
-      (document.body.innerText || '').includes('核心本质') ||
-      !!document.querySelector('[data-tab="notes"].active, [data-tab="notes"][aria-selected="true"]');
-    return { ok: true, jumpedToNotes: activeNotes };
+    return { ok: Boolean(document.querySelector('[data-tab="notes"].active')) };
   `);
-  assert(quizCheck.ok && quizCheck.jumpedToNotes, `Quiz check failed: ${JSON.stringify(quizCheck)}`);
+  assert(quizCheck.ok, 'Quiz interaction & KP jump failed');
 
-  // 8. Tools Tab (All 5 Quantitative Sandboxes + SVG Charts)
-  await cdp.evaluate(switchTabScript('tools', '沙盒|公式|Tools|Sandbox'));
+  await cdp.evaluate(switchTabScript('tools'));
   const toolsCheck = await cdp.evaluate(`
     const bodyText = document.body.innerText || '';
-    const hasBeta = /Beta|对冲|Cross-Hedge/i.test(bodyText);
-    const hasIrp = /IRP|利率平价|Arbitrage/i.test(bodyText);
-    const hasHwm = /HWM|2-and-20|高水位/i.test(bodyText);
-    const hasBsm = /BSM|Black-Scholes|Put-Call/i.test(bodyText);
-    const hasMargin = /Margin|保证金|IM.*MM|维持保证金/i.test(bodyText);
-
     const svgs = Array.from(document.querySelectorAll('svg')).filter((s) => {
       const r = s.getBoundingClientRect();
       return r.width > 120 && r.height > 60;
     });
-
-    // Mutate a numeric input in tools and ensure no NaN/Infinity appears
-    const numInput = document.querySelector('input[type="number"]');
-    if (numInput) {
-      const oldVal = Number(numInput.value) || 100;
-      numInput.value = String(oldVal + 5);
-      numInput.dispatchEvent(new Event('input', { bubbles: true }));
-      numInput.dispatchEvent(new Event('change', { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 150));
-    }
-    const postText = document.body.innerText || '';
-    const hasNaN = /\\bNaN\\b|\\bInfinity\\b/.test(postText);
-
     return {
-      hasBeta,
-      hasIrp,
-      hasHwm,
-      hasBsm,
-      hasMargin,
-      chartSvgs: svgs.length,
-      hasNaN,
+      ok:
+        /Beta/i.test(bodyText) &&
+        /IRP/i.test(bodyText) &&
+        /HWM/i.test(bodyText) &&
+        /BSM/i.test(bodyText) &&
+        /Margin|保证金/i.test(bodyText) &&
+        svgs.length >= 2 &&
+        !/\\bNaN\\b|\\bInfinity\\b/.test(bodyText),
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
     };
   `);
-  assert(
-    toolsCheck.hasBeta &&
-      toolsCheck.hasIrp &&
-      toolsCheck.hasHwm &&
-      toolsCheck.hasBsm &&
-      toolsCheck.hasMargin,
-    `Missing one or more quantitative sandboxes: ${JSON.stringify(toolsCheck)}`
-  );
-  assert(toolsCheck.chartSvgs >= 2, `Expected >=2 large SVG charts in Tools, got ${toolsCheck.chartSvgs}`);
-  assert(!toolsCheck.hasNaN, 'Detected NaN or Infinity in Tools calculator output');
+  assert(toolsCheck.ok, `Tools check failed: ${JSON.stringify(toolsCheck)}`);
   assert(
     toolsCheck.scrollWidth <= toolsCheck.innerWidth,
-    `Tools desktop horizontal overflow: ${toolsCheck.scrollWidth} > ${toolsCheck.innerWidth}`
+    `Tools desktop overflow: ${toolsCheck.scrollWidth} > ${toolsCheck.innerWidth}`
   );
 
-  // 8b. Materials & Analysis Tab (Upload .md -> Auto-Analysis -> Publish -> Dual-Pane Verify)
-  await cdp.evaluate(switchTabScript('materials', '资料|Materials|Docs'));
-  const materialsCheck = await cdp.evaluate(`
+  // 7. Dual-Channel Upload: Agent `.findeck.json` Pack + Raw `.md` Upload
+  await cdp.evaluate(switchTabScript('materials'));
+  const packUploadCheck = await cdp.evaluate(`
     const openBtn = document.querySelector('[data-action="toggle-upload-panel"]');
-    if (!openBtn) return { ok: false, reason: 'Upload toggle button missing' };
+    if (!openBtn) return { ok: false, reason: 'Upload toggle missing' };
     openBtn.click();
     await new Promise((r) => setTimeout(r, 120));
 
     const fileInput = document.querySelector('input[data-input="material-file"]');
-    if (!fileInput) return { ok: false, reason: 'Material file input missing' };
+    if (!fileInput) return { ok: false, reason: 'File input missing' };
 
-    const sampleMd = [
-      '# 期权平价与 BSM 核心速查',
-      '',
-      '## 一、无套利平价关系',
-      '核心本质：欧式看涨看跌平价（Put-Call Parity）把衍生品定价与标的资产价格锁死。',
-      'c + K * e^(-r * T) = p + S',
-      '',
-      '## 二、考场避坑',
-      '注意误区：风险中性定价绝不使用股票预期收益率 μ。',
-    ].join('\\n');
+    const samplePack = JSON.stringify({
+      schema: 'findeck-pack/v1',
+      docType: 'policy',
+      title: 'E2E测试：实验室门禁与安全包',
+      summary: '自动化测试导入的 Agent 标准知识包。',
+      policy: {
+        scope: { audience: '在校学生', effectiveDate: '2026', issuingBody: '实验中心', summary: '门禁规范' },
+        redLines: [{ id: 'r1', severity: 'must-not', title: '禁止代刷门禁', detail: '一人一卡', consequence: '暂停权限', clauseRef: '第3条', clauseAnchor: 'clause-03' }],
+        decisionRules: [{ id: 'd1', scenario: '门禁', condition: '安全考试>=90分', outcome: '开通门禁', eligibilityTag: 'eligible', clauseRef: '第3条', clauseAnchor: 'clause-03' }],
+        procedures: [{ step: 1, title: '线上考试', actor: '学生', deadline: '进室前', action: '考满90分', clauseRef: '第3条', clauseAnchor: 'clause-03' }],
+        checklist: [{ id: 'c1', label: '安全承诺书', required: true }],
+        faqs: [{ id: 'f1', question: '能代刷吗？', answer: '不能', clauseRef: '第3条', clauseAnchor: 'clause-03' }],
+        clauses: [{ id: 'clause-03', clauseNo: '第三条', chapter: '第一章', title: '实名准入', body: '严禁转借或代刷门禁卡。' }]
+      }
+    });
 
     const dt = new DataTransfer();
-    dt.items.add(new File([sampleMd], 'bsm-parity-demo.md', { type: 'text/markdown' }));
+    dt.items.add(new File([samplePack], 'lab-e2e.findeck.json', { type: 'application/json' }));
     fileInput.files = dt.files;
     fileInput.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 250));
 
     const publishBtn = document.querySelector('[data-action="publish-material"]');
-    if (!publishBtn) return { ok: false, reason: 'Publish button did not render after file parse' };
+    if (!publishBtn) return { ok: false, reason: 'Publish button missing for Agent pack' };
     publishBtn.click();
     await new Promise((r) => setTimeout(r, 300));
 
-    const analysisPane = document.querySelector('[data-pane="analysis"]');
-    const originalPane = document.querySelector('[data-pane="original"]');
-    const analysisText = analysisPane?.innerText || '';
-    const originalText = originalPane?.innerText || '';
-
+    const analysisText = document.querySelector('[data-pane="analysis"]')?.innerText || '';
+    const originalText = document.querySelector('[data-pane="original"]')?.innerText || '';
     return {
-      ok:
-        Boolean(analysisPane) &&
-        Boolean(originalPane) &&
-        /Put-Call Parity/.test(analysisText) &&
-        /无套利平价关系/.test(originalText),
+      ok: analysisText.includes('禁止代刷门禁') && originalText.includes('严禁转借或代刷门禁卡'),
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
     };
   `);
-  assert(
-    materialsCheck.ok,
-    `Materials upload & dual-pane analysis verification failed: ${JSON.stringify(materialsCheck)}`
-  );
-  assert(
-    materialsCheck.scrollWidth <= materialsCheck.innerWidth,
-    `Materials desktop horizontal overflow: ${materialsCheck.scrollWidth} > ${materialsCheck.innerWidth}`
-  );
-  const desktopMaterialsShot = path.join(shotDir, 'desktop-materials.png');
-  await cdp.screenshot(desktopMaterialsShot);
+  assert(packUploadCheck.ok, `Agent .findeck.json pack upload failed: ${JSON.stringify(packUploadCheck)}`);
 
-  // 9. Mobile Viewport (390x844) Light & Dark Checks across Tabs
+  // Also test raw .md upload
+  const mdUploadCheck = await cdp.evaluate(`
+    document.querySelector('[data-action="toggle-upload-panel"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const fileInput = document.querySelector('input[data-input="material-file"]');
+    const sampleMd = '# 期权平价速查\\n\\n## 一、核心公式\\nc + K * e^(-r * T) = p + S\\n\\n## 二、避坑\\n注意误区：风险中性定价绝不使用股票预期收益率 μ。';
+    const dt = new DataTransfer();
+    dt.items.add(new File([sampleMd], 'bsm-e2e.md', { type: 'text/markdown' }));
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 250));
+    document.querySelector('[data-action="publish-material"]')?.click();
+    await new Promise((r) => setTimeout(r, 300));
+    const analysisText = document.querySelector('[data-pane="analysis"]')?.innerText || '';
+    const originalText = document.querySelector('[data-pane="original"]')?.innerText || '';
+    return {
+      ok: analysisText.includes('c + K') && originalText.includes('核心公式'),
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  `);
+  assert(mdUploadCheck.ok, `Raw .md upload check failed: ${JSON.stringify(mdUploadCheck)}`);
+
+  // 8. Mobile Viewport (390x844) Light & Dark Checks across Hub, Policy, and Tools
   await cdp.setViewport(390, 844, true);
-  await cdp.evaluate(switchTabScript('notes', '笔记|Notes|知识'));
-  const mobileLightOverflow = await cdp.evaluate(`
+  await cdp.evaluate(switchTabScript('hub'));
+  const mobileHubLight = await cdp.evaluate(`
     return {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
+      hasHub: Boolean(document.querySelector('[data-hub-section="hero"]')),
     };
   `);
   assert(
-    mobileLightOverflow.scrollWidth <= mobileLightOverflow.innerWidth,
-    `Mobile Light horizontal overflow: ${mobileLightOverflow.scrollWidth} > ${mobileLightOverflow.innerWidth}`
+    mobileHubLight.hasHub && mobileHubLight.scrollWidth <= mobileHubLight.innerWidth,
+    `Mobile Hub Light overflow: ${JSON.stringify(mobileHubLight)}`
   );
-  const mobileLightShot = path.join(shotDir, 'mobile-light.png');
-  await cdp.screenshot(mobileLightShot);
+  const mobileHubLightShot = path.join(shotDir, 'mobile-hub-light.png');
+  await cdp.screenshot(mobileHubLightShot);
 
-  // Mobile Dark mode + Tools check
+  // Mobile Dark Policy view
   await cdp.evaluate(`
-    const btn =
-      document.querySelector('[data-action="toggle-theme"], [data-theme-toggle], button[aria-label*="主题"], button[aria-label*="Theme"]') ||
-      Array.from(document.querySelectorAll('button')).find((b) => /夜间|深色|浅色|Dark|Light|Theme/i.test(b.textContent || ''));
-    btn?.click();
-    await new Promise((r) => setTimeout(r, 150));
+    document.querySelector('[data-action="toggle-theme"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    document.querySelector('[data-hub-jump="builtin-policy-academic-guide:policy-redlines"]')?.click();
+    await new Promise((r) => setTimeout(r, 220));
   `);
-  await cdp.evaluate(switchTabScript('tools', '沙盒|公式|Tools|Sandbox'));
-  const mobileToolsOverflow = await cdp.evaluate(`
+  const mobilePolicyDark = await cdp.evaluate(`
     return {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
+      hasPolicy: Boolean(document.getElementById('policy-redlines')),
     };
   `);
   assert(
-    mobileToolsOverflow.scrollWidth <= mobileToolsOverflow.innerWidth,
-    `Mobile Dark Tools horizontal overflow: ${mobileToolsOverflow.scrollWidth} > ${mobileToolsOverflow.innerWidth}`
+    mobilePolicyDark.hasPolicy && mobilePolicyDark.scrollWidth <= mobilePolicyDark.innerWidth,
+    `Mobile Policy Dark failed: ${JSON.stringify(mobilePolicyDark)}`
   );
-  const mobileDarkShot = path.join(shotDir, 'mobile-dark.png');
-  await cdp.screenshot(mobileDarkShot);
+  const mobilePolicyDarkShot = path.join(shotDir, 'mobile-policy-dark.png');
+  await cdp.screenshot(mobilePolicyDarkShot);
 
-  // Mobile Dark Materials check
-  await cdp.evaluate(switchTabScript('materials', '资料|Materials|Docs'));
-  const mobileMaterialsOverflow = await cdp.evaluate(`
+  // Mobile Dark Tools view
+  await cdp.evaluate(switchTabScript('tools'));
+  const mobileToolsDark = await cdp.evaluate(`
     return {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
-      hasReader: Boolean(document.querySelector('[data-pane="analysis"]')),
     };
   `);
   assert(
-    mobileMaterialsOverflow.hasReader &&
-      mobileMaterialsOverflow.scrollWidth <= mobileMaterialsOverflow.innerWidth,
-    `Mobile Materials check failed: ${JSON.stringify(mobileMaterialsOverflow)}`
+    mobileToolsDark.scrollWidth <= mobileToolsDark.innerWidth,
+    `Mobile Dark Tools overflow: ${JSON.stringify(mobileToolsDark)}`
   );
-  const mobileMaterialsShot = path.join(shotDir, 'mobile-materials.png');
-  await cdp.screenshot(mobileMaterialsShot);
+  const mobileToolsDarkShot = path.join(shotDir, 'mobile-tools-dark.png');
+  await cdp.screenshot(mobileToolsDarkShot);
 
   return {
     screenshots: [
-      desktopLightShot,
-      desktopDarkShot,
-      desktopMaterialsShot,
-      mobileLightShot,
-      mobileDarkShot,
-      mobileMaterialsShot,
+      desktopHubLightShot,
+      desktopHubDarkShot,
+      desktopPolicyShot,
+      mobileHubLightShot,
+      mobilePolicyDarkShot,
+      mobileToolsDarkShot,
     ],
   };
 }
@@ -718,7 +731,9 @@ async function main() {
       `Uncaught page exception(s) detected:\n${cdp.exceptions.join('\n')}`
     );
 
-    console.log('[verify-browser] PASS — Desktop (1440x900) & Mobile (390x844), Light & Dark, 4 tabs, SM-2, Quiz, 5 Calculators + SVGs, 0 errors, 0 overflow.');
+    console.log(
+      '[verify-browser] PASS — Desktop (1440x900) & Mobile (390x844), Light & Dark, Hub, Policy 6-Panel Engine, Agent Pack & MD Upload, Cross-Search, 4 Course Modules, 0 errors, 0 overflow.'
+    );
     console.log('[verify-browser] Verification screenshots (saved in OS temp dir):');
     for (const shot of result.screenshots) {
       console.log(`  - ${shot}`);

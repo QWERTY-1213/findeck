@@ -18,8 +18,12 @@ import {
 import { gradeQuizAnswer } from '../core/quiz';
 import { createInitialCardState, rateCard } from '../core/sm2';
 import type { DeckQueueMode } from '../core/sm2';
+import { BUILTIN_POLICY_GUIDE, BUILTIN_POLICY_GUIDE_ID } from '../data/builtinPolicyGuide';
 import type {
+  CloudAiAnalyzeRequest,
+  CloudAiAnalyzeResult,
   CloudBackendConfig,
+  DocumentType,
   MaterialFilePayload,
   MaterialFormat,
   MaterialModuleTag,
@@ -38,10 +42,15 @@ import type {
   UserProgressState,
 } from '../data/types';
 
-export type WorkspaceTab = 'notes' | 'cards' | 'quiz' | 'tools' | 'materials';
+export type WorkspaceTab = 'hub' | 'notes' | 'cards' | 'quiz' | 'tools' | 'materials';
+export type HubDomainFilter = 'all' | DocumentType | 'private';
+export type ReaderLayoutMode = 'split' | 'analysis' | 'original';
+
+const POLICY_CHECKLIST_STORAGE_KEY = 'findeck_policy_checklist_v1';
 
 export interface UiSessionState {
   activeTab: WorkspaceTab;
+  hubDomainFilter: HubDomainFilter;
   notesModFilter: ModuleId | 'all';
   notesBookmarksOnly: boolean;
   cardsModFilter: ModuleId | 'all';
@@ -50,6 +59,7 @@ export interface UiSessionState {
   quizWrongOnly: boolean;
   searchQuery: string;
   highlightedKpId: string | null;
+  materialsDocTypeFilter: DocumentType | 'all';
   materialsModFilter: MaterialModuleTag | 'all';
   materialsFormatFilter: MaterialFormat | 'all';
   selectedMaterialId: string | null;
@@ -58,11 +68,19 @@ export interface UiSessionState {
 export interface MaterialsRuntimeState {
   mode: 'cloud' | 'local';
   items: MaterialRecord[];
+  userItems: MaterialRecord[];
   loading: boolean;
   error: string | null;
   activePasscode: string;
   hasAdminToken: boolean;
   cloudConfig: CloudBackendConfig | null;
+}
+
+export interface PendingMaterialIntent {
+  anchor: string | null;
+  readerMode: ReaderLayoutMode | null;
+  openUploader: boolean;
+  openPasscode: boolean;
 }
 
 export type StoreListener = () => void;
@@ -81,9 +99,35 @@ function readEnvCloudDefaults(): {
   };
 }
 
+const FORBIDDEN_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function createEmptyChecklistMap(): Record<string, string[]> {
+  return Object.create(null) as Record<string, string[]>;
+}
+
+function loadPolicyChecklist(storage: StorageAdapter): Record<string, string[]> {
+  const out = createEmptyChecklistMap();
+  const raw = storage.getItem(POLICY_CHECKLIST_STORAGE_KEY);
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!k || FORBIDDEN_STORE_KEYS.has(k)) continue;
+      if (Array.isArray(v)) {
+        out[k] = v.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, 50);
+      }
+    }
+    return out;
+  } catch {
+    return out;
+  }
+}
+
 export class AppStore {
   private readonly storage: StorageAdapter;
   private progress: UserProgressState;
+  private policyChecklist: Record<string, string[]>;
   private ui: UiSessionState;
   private readonly listeners = new Set<StoreListener>();
   private progressRevision = 0;
@@ -93,7 +137,7 @@ export class AppStore {
   private readonly localMaterialsRepo: MaterialsRepository;
   private materialsRepo: MaterialsRepository;
   private cloudConfig: CloudBackendConfig | null = null;
-  private materialsList: MaterialRecord[] = [];
+  private userMaterialsList: MaterialRecord[] = [];
   private materialsLoading = false;
   private materialsLoadedOnce = false;
   private lastRefreshFailedAt = 0;
@@ -101,8 +145,15 @@ export class AppStore {
   // Kept strictly in JS memory (never written to localStorage or sessionStorage)
   private activePasscode = '';
   private adminToken = '';
+  private configSeq = 0;
   private refreshSeq = 0;
   private detailSeq = 0;
+  private pendingMaterialIntent: PendingMaterialIntent = {
+    anchor: null,
+    readerMode: null,
+    openUploader: false,
+    openPasscode: false,
+  };
 
   constructor(
     storage: StorageAdapter = new WebLocalStorageAdapter(),
@@ -115,8 +166,11 @@ export class AppStore {
     if (!rawV2 && rawLegacy) {
       this.persist();
     }
+    this.policyChecklist = loadPolicyChecklist(this.storage);
+
     this.ui = {
-      activeTab: 'notes',
+      activeTab: 'hub',
+      hubDomainFilter: 'all',
       notesModFilter: 'all',
       notesBookmarksOnly: false,
       cardsModFilter: 'all',
@@ -125,9 +179,10 @@ export class AppStore {
       quizWrongOnly: false,
       searchQuery: '',
       highlightedKpId: null,
+      materialsDocTypeFilter: 'all',
       materialsModFilter: 'all',
       materialsFormatFilter: 'all',
-      selectedMaterialId: null,
+      selectedMaterialId: BUILTIN_POLICY_GUIDE_ID,
     };
 
     this.localMaterialsRepo = customLocalMaterialsRepo ?? new LocalIndexedDBMaterialsAdapter();
@@ -161,6 +216,10 @@ export class AppStore {
 
   private persist(): void {
     this.storage.setItem(STORAGE_KEY, JSON.stringify(this.progress));
+  }
+
+  private persistPolicyChecklist(): void {
+    this.storage.setItem(POLICY_CHECKLIST_STORAGE_KEY, JSON.stringify(this.policyChecklist));
   }
 
   private applyThemeToDocument(): void {
@@ -198,16 +257,74 @@ export class AppStore {
     return this.jumpNonce;
   }
 
+  getAllCatalogMaterials(): MaterialRecord[] {
+    return [BUILTIN_POLICY_GUIDE, ...this.userMaterialsList];
+  }
+
   getMaterialsState(): MaterialsRuntimeState {
     return {
       mode: this.materialsRepo.mode,
-      items: this.materialsList,
+      items: this.getAllCatalogMaterials(),
+      userItems: this.userMaterialsList,
       loading: this.materialsLoading,
       error: this.materialsError,
       activePasscode: this.activePasscode,
       hasAdminToken: this.adminToken.trim().length > 0,
       cloudConfig: this.cloudConfig,
     };
+  }
+
+  private getOwnChecklistIds(materialId: string): string[] {
+    if (!materialId || FORBIDDEN_STORE_KEYS.has(materialId)) return [];
+    if (!Object.prototype.hasOwnProperty.call(this.policyChecklist, materialId)) return [];
+    const list = this.policyChecklist[materialId];
+    return Array.isArray(list) ? list : [];
+  }
+
+  isChecklistItemChecked(materialId: string, itemId: string): boolean {
+    return this.getOwnChecklistIds(materialId).includes(itemId);
+  }
+
+  toggleChecklistItem(materialId: string, itemId: string): void {
+    if (!materialId || !itemId || FORBIDDEN_STORE_KEYS.has(materialId)) return;
+    const prev = new Set(this.getOwnChecklistIds(materialId));
+    if (prev.has(itemId)) {
+      prev.delete(itemId);
+    } else if (prev.size < 50) {
+      prev.add(itemId);
+    }
+    const nextMap = createEmptyChecklistMap();
+    for (const [k, v] of Object.entries(this.policyChecklist)) {
+      if (!FORBIDDEN_STORE_KEYS.has(k)) nextMap[k] = v;
+    }
+    nextMap[materialId] = Array.from(prev);
+    this.policyChecklist = nextMap;
+    this.mutationRevision += 1;
+    this.persistPolicyChecklist();
+    this.notify();
+  }
+
+  getChecklistProgress(
+    materialId: string,
+    total: number,
+    validItemIds?: readonly string[]
+  ): { done: number; total: number } {
+    const checked = this.getOwnChecklistIds(materialId);
+    const done = validItemIds
+      ? validItemIds.filter((id) => checked.includes(id)).length
+      : Math.min(total, checked.length);
+    return { done, total };
+  }
+
+  consumePendingMaterialIntent(): PendingMaterialIntent {
+    const snapshot = { ...this.pendingMaterialIntent };
+    this.pendingMaterialIntent = {
+      anchor: null,
+      readerMode: null,
+      openUploader: false,
+      openPasscode: false,
+    };
+    return snapshot;
   }
 
   getAdminToken(): string {
@@ -232,13 +349,14 @@ export class AppStore {
 
   async setPasscode(passcode: string): Promise<void> {
     this.activePasscode = passcode.trim();
-    this.materialsList = [];
-    this.ui = { ...this.ui, selectedMaterialId: null };
+    this.detailSeq += 1;
+    this.userMaterialsList = [];
     await this.refreshMaterials();
   }
 
   async refreshMaterials(): Promise<void> {
     const seq = ++this.refreshSeq;
+    this.detailSeq += 1;
     const targetRepo = this.materialsRepo;
     this.materialsLoading = true;
     this.materialsError = null;
@@ -252,23 +370,25 @@ export class AppStore {
       });
       if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
 
-      this.materialsList = items;
+      this.userMaterialsList = items;
       this.materialsLoadedOnce = true;
       this.lastRefreshFailedAt = 0;
+
+      const allItems = this.getAllCatalogMaterials();
       if (
         this.ui.selectedMaterialId &&
-        !items.some((m) => m.id === this.ui.selectedMaterialId)
+        !allItems.some((m) => m.id === this.ui.selectedMaterialId)
       ) {
-        this.ui = { ...this.ui, selectedMaterialId: items[0]?.id ?? null };
-      } else if (!this.ui.selectedMaterialId && items.length > 0) {
-        this.ui = { ...this.ui, selectedMaterialId: items[0].id };
+        this.ui = { ...this.ui, selectedMaterialId: allItems[0]?.id ?? null };
+      } else if (!this.ui.selectedMaterialId && allItems.length > 0) {
+        this.ui = { ...this.ui, selectedMaterialId: allItems[0].id };
       }
       this.materialsError = null;
     } catch (err) {
       if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
-      this.materialsList = [];
+      this.userMaterialsList = [];
       this.lastRefreshFailedAt = Date.now();
-      this.ui = { ...this.ui, selectedMaterialId: null };
+      this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
       this.materialsError = err instanceof Error ? err.message : '加载资料列表失败。';
     } finally {
       if (seq === this.refreshSeq) {
@@ -280,7 +400,8 @@ export class AppStore {
   }
 
   async loadMaterialDetail(id: string): Promise<MaterialRecord | null> {
-    const existing = this.materialsList.find((m) => m.id === id);
+    if (id === BUILTIN_POLICY_GUIDE_ID) return BUILTIN_POLICY_GUIDE;
+    const existing = this.userMaterialsList.find((m) => m.id === id);
     if (existing?.rawTextLoaded) return existing;
     const targetRepo = this.materialsRepo;
     if (!targetRepo.getMaterialDetail) return existing ?? null;
@@ -293,7 +414,9 @@ export class AppStore {
     if (seq !== this.detailSeq || targetRepo !== this.materialsRepo || !detail) {
       return detail;
     }
-    this.materialsList = this.materialsList.map((m) => (m.id === id ? detail : m));
+    this.userMaterialsList = this.userMaterialsList.map((m) =>
+      m.id === id && m.updatedAt === detail.updatedAt ? detail : m
+    );
     this.mutationRevision += 1;
     this.notify();
     return detail;
@@ -309,14 +432,19 @@ export class AppStore {
     const created = await this.materialsRepo.uploadMaterial(input, {
       adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
-    // Ensure newly published private material remains visible immediately
-    if (input.visibility === 'private' && input.passcode?.trim()) {
+    // Insert created record immediately so transient refresh errors never make it vanish
+    this.userMaterialsList = [
+      created,
+      ...this.userMaterialsList.filter((m) => m.id !== created.id),
+    ];
+    if (input.visibility === 'private' && input.passcode?.trim() && !this.activePasscode) {
       this.activePasscode = input.passcode.trim();
     }
     this.ui = {
       ...this.ui,
       activeTab: 'materials',
       selectedMaterialId: created.id,
+      materialsDocTypeFilter: 'all',
       materialsModFilter: 'all',
       materialsFormatFilter: 'all',
     };
@@ -325,6 +453,9 @@ export class AppStore {
   }
 
   async updateMaterial(id: string, patch: MaterialUpdatePatch): Promise<MaterialRecord> {
+    if (id === BUILTIN_POLICY_GUIDE_ID) {
+      throw new Error('内置旗舰示范规章为只读，可导出示例包或导入自己的新规章文件。');
+    }
     const updated = await this.materialsRepo.updateMaterial(id, patch, {
       adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
@@ -336,20 +467,46 @@ export class AppStore {
   }
 
   async deleteMaterial(id: string): Promise<void> {
+    if (id === BUILTIN_POLICY_GUIDE_ID) {
+      throw new Error('内置旗舰示范规章不可删除。');
+    }
     await this.materialsRepo.deleteMaterial(id, {
       adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
     if (this.ui.selectedMaterialId === id) {
-      this.ui = { ...this.ui, selectedMaterialId: null };
+      this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
     }
     await this.refreshMaterials();
   }
 
   async getMaterialFileBytes(id: string): Promise<MaterialFilePayload | null> {
+    if (id === BUILTIN_POLICY_GUIDE_ID) {
+      return {
+        bytes: new TextEncoder().encode(BUILTIN_POLICY_GUIDE.rawText),
+        mimeType: 'text/markdown',
+        fileName: 'university-academic-policy-guide.md',
+      };
+    }
     return this.materialsRepo.getFileBytes(id, {
       passcode: this.activePasscode || undefined,
       adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
+  }
+
+  async analyzeMaterialWithCloudAi(
+    payload: CloudAiAnalyzeRequest,
+    overrideAdminToken?: string
+  ): Promise<CloudAiAnalyzeResult> {
+    if (!this.materialsRepo.analyzeWithCloudAi) {
+      return {
+        ok: false,
+        aiAvailable: false,
+        fallback: true,
+        message: '当前为本地离线模式，已采用纯前端零费用确定性解析；接入云端后作者可按需启用云端 AI 深度拆解。',
+      };
+    }
+    const token = (overrideAdminToken ?? this.adminToken).trim();
+    return this.materialsRepo.analyzeWithCloudAi(payload, { adminToken: token });
   }
 
   async configureCloudBackend(
@@ -359,30 +516,35 @@ export class AppStore {
     const valid = validateCloudConfig(raw);
     if (!valid.ok) return valid;
 
+    const cfgSeq = ++this.configSeq;
     try {
       const nextRepo = new SupabaseMaterialsAdapter(valid.config);
-      // Verify connectivity WITHOUT transmitting adminToken to an unverified URL
-      const items = await nextRepo.listMaterials({
-        passcode: this.activePasscode || undefined,
-      });
+      // Probe connectivity strictly WITHOUT sending activePasscode or adminToken to an unverified URL
+      const items = await nextRepo.listMaterials({});
+      if (cfgSeq !== this.configSeq) {
+        return { ok: false, error: '云端连接请求已被更新或取消。' };
+      }
 
       this.refreshSeq += 1;
+      this.detailSeq += 1;
       this.cloudConfig = valid.config;
       this.materialsRepo = nextRepo;
       saveCloudConfig(this.storage, valid.config);
       if (pendingAdminToken !== undefined) {
         this.adminToken = pendingAdminToken.trim();
       }
-      this.materialsList = items;
+      this.userMaterialsList = items;
       this.materialsLoadedOnce = true;
       this.lastRefreshFailedAt = 0;
       this.materialsError = null;
-      this.ui = { ...this.ui, selectedMaterialId: items[0]?.id ?? null };
+      this.ui = {
+        ...this.ui,
+        selectedMaterialId: items[0]?.id ?? BUILTIN_POLICY_GUIDE_ID,
+      };
       this.mutationRevision += 1;
       this.notify();
 
-      // If author supplied an adminToken, refresh once with admin view after URL is verified
-      if (this.adminToken) {
+      if (this.adminToken || this.activePasscode) {
         await this.refreshMaterials();
       }
       return { ok: true };
@@ -395,6 +557,8 @@ export class AppStore {
   }
 
   async disconnectCloudBackend(): Promise<void> {
+    this.configSeq += 1;
+    this.detailSeq += 1;
     clearCloudConfig(this.storage);
     this.cloudConfig = null;
     this.adminToken = '';
@@ -402,19 +566,33 @@ export class AppStore {
     this.materialsLoadedOnce = false;
     this.lastRefreshFailedAt = 0;
     this.materialsRepo = this.localMaterialsRepo;
-    this.materialsList = [];
-    this.ui = { ...this.ui, selectedMaterialId: null };
+    this.userMaterialsList = [];
+    this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
     await this.refreshMaterials();
+  }
+
+  setHubDomainFilter(filter: HubDomainFilter): void {
+    this.ui = { ...this.ui, hubDomainFilter: filter };
+    this.mutationRevision += 1;
+    this.notify();
+  }
+
+  setMaterialsDocTypeFilter(docType: DocumentType | 'all'): void {
+    this.ui = { ...this.ui, materialsDocTypeFilter: docType };
+    this.mutationRevision += 1;
+    this.notify();
   }
 
   setMaterialsFilter(
     mod: MaterialModuleTag | 'all',
-    format: MaterialFormat | 'all' = this.ui.materialsFormatFilter
+    format: MaterialFormat | 'all' = this.ui.materialsFormatFilter,
+    docType: DocumentType | 'all' = this.ui.materialsDocTypeFilter
   ): void {
     this.ui = {
       ...this.ui,
       materialsModFilter: mod,
       materialsFormatFilter: format,
+      materialsDocTypeFilter: docType,
     };
     this.mutationRevision += 1;
     this.notify();
@@ -427,10 +605,32 @@ export class AppStore {
     this.notify();
   }
 
-  jumpToMaterial(id: string): void {
+  jumpToHub(): void {
+    this.ui = {
+      ...this.ui,
+      activeTab: 'hub',
+      searchQuery: '',
+    };
+    this.mutationRevision += 1;
+    this.notify();
+    void this.ensureMaterialsLoaded();
+  }
+
+  jumpToMaterial(
+    id: string,
+    options?: { anchor?: string; readerMode?: ReaderLayoutMode }
+  ): void {
+    this.jumpNonce += 1;
+    this.pendingMaterialIntent = {
+      anchor: options?.anchor ?? null,
+      readerMode: options?.readerMode ?? null,
+      openUploader: false,
+      openPasscode: false,
+    };
     this.ui = {
       ...this.ui,
       activeTab: 'materials',
+      materialsDocTypeFilter: 'all',
       materialsModFilter: 'all',
       materialsFormatFilter: 'all',
       selectedMaterialId: id,
@@ -438,6 +638,43 @@ export class AppStore {
     };
     this.mutationRevision += 1;
     this.notify();
+    void this.ensureMaterialsLoaded();
+  }
+
+  openMaterialUploader(): void {
+    this.jumpNonce += 1;
+    this.pendingMaterialIntent = {
+      anchor: null,
+      readerMode: null,
+      openUploader: true,
+      openPasscode: false,
+    };
+    this.ui = {
+      ...this.ui,
+      activeTab: 'materials',
+      searchQuery: '',
+    };
+    this.mutationRevision += 1;
+    this.notify();
+    void this.ensureMaterialsLoaded();
+  }
+
+  openMaterialPasscodePanel(): void {
+    this.jumpNonce += 1;
+    this.pendingMaterialIntent = {
+      anchor: null,
+      readerMode: null,
+      openUploader: false,
+      openPasscode: true,
+    };
+    this.ui = {
+      ...this.ui,
+      activeTab: 'materials',
+      searchQuery: '',
+    };
+    this.mutationRevision += 1;
+    this.notify();
+    void this.ensureMaterialsLoaded();
   }
 
   setTab(tab: WorkspaceTab): void {
@@ -445,7 +682,7 @@ export class AppStore {
     this.ui = { ...this.ui, activeTab: tab };
     this.mutationRevision += 1;
     this.notify();
-    if (tab === 'materials') {
+    if (tab === 'materials' || tab === 'hub') {
       void this.ensureMaterialsLoaded();
     }
   }
@@ -603,9 +840,11 @@ export class AppStore {
       lang,
       theme,
     };
+    this.policyChecklist = createEmptyChecklistMap();
     this.progressRevision += 1;
     this.mutationRevision += 1;
     this.persist();
+    this.persistPolicyChecklist();
     this.notify();
   }
 }

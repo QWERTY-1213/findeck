@@ -1,12 +1,23 @@
 import { browserInflate } from '../../adapters/inflate';
 import {
+  extractPolicyAnalysis,
+  type ParsedFrontmatter,
+  parseFinDeckPackJson,
+  parseMarkdownFrontmatter,
+} from '../../core/documentPack';
+import {
+  decodeUtf8Bytes,
+  injectSandboxCspIntoHtml,
   MAX_MATERIAL_SIZE_BYTES,
   parseMaterialBytes,
   type ParsedMaterialResult,
+  SANDBOX_HTML_CSP,
 } from '../../core/fileParsers';
 import { renderSafeMarkdown } from '../../core/markdown';
 import { analyzeMaterialContent } from '../../core/materialsAnalyzer';
+import { SAMPLE_FINDECK_POLICY_PACK_JSON } from '../../data/builtinPolicyGuide';
 import {
+  type DocumentType,
   type MaterialAnalysis,
   type MaterialFormat,
   type MaterialModuleTag,
@@ -16,19 +27,26 @@ import {
 } from '../../data/materialsTypes';
 import { MODULES } from '../../data/modules';
 import type { LangMode } from '../../data/types';
-import { clearEl, el, pickLangText } from '../dom';
-import type { AppStore } from '../store';
-
-type ReaderMode = 'split' | 'analysis' | 'original';
+import { clearEl, el, pickLangText, pulseHighlight } from '../dom';
+import type { AppStore, ReaderLayoutMode } from '../store';
+import {
+  createPolicyInteractiveState,
+  type PolicyInteractiveState,
+  renderCoursePackQuizzesSection,
+  renderPolicyAnalysisPanels,
+  renderPolicyClausesPane,
+} from './PolicyPanels';
 
 const MAX_INLINE_HTML_PREVIEW_BYTES = 2 * 1024 * 1024;
-const SANDBOX_HTML_CSP =
-  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\';">';
 
 interface UploadDraftState {
+  isAgentPack: boolean;
   parsed: ParsedMaterialResult;
+  frontmatter?: ParsedFrontmatter;
   bytes: Uint8Array;
+  pairedAttachmentName?: string;
   title: string;
+  docType: DocumentType;
   moduleTag: MaterialModuleTag;
   visibility: MaterialVisibility;
   passcode: string;
@@ -46,6 +64,7 @@ interface CloudFormDraft {
 interface InlineEditDraft {
   recordId: string;
   title: string;
+  docType: DocumentType;
   moduleTag: MaterialModuleTag;
   summary: string;
   keyPointsText: string;
@@ -71,28 +90,37 @@ function formatTimestamp(ts: number): string {
   }
 }
 
+function getDocTypeLabel(docType: DocumentType, lang: LangMode): string {
+  if (docType === 'course') return pickLangText(lang, '学科课件', 'COURSE');
+  if (docType === 'policy') return pickLangText(lang, '规章制度', 'POLICY');
+  return pickLangText(lang, '通用资料', 'GENERAL');
+}
+
 function getModuleTagLabel(tag: MaterialModuleTag, lang: LangMode): string {
   if (tag === 'general') {
-    return pickLangText(lang, '通用资料', 'General');
+    return pickLangText(lang, '跨模块 / 通用', 'General');
   }
   const mod = MODULES.find((m) => m.id === tag);
   if (!mod) return tag.toUpperCase();
   return `${mod.code} · ${pickLangText(lang, mod.titleZh, mod.titleEn)}`;
 }
 
-function injectSandboxCspIntoHtml(rawHtml: string): string {
-  // Strip leading comments so `<head>` inside a comment cannot hijack CSP placement
-  const withoutLeadingComments = rawHtml.replace(/^(?:\s|<!--[\s\S]*?-->)+/, '');
-  const headMatch = /<head\b[^>]*>/i.exec(withoutLeadingComments);
-  if (headMatch) {
-    const idx = headMatch.index + headMatch[0].length;
-    return `${withoutLeadingComments.slice(0, idx)}${SANDBOX_HTML_CSP}${withoutLeadingComments.slice(idx)}`;
-  }
-  return `<!doctype html><html><head><meta charset="utf-8">${SANDBOX_HTML_CSP}</head><body>${rawHtml}</body></html>`;
+function downloadSamplePackFile(): void {
+  const blob = new Blob([SAMPLE_FINDECK_POLICY_PACK_JSON], {
+    type: 'application/octet-stream',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'lab-safety-demo.findeck.json';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 export class MaterialsView {
-  private readerMode: ReaderMode = 'split';
+  private readerMode: ReaderLayoutMode = 'split';
   private showMarkdownSource = false;
   private showUploadPanel = false;
   private showCloudPanel = false;
@@ -103,7 +131,10 @@ export class MaterialsView {
   private editDraft: InlineEditDraft | null = null;
   private statusNotice: { kind: 'info' | 'error'; text: string } | null = null;
   private busy = false;
+  private aiAnalyzing = false;
   private flippedDraftCards = new Set<string>();
+  private coursePackAnswers = new Map<string, number>();
+  private policyUiState: PolicyInteractiveState = createPolicyInteractiveState();
 
   // Monotonic async guards & resource tracking
   private activeBlobUrl: string | null = null;
@@ -125,6 +156,7 @@ export class MaterialsView {
 
   dispose(): void {
     this.previewSeq += 1;
+    this.fileParseSeq += 1;
     this.revokeBlobUrl();
     this.loadedPreviewForId = null;
     this.loadingPreviewForId = null;
@@ -133,6 +165,8 @@ export class MaterialsView {
     this.loadedHtmlSource = null;
     this.htmlTooLargeForId = null;
     this.loadingDetailForId = null;
+    this.failedDetailForId = null;
+    this.lastRenderedRecordId = null;
     this.confirmDeleteId = null;
   }
 
@@ -156,6 +190,7 @@ export class MaterialsView {
     this.failedDetailForId = null;
     this.confirmDeleteId = null;
     this.editDraft = null;
+    this.policyUiState = createPolicyInteractiveState();
   }
 
   private rerender(): void {
@@ -164,8 +199,53 @@ export class MaterialsView {
     }
   }
 
+  private jumpToOriginalAnchor(anchorId: string): void {
+    if (this.readerMode === 'analysis' || this.showMarkdownSource) {
+      this.showMarkdownSource = false;
+      this.readerMode = window.innerWidth >= 1180 ? 'split' : 'original';
+      this.pendingAnchorJump = anchorId;
+      this.rerender();
+      return;
+    }
+    const target = document.getElementById(anchorId);
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      pulseHighlight(target);
+    }
+  }
+
   render(container: HTMLElement): void {
     this.lastContainer = container;
+
+    // Consume deep-link / modal intents coming from Hub or Search
+    const intent = this.store.consumePendingMaterialIntent();
+    if (intent.openUploader) {
+      this.showUploadPanel = true;
+      this.showCloudPanel = false;
+      this.showPasscodePanel = false;
+    }
+    if (intent.openPasscode) {
+      this.showPasscodePanel = true;
+      this.showUploadPanel = false;
+      this.showCloudPanel = false;
+    }
+    if (intent.readerMode) {
+      this.readerMode = intent.readerMode;
+      this.showMarkdownSource = false;
+    }
+    if (intent.anchor) {
+      this.pendingAnchorJump = intent.anchor;
+      const isAnalysisAnchor =
+        intent.anchor.startsWith('analysis-') ||
+        (intent.anchor.startsWith('policy-') && intent.anchor !== 'policy-clauses');
+      if (isAnalysisAnchor && this.readerMode === 'original') {
+        this.readerMode = window.innerWidth >= 1180 ? 'split' : 'analysis';
+      } else if (!isAnalysisAnchor && this.readerMode === 'analysis') {
+        this.readerMode = window.innerWidth >= 1180 ? 'split' : 'original';
+        this.showMarkdownSource = false;
+      }
+    }
+
     clearEl(container);
 
     const lang = this.store.getLang();
@@ -178,7 +258,7 @@ export class MaterialsView {
     titleWrap.appendChild(
       el('h2', {
         className: 'view-title',
-        text: pickLangText(lang, '资料库与智能结构分析', 'Materials & Structured Analysis'),
+        text: pickLangText(lang, '多文体文档与规章拆解工作台', 'Polymorphic Documents & Policy Workbench'),
       })
     );
     titleWrap.appendChild(
@@ -186,8 +266,8 @@ export class MaterialsView {
         className: 'view-subtitle',
         text: pickLangText(
           lang,
-          '支持 .md / .pdf / .docx / .html / .txt 上传：同步呈现原文件在线预览与零费用结构化提炼，接入 Supabase 后多端手机实时可见',
-          'Upload .md / .pdf / .docx / .html / .txt: inspect original files alongside deterministic structured analysis, with optional Supabase cloud sync'
+          '支持 Agent 知识包（.findeck.json）与 .md/.pdf/.docx/.html/.txt 原文件双通道导入：按规章、课件与通用资料多态渲染，双栏对照定位原文条款',
+          'Import Agent packs (.findeck.json) or raw .md/.pdf/.docx/.html/.txt files: polymorphic rendering for policies, courses, and general docs with dual-pane original proof'
         ),
       })
     );
@@ -199,8 +279,8 @@ export class MaterialsView {
       className: `mode-badge ${matState.mode === 'cloud' ? 'mode-cloud' : 'mode-local'}`,
       text:
         matState.mode === 'cloud'
-          ? `☁ ${pickLangText(lang, '云端同步模式', 'Cloud Sync')}`
-          : `💾 ${pickLangText(lang, '本地离线模式', 'Local IndexedDB')}`,
+          ? pickLangText(lang, '云端同步模式', 'Cloud Sync')
+          : pickLangText(lang, '本地离线模式', 'Local IndexedDB'),
       attrs: { 'data-materials-mode': matState.mode },
     });
     actionBar.appendChild(modeBadge);
@@ -208,8 +288,8 @@ export class MaterialsView {
     const passcodeBtn = el('button', {
       className: `btn btn-sm${matState.activePasscode ? ' btn-quant' : ''}`,
       text: matState.activePasscode
-        ? `🔓 ${pickLangText(lang, '已输入口令', 'Passcode Active')}`
-        : `🔒 ${pickLangText(lang, '口令解锁', 'Unlock Passcode')}`,
+        ? pickLangText(lang, '已输入口令', 'Passcode Active')
+        : pickLangText(lang, '口令解锁', 'Unlock Passcode'),
       attrs: { type: 'button', 'data-action': 'toggle-passcode-panel' },
     });
     passcodeBtn.addEventListener('click', () => {
@@ -221,7 +301,7 @@ export class MaterialsView {
 
     const cloudBtn = el('button', {
       className: 'btn btn-sm',
-      text: `☁ ${pickLangText(lang, '云端配置', 'Cloud Setup')}`,
+      text: pickLangText(lang, '云端配置', 'Cloud Setup'),
       attrs: { type: 'button', 'data-action': 'toggle-cloud-panel' },
     });
     cloudBtn.addEventListener('click', () => {
@@ -242,8 +322,8 @@ export class MaterialsView {
     const uploadBtn = el('button', {
       className: 'btn btn-sm btn-primary',
       text: this.showUploadPanel
-        ? pickLangText(lang, '收起上传台', 'Close Uploader')
-        : `⬆ ${pickLangText(lang, '上传原材料', 'Upload Material')}`,
+        ? pickLangText(lang, '收起导入台', 'Close Importer')
+        : pickLangText(lang, '+ 导入文档 / 知识包', '+ Import Doc / Pack'),
       attrs: { type: 'button', 'data-action': 'toggle-upload-panel' },
     });
     uploadBtn.addEventListener('click', () => {
@@ -280,27 +360,29 @@ export class MaterialsView {
       container.appendChild(this.renderUploadPanel(lang));
     }
 
-    // Filters
+    // Polymorphic Filters (DocType + Format)
     const filterWrap = el('div', { className: 'filter-strip' });
-    const modOptions: Array<{ key: MaterialModuleTag | 'all'; label: string }> = [
-      { key: 'all', label: pickLangText(lang, '全部模块', 'All Modules') },
-      ...MODULES.map((m) => ({ key: m.id as MaterialModuleTag, label: m.code })),
-      { key: 'general', label: pickLangText(lang, '通用', 'General') },
+    const typeOptions: Array<{ key: DocumentType | 'all'; label: string }> = [
+      { key: 'all', label: pickLangText(lang, '全部文体', 'All Types') },
+      { key: 'policy', label: pickLangText(lang, '规章制度', 'Policies') },
+      { key: 'course', label: pickLangText(lang, '学科课件', 'Courses') },
+      { key: 'general', label: pickLangText(lang, '通用资料', 'General') },
     ];
-    for (const opt of modOptions) {
+    for (const opt of typeOptions) {
       const pill = el('button', {
-        className: `pill-btn${ui.materialsModFilter === opt.key ? ' active' : ''}`,
+        className: `pill-btn${ui.materialsDocTypeFilter === opt.key ? ' active' : ''}`,
         text: opt.label,
-        attrs: { type: 'button', 'data-mat-mod': opt.key },
+        attrs: { type: 'button', 'data-mat-doctype': opt.key },
       });
       pill.addEventListener('click', () => {
-        this.store.setMaterialsFilter(opt.key, ui.materialsFormatFilter);
+        this.store.setMaterialsDocTypeFilter(opt.key);
       });
       filterWrap.appendChild(pill);
     }
 
     const fmtOptions: Array<{ key: MaterialFormat | 'all'; label: string }> = [
       { key: 'all', label: pickLangText(lang, '全部格式', 'All Formats') },
+      { key: 'json', label: 'PACK' },
       { key: 'md', label: 'MD' },
       { key: 'pdf', label: 'PDF' },
       { key: 'docx', label: 'DOCX' },
@@ -314,13 +396,16 @@ export class MaterialsView {
         attrs: { type: 'button', 'data-mat-fmt': fmt.key },
       });
       pill.addEventListener('click', () => {
-        this.store.setMaterialsFilter(ui.materialsModFilter, fmt.key);
+        this.store.setMaterialsFilter(ui.materialsModFilter, fmt.key, ui.materialsDocTypeFilter);
       });
       filterWrap.appendChild(pill);
     }
     container.appendChild(filterWrap);
 
     const filtered = matState.items.filter((item) => {
+      if (ui.materialsDocTypeFilter !== 'all' && item.docType !== ui.materialsDocTypeFilter) {
+        return false;
+      }
       if (ui.materialsModFilter !== 'all' && item.moduleTag !== ui.materialsModFilter) {
         return false;
       }
@@ -334,7 +419,7 @@ export class MaterialsView {
       container.appendChild(
         el('div', {
           className: 'card materials-empty',
-          text: pickLangText(lang, '正在同步资料库……', 'Loading materials...'),
+          text: pickLangText(lang, '正在同步文档工作台……', 'Loading documents...'),
         })
       );
       return;
@@ -352,7 +437,6 @@ export class MaterialsView {
     const selected =
       filtered.find((m) => m.id === ui.selectedMaterialId) ?? filtered[0];
 
-    // Automatically reset transient preview/editor state whenever selected record changes
     if (this.lastRenderedRecordId !== selected.id) {
       this.lastRenderedRecordId = selected.id;
       this.resetRecordTransientState();
@@ -396,9 +480,18 @@ export class MaterialsView {
 
     if (this.pendingAnchorJump) {
       const targetId = this.pendingAnchorJump;
-      this.pendingAnchorJump = null;
       const target = document.getElementById(targetId);
-      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const awaitingCloudText =
+        selected.source === 'cloud' &&
+        !selected.rawTextLoaded &&
+        this.loadingDetailForId === selected.id;
+      if (target) {
+        this.pendingAnchorJump = null;
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        pulseHighlight(target);
+      } else if (!awaitingCloudText) {
+        this.pendingAnchorJump = null;
+      }
     }
   }
 
@@ -407,7 +500,7 @@ export class MaterialsView {
     card.appendChild(
       el('h3', {
         className: 'kp-title',
-        text: pickLangText(lang, '暂无已收录的资料文件', 'No study materials uploaded yet'),
+        text: pickLangText(lang, '当前筛选条件下暂无文档', 'No documents match the current filter'),
       })
     );
     card.appendChild(
@@ -417,26 +510,38 @@ export class MaterialsView {
           mode === 'cloud'
             ? pickLangText(
                 lang,
-                '当前已连接云端：若寻找私密资料请点击上方「口令解锁」；作者可点击「上传原材料」直接发布给所有手机端查看。',
-                'Connected to cloud backend: enter a passcode to unlock private decks, or upload a material as author.'
+                '可重置上方文体/格式筛选，输入私密口令，或点击「+ 导入文档 / 知识包」发布新资料。',
+                'Reset filters, unlock private docs with a passcode, or import a new document / Agent pack.'
               )
             : pickLangText(
                 lang,
-                '点击上方「上传原材料」体验 .md / .pdf / .docx / .html 即时解析与原件预览；配置 Supabase 后可实现一处上传、所有手机端实时同步查看。',
-                'Click "Upload Material" to parse .md / .pdf / .docx / .html locally, or open "Cloud Setup" to connect Supabase for multi-device sharing.'
+                '点击上方「+ 导入文档 / 知识包」体验 .findeck.json 知识包或 .md/.pdf/.docx/.html 即时拆解。',
+                'Click "+ Import Doc / Pack" to import a .findeck.json pack or parse .md/.pdf/.docx/.html locally.'
               ),
       })
     );
+    const row = el('div', { className: 'kp-actions' });
+    const resetBtn = el('button', {
+      className: 'btn btn-sm',
+      text: pickLangText(lang, '查看全部文档', 'Show All'),
+      attrs: { type: 'button' },
+    });
+    resetBtn.addEventListener('click', () => {
+      this.store.setMaterialsFilter('all', 'all', 'all');
+    });
+    row.appendChild(resetBtn);
+
     const cta = el('button', {
-      className: 'btn btn-primary',
-      text: `⬆ ${pickLangText(lang, '上传第一份资料', 'Upload First Material')}`,
+      className: 'btn btn-primary btn-sm',
+      text: pickLangText(lang, '+ 导入新文档 / 知识包', '+ Import Document / Pack'),
       attrs: { type: 'button' },
     });
     cta.addEventListener('click', () => {
       this.showUploadPanel = true;
       this.rerender();
     });
-    card.appendChild(cta);
+    row.appendChild(cta);
+    card.appendChild(row);
     return card;
   }
 
@@ -453,8 +558,8 @@ export class MaterialsView {
         className: 'view-subtitle',
         text: pickLangText(
           lang,
-          '输入作者私下授予的访问口令（至少 8 位）即可查看对应受限资料；口令仅驻留当前页面内存，刷新或关闭即清空。',
-          'Enter an access passcode shared by the author (min 8 chars). Kept strictly in page memory only.'
+          '输入作者私下授予的访问口令（至少 8 位）即可解锁对应私密规章或课程资料；口令仅驻留页面内存，刷新即清空。',
+          'Enter a passcode shared by the author (min 8 chars). Kept strictly in volatile page memory.'
         ),
       })
     );
@@ -484,7 +589,7 @@ export class MaterialsView {
         kind: 'info',
         text: input.value.trim()
           ? pickLangText(lang, '已应用访问口令并刷新资料列表。', 'Passcode applied and catalog refreshed.')
-          : pickLangText(lang, '已清除访问口令，仅显示公开资料。', 'Passcode cleared; showing public materials only.'),
+          : pickLangText(lang, '已清除访问口令，仅显示公开资料。', 'Passcode cleared; showing public documents only.'),
       };
       this.rerender();
     });
@@ -530,8 +635,8 @@ export class MaterialsView {
         className: 'view-subtitle',
         text: pickLangText(
           lang,
-          '填写 Supabase Project URL 与 Public Anon Key 后，即可启用多端同步（作者上传 → 任何手机实时查看）。详细 3 分钟部署步骤见仓库 docs/CLOUD_SETUP.md。',
-          'Connect a Supabase project (URL + Public Anon Key) to sync materials across phones in real time. See docs/CLOUD_SETUP.md for the 3-minute setup.'
+          '填写 Supabase Project URL 与 Public Anon Key 即可启用多端同步与可选作者云端 AI 深度拆解；详见 docs/CLOUD_SETUP.md。',
+          'Connect Supabase (URL + Public Anon Key) for multi-device sync and optional author-only Cloud AI analysis. See docs/CLOUD_SETUP.md.'
         ),
       })
     );
@@ -594,7 +699,7 @@ export class MaterialsView {
         className: 'field-label',
         text: pickLangText(
           lang,
-          '作者管理口令 Admin Token（仅驻留页面内存，绝不写入本地存储，仅在连接验证成功后生效）',
+          '作者管理口令 Admin Token（仅驻留页面内存，绝不写入本地存储）',
           'Author Admin Token (memory-only, applied only after endpoint verification)'
         ),
       })
@@ -604,7 +709,7 @@ export class MaterialsView {
       attrs: {
         type: 'password',
         value: formState.adminToken,
-        placeholder: pickLangText(lang, '对应 Supabase Secrets 中的 FINDECK_ADMIN_SECRET', 'Matches FINDECK_ADMIN_SECRET in Supabase'),
+        placeholder: pickLangText(lang, '对应 Supabase Secrets 中的 FINDECK_ADMIN_SECRET', 'Matches FINDECK_ADMIN_SECRET'),
       },
     }) as HTMLInputElement;
     adminInput.addEventListener('input', () => {
@@ -664,7 +769,7 @@ export class MaterialsView {
         this.cloudFormDraft = null;
         this.statusNotice = {
           kind: 'info',
-          text: pickLangText(lang, '已清除会话口令并切换回浏览器本地 IndexedDB 模式。', 'Cleared session credentials and switched back to Local IndexedDB.'),
+          text: pickLangText(lang, '已清除会话口令并切回浏览器本地 IndexedDB 模式。', 'Switched back to Local IndexedDB.'),
         };
         this.rerender();
       });
@@ -678,16 +783,26 @@ export class MaterialsView {
   private renderUploadPanel(lang: LangMode): HTMLElement {
     const matState = this.store.getMaterialsState();
     const card = el('div', { className: 'card materials-drawer' });
-    card.appendChild(
+
+    const topRow = el('div', { className: 'control-row' });
+    topRow.appendChild(
       el('h3', {
         className: 'kp-title',
         text: pickLangText(
           lang,
-          '上传原材料并预览自动结构化分析（发布前可手改）',
-          'Upload Material & Review Auto-Analysis Before Publishing'
+          '双通道导入：Agent 知识包（.findeck.json）或原文件直传',
+          'Dual-Channel Import: Agent Pack (.findeck.json) or Raw Document'
         ),
       })
     );
+    const dlSampleBtn = el('button', {
+      className: 'btn btn-sm',
+      text: pickLangText(lang, '下载示范 .findeck.json', 'Download Sample Pack'),
+      attrs: { type: 'button' },
+    });
+    dlSampleBtn.addEventListener('click', () => downloadSamplePackFile());
+    topRow.appendChild(dlSampleBtn);
+    card.appendChild(topRow);
 
     const dropzone = el('label', {
       className: 'materials-dropzone',
@@ -697,7 +812,7 @@ export class MaterialsView {
       className: 'sr-only-input',
       attrs: {
         type: 'file',
-        accept: '.md,.markdown,.pdf,.docx,.html,.htm,.txt',
+        accept: '.json,.findeck.json,.md,.markdown,.pdf,.docx,.html,.htm,.txt',
         'data-input': 'material-file',
       },
     }) as HTMLInputElement;
@@ -716,6 +831,53 @@ export class MaterialsView {
       try {
         const buffer = await file.arrayBuffer();
         const bytes = new Uint8Array(buffer);
+        const lowerName = file.name.toLowerCase();
+
+        if (lowerName.endsWith('.json')) {
+          const decoded = decodeUtf8Bytes(bytes);
+          const packRes = parseFinDeckPackJson(decoded);
+          if (seq !== this.fileParseSeq) return;
+          if (!packRes.ok) {
+            this.draft = null;
+            this.statusNotice = { kind: 'error', text: packRes.error };
+            this.rerender();
+            return;
+          }
+          const pack = packRes.pack;
+          this.draft = {
+            isAgentPack: true,
+            parsed: {
+              format: 'json',
+              mimeType: 'application/json',
+              cleanFileName: file.name,
+              titleGuess: pack.title,
+              rawText: pack.rawText,
+              headings: pack.analysis.outline,
+            },
+            bytes,
+            title: pack.title,
+            docType: pack.docType,
+            moduleTag: pack.moduleTag,
+            visibility: pack.visibility,
+            passcode: '',
+            adminTokenInput: this.store.getAdminToken(),
+            analysis: pack.analysis,
+          };
+          const policyCount = pack.analysis.policy
+            ? `（${pack.analysis.policy.redLines.length} 红线 · ${pack.analysis.policy.decisionRules.length} 判定规则 · ${pack.analysis.policy.procedures.length} 步流程）`
+            : '';
+          this.statusNotice = {
+            kind: 'info',
+            text: pickLangText(
+              lang,
+              `已通过 Schema 校验并载入 Agent 知识包《${pack.title}》${policyCount}；可额外附挂原 PDF/DOCX 文件或直接发布。`,
+              `Validated Agent pack "${pack.title}". You may attach an optional original PDF/DOCX or publish immediately.`
+            ),
+          };
+          this.rerender();
+          return;
+        }
+
         const parsed = await parseMaterialBytes(
           file.name,
           file.type || '',
@@ -723,6 +885,7 @@ export class MaterialsView {
           browserInflate
         );
         if (seq !== this.fileParseSeq) return;
+        const fm = parsed.format === 'md' ? parseMarkdownFrontmatter(parsed.rawText) : null;
         const analysis = analyzeMaterialContent({
           fileName: parsed.cleanFileName,
           format: parsed.format,
@@ -731,9 +894,12 @@ export class MaterialsView {
           warning: parsed.warning,
         });
         this.draft = {
+          isAgentPack: false,
           parsed,
+          frontmatter: fm ?? undefined,
           bytes,
-          title: parsed.titleGuess,
+          title: fm?.title || parsed.titleGuess,
+          docType: analysis.docType,
           moduleTag: analysis.suggestedModule,
           visibility: 'public',
           passcode: '',
@@ -744,8 +910,8 @@ export class MaterialsView {
           kind: 'info',
           text: pickLangText(
             lang,
-            `已自动解析《${parsed.cleanFileName}》（提取 ${analysis.outline.length} 个目录节点、${analysis.keyPoints.length} 条要点、${analysis.formulas.length} 条公式），核对微调后点击确认发布。`,
-            `Parsed "${parsed.cleanFileName}" (${analysis.outline.length} headings, ${analysis.keyPoints.length} takeaways, ${analysis.formulas.length} formulas). Review and publish below.`
+            `已自动解析《${parsed.cleanFileName}》并识别文体为「${getDocTypeLabel(analysis.docType, lang)}」（${analysis.outline.length} 目录、${analysis.keyPoints.length} 要点），可自由切换文体或润色后发布。`,
+            `Parsed "${parsed.cleanFileName}" as ${analysis.docType.toUpperCase()}. Review and publish below.`
           ),
         };
       } catch (err) {
@@ -781,11 +947,11 @@ export class MaterialsView {
     dropzone.appendChild(
       el('strong', {
         text: this.draft
-          ? `📄 ${this.draft.parsed.cleanFileName} (${formatFileSize(this.draft.bytes.byteLength)})`
+          ? `${this.draft.parsed.cleanFileName} (${formatFileSize(this.draft.bytes.byteLength)})`
           : pickLangText(
               lang,
-              '点击选择或拖拽文件到此处（支持 .md / .pdf / .docx / .html / .txt，最大 15 MB）',
-              'Click or drop a file here (.md / .pdf / .docx / .html / .txt, max 15 MB)'
+              '点击选择或拖拽文件到此处（支持 .findeck.json 知识包，或 .md / .pdf / .docx / .html / .txt，最大 15 MB）',
+              'Click or drop a .findeck.json pack or raw .md / .pdf / .docx / .html / .txt file (max 15 MB)'
             ),
       })
     );
@@ -794,8 +960,8 @@ export class MaterialsView {
         className: 'search-hit-meta',
         text: pickLangText(
           lang,
-          '零费用纯本地解析，发布前绝不自动上传；私密课件请务必设为「口令私密」',
-          'Parsed locally at zero cost before upload; set private materials to Passcode-Protected'
+          '零费用纯本地解析与校验，发布前绝不自动上传；内部规章/课件请务必设为「口令私密」',
+          'Validated & parsed locally at zero cost; set restricted handbooks/slides to Private'
         ),
       })
     );
@@ -812,6 +978,79 @@ export class MaterialsView {
       );
     }
 
+    // Optional original attachment slot for Agent .findeck.json packs
+    if (d.isAgentPack) {
+      const attachRow = el('div', { className: 'info-banner pack-attach-row' });
+      const attachText = el('div');
+      attachText.appendChild(
+        el('strong', {
+          text: d.pairedAttachmentName
+            ? pickLangText(lang, `已附挂原文件：${d.pairedAttachmentName}`, `Paired original: ${d.pairedAttachmentName}`)
+            : pickLangText(lang, '可选：为此 Agent 知识包附挂原文件（.pdf / .docx / .md / .html）', 'Optional: Pair original file (.pdf / .docx / .md / .html)'),
+        })
+      );
+      attachText.appendChild(
+        el('span', {
+          className: 'search-hit-meta',
+          text: pickLangText(
+            lang,
+            '附挂后右栏可直接预览/下载原文件，左栏完整保留 Agent 结构化拆解',
+            'Keeps full Agent analysis on the left while enabling original binary preview/download on the right'
+          ),
+        })
+      );
+      attachRow.appendChild(attachText);
+
+      const attachLabel = el('label', { className: 'btn btn-sm btn-quant' });
+      attachLabel.appendChild(
+        document.createTextNode(pickLangText(lang, '选择附挂原件', 'Attach Original'))
+      );
+      const attachInput = el('input', {
+        className: 'sr-only-input',
+        attrs: { type: 'file', accept: '.pdf,.docx,.md,.html,.htm,.txt' },
+      }) as HTMLInputElement;
+      attachInput.addEventListener('change', async () => {
+        const f = attachInput.files?.[0];
+        if (!f) return;
+        if (f.size > MAX_MATERIAL_SIZE_BYTES) {
+          this.statusNotice = {
+            kind: 'error',
+            text: pickLangText(lang, '附挂原文件超过 15 MB 上限。', 'Attached file exceeds 15 MB limit.'),
+          };
+          this.rerender();
+          return;
+        }
+        const seq = ++this.fileParseSeq;
+        try {
+          const buf = await f.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          const parsedOrig = await parseMaterialBytes(f.name, f.type || '', bytes, browserInflate);
+          if (seq !== this.fileParseSeq || this.draft !== d) return;
+          d.bytes = bytes;
+          // Preserve clean Agent pack rawText when attaching binary/PDF/HTML originals
+          d.parsed = {
+            ...parsedOrig,
+            rawText: d.isAgentPack && d.parsed.rawText ? d.parsed.rawText : parsedOrig.rawText,
+          };
+          d.pairedAttachmentName = parsedOrig.cleanFileName;
+          this.statusNotice = {
+            kind: 'info',
+            text: pickLangText(lang, `已附挂原件《${parsedOrig.cleanFileName}》。`, `Attached "${parsedOrig.cleanFileName}".`),
+          };
+        } catch (err) {
+          if (seq !== this.fileParseSeq) return;
+          this.statusNotice = {
+            kind: 'error',
+            text: err instanceof Error ? err.message : '附挂原件校验失败。',
+          };
+        }
+        this.rerender();
+      });
+      attachLabel.appendChild(attachInput);
+      attachRow.appendChild(attachLabel);
+      card.appendChild(attachRow);
+    }
+
     const formGrid = el('div', { className: 'form-grid' });
 
     const titleGroup = el('div', { className: 'field-group' });
@@ -826,11 +1065,49 @@ export class MaterialsView {
     titleGroup.appendChild(titleInput);
     formGrid.appendChild(titleGroup);
 
+    // Document Type selector (polymorphic switch!)
+    const dtGroup = el('div', { className: 'field-group' });
+    dtGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '文档类型（决定拆解模板）', 'Document Type') }));
+    const dtSelect = el('select', {
+      className: 'field-select',
+      attrs: { 'data-input': 'draft-doctype' },
+    }) as HTMLSelectElement;
+    for (const opt of [
+      { value: 'policy', label: pickLangText(lang, '规章制度 / 办事手册（6大合规板块）', 'Policy / Handbook (6 Panels)') },
+      { value: 'course', label: pickLangText(lang, '学科课件 / 复习讲义（公式·避坑·闪卡）', 'Course / Study Deck') },
+      { value: 'general', label: pickLangText(lang, '通用资料 / 研报指南', 'General Document') },
+    ]) {
+      const o = el('option', { text: opt.label, attrs: { value: opt.value } }) as HTMLOptionElement;
+      if (opt.value === d.docType) o.selected = true;
+      dtSelect.appendChild(o);
+    }
+    dtSelect.addEventListener('change', () => {
+      const nextType = dtSelect.value as DocumentType;
+      d.docType = nextType;
+      if (nextType === 'policy' && !d.analysis.policy) {
+        d.analysis = {
+          ...d.analysis,
+          docType: 'policy',
+          policy: extractPolicyAnalysis({
+            title: d.title,
+            text: d.parsed.rawText,
+            frontmatter: d.frontmatter,
+            outline: d.analysis.outline,
+          }),
+        };
+      } else {
+        d.analysis = { ...d.analysis, docType: nextType };
+      }
+      this.rerender();
+    });
+    dtGroup.appendChild(dtSelect);
+    formGrid.appendChild(dtGroup);
+
     const modGroup = el('div', { className: 'field-group' });
-    modGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '归属模块', 'Module') }));
+    modGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '归属模块（金融课关联）', 'Course Module Tag') }));
     const modSelect = el('select', { className: 'field-select' }) as HTMLSelectElement;
     const modChoices: Array<{ value: MaterialModuleTag; label: string }> = [
-      { value: 'general', label: pickLangText(lang, '通用 / 跨模块资料', 'General / Cross-Module') },
+      { value: 'general', label: pickLangText(lang, '跨模块 / 独立资料', 'General / Independent') },
       ...MODULES.map((m) => ({
         value: m.id as MaterialModuleTag,
         label: `${m.code} · ${pickLangText(lang, m.titleZh, m.titleEn)}`,
@@ -912,7 +1189,6 @@ export class MaterialsView {
           placeholder: 'FINDECK_ADMIN_SECRET',
         },
       }) as HTMLInputElement;
-      // Keep locally on draft so typing NEVER triggers full App rerender / focus loss
       adminInput.addEventListener('input', () => {
         d.adminTokenInput = adminInput.value;
       });
@@ -924,7 +1200,7 @@ export class MaterialsView {
     summaryGroup.appendChild(
       el('label', {
         className: 'field-label',
-        text: pickLangText(lang, '核心摘要（已自动生成，发布前可手动润色）', 'Executive Summary (editable)'),
+        text: pickLangText(lang, '核心摘要（发布前可手改润色）', 'Executive Summary (editable)'),
       })
     );
     const summaryArea = el('textarea', {
@@ -942,20 +1218,22 @@ export class MaterialsView {
     kpGroup.appendChild(
       el('label', {
         className: 'field-label',
-        text: pickLangText(lang, '核心要点（每行一条，可删改增补）', 'Key Takeaways (one per line)'),
+        text: pickLangText(lang, '核心要点（每行一条）', 'Key Takeaways (one per line)'),
       })
     );
     const kpArea = el('textarea', {
       className: 'field-textarea',
-      attrs: { rows: '4' },
+      attrs: { rows: '3' },
     }) as HTMLTextAreaElement;
     kpArea.value = d.analysis.keyPoints.join('\n');
     kpArea.addEventListener('input', () => {
-      const lines = kpArea.value
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-      d.analysis = { ...d.analysis, keyPoints: lines };
+      d.analysis = {
+        ...d.analysis,
+        keyPoints: kpArea.value
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean),
+      };
     });
     kpGroup.appendChild(kpArea);
     formGrid.appendChild(kpGroup);
@@ -964,20 +1242,22 @@ export class MaterialsView {
     pitGroup.appendChild(
       el('label', {
         className: 'field-label',
-        text: pickLangText(lang, '考场易错与避坑提示（每行一条）', 'Exam Pitfalls (one per line)'),
+        text: pickLangText(lang, '避坑 / 警示提醒（每行一条）', 'Pitfalls / Warnings (one per line)'),
       })
     );
     const pitArea = el('textarea', {
       className: 'field-textarea',
-      attrs: { rows: '4' },
+      attrs: { rows: '3' },
     }) as HTMLTextAreaElement;
     pitArea.value = d.analysis.pitfalls.join('\n');
     pitArea.addEventListener('input', () => {
-      const lines = pitArea.value
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-      d.analysis = { ...d.analysis, pitfalls: lines };
+      d.analysis = {
+        ...d.analysis,
+        pitfalls: pitArea.value
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean),
+      };
     });
     pitGroup.appendChild(pitArea);
     formGrid.appendChild(pitGroup);
@@ -985,16 +1265,60 @@ export class MaterialsView {
     card.appendChild(formGrid);
 
     const actions = el('div', { className: 'kp-actions' });
+
+    // Optional Author-only Cloud AI Deep Decomposition button
+    if (matState.mode === 'cloud' && !d.isAgentPack) {
+      const aiBtn = el('button', {
+        className: 'btn btn-sm btn-quant',
+        text: this.aiAnalyzing
+          ? pickLangText(lang, '云端 AI 深度拆解中...', 'Running Cloud AI...')
+          : pickLangText(lang, '云端 AI 深度拆解（作者可选）', 'Cloud AI Enhance (Author Only)'),
+        attrs: { type: 'button', 'data-action': 'cloud-ai-analyze' },
+      });
+      aiBtn.disabled = this.aiAnalyzing || this.busy;
+      aiBtn.addEventListener('click', async () => {
+        this.aiAnalyzing = true;
+        this.statusNotice = null;
+        this.rerender();
+        const res = await this.store.analyzeMaterialWithCloudAi(
+          { title: d.title, docType: d.docType, text: d.parsed.rawText },
+          d.adminTokenInput
+        );
+        this.aiAnalyzing = false;
+        if (res.ok && res.analysis) {
+          d.analysis = {
+            ...d.analysis,
+            ...res.analysis,
+            outline: res.analysis.outline.length > 0 ? res.analysis.outline : d.analysis.outline,
+            charCount: d.analysis.charCount,
+            wordCount: d.analysis.wordCount,
+            estimatedReadMinutes: d.analysis.estimatedReadMinutes,
+          };
+          this.statusNotice = {
+            kind: 'info',
+            text: pickLangText(lang, '已完成云端 AI 深度拆解，请在上方复核后发布。', 'Cloud AI analysis applied. Review and publish.'),
+          };
+        } else {
+          this.statusNotice = {
+            kind: 'info',
+            text: res.message || pickLangText(lang, '已保留本地零费用确定性解析，可直接发布。', 'Kept local deterministic analysis.'),
+          };
+        }
+        this.rerender();
+      });
+      actions.appendChild(aiBtn);
+    }
+
     const publishBtn = el('button', {
       className: 'btn btn-primary',
       text: this.busy
         ? pickLangText(lang, '正在发布...', 'Publishing...')
         : matState.mode === 'cloud'
-          ? `☁ ${pickLangText(lang, '确认发布到云端', 'Publish to Cloud')}`
-          : `💾 ${pickLangText(lang, '保存到本地资料库', 'Save to Local Library')}`,
+          ? pickLangText(lang, '确认发布到云端', 'Publish to Cloud')
+          : pickLangText(lang, '保存到本地工作台', 'Save to Local Workbench'),
       attrs: { type: 'button', 'data-action': 'publish-material' },
     });
-    publishBtn.disabled = this.busy;
+    publishBtn.disabled = this.busy || this.aiAnalyzing;
     publishBtn.addEventListener('click', async () => {
       if (d.visibility === 'private' && d.passcode.trim().length < MIN_PASSCODE_LENGTH) {
         this.statusNotice = {
@@ -1020,10 +1344,11 @@ export class MaterialsView {
             format: d.parsed.format,
             mimeType: d.parsed.mimeType,
             bytes: d.bytes,
+            docType: d.docType,
             moduleTag: d.moduleTag,
             visibility: d.visibility,
             passcode: d.visibility === 'private' ? d.passcode.trim() : undefined,
-            analysis: d.analysis,
+            analysis: { ...d.analysis, docType: d.docType },
             rawText: d.parsed.rawText,
           },
           matState.mode === 'cloud' ? d.adminTokenInput : undefined
@@ -1036,11 +1361,11 @@ export class MaterialsView {
           text: pickLangText(
             lang,
             matState.mode === 'cloud'
-              ? '资料已发布到云端，所有手机端刷新即可在分析区看到。'
-              : '资料已保存到本地 IndexedDB，可立即在下方查阅结构化分析与原文件。',
+              ? '文档已发布到云端，已自动加入总览导航矩阵并支持多端查看。'
+              : '文档已保存到本地 IndexedDB，并已同步加入「总览导航」目录。',
             matState.mode === 'cloud'
-              ? 'Material published to cloud and immediately visible across devices.'
-              : 'Material saved to local IndexedDB.'
+              ? 'Document published to cloud and indexed in Directory Hub.'
+              : 'Document saved to Local IndexedDB and indexed in Directory Hub.'
           ),
         };
       } catch (err) {
@@ -1085,26 +1410,36 @@ export class MaterialsView {
       });
 
       const topRow = el('div', { className: 'material-card-badges' });
-      topRow.appendChild(el('span', { className: 'kp-mod-tag', text: item.format.toUpperCase() }));
       topRow.appendChild(
         el('span', {
-          className: `vis-badge ${item.visibility === 'private' ? 'vis-private' : 'vis-public'}`,
-          text:
-            item.visibility === 'private'
-              ? `🔒 ${pickLangText(lang, '口令私密', 'Private')}`
-              : pickLangText(lang, '公开', 'Public'),
+          className: `doctype-badge doctype-${item.docType}`,
+          text: getDocTypeLabel(item.docType, lang),
         })
       );
       topRow.appendChild(
-        el('span', { className: 'search-hit-meta', text: formatFileSize(item.sizeBytes) })
+        el('span', {
+          className: 'kp-mod-tag',
+          text: item.source === 'builtin' ? 'BUILT-IN' : item.format.toUpperCase(),
+        })
       );
+      if (item.visibility === 'private') {
+        topRow.appendChild(
+          el('span', {
+            className: 'vis-badge vis-private',
+            text: pickLangText(lang, '私密', 'Private'),
+          })
+        );
+      }
       btn.appendChild(topRow);
 
       btn.appendChild(el('strong', { className: 'material-card-title', text: item.title }));
       btn.appendChild(
         el('span', {
           className: 'search-hit-meta',
-          text: `${getModuleTagLabel(item.moduleTag, lang)} · ${formatTimestamp(item.updatedAt)}`,
+          text:
+            item.source === 'builtin'
+              ? pickLangText(lang, '内置通用脱敏示范 · 开箱即用', 'Built-In Generic Showcase')
+              : `${formatFileSize(item.sizeBytes)} · ${formatTimestamp(item.updatedAt)}`,
         })
       );
 
@@ -1118,31 +1453,50 @@ export class MaterialsView {
 
   private renderDetailReader(lang: LangMode, record: MaterialRecord): HTMLElement {
     const wrap = el('div', { className: 'materials-reader-wrap' });
+    const isBuiltin = record.source === 'builtin';
 
     const topBar = el('div', { className: 'card materials-detail-head' });
     const metaCol = el('div');
     const tagRow = el('div', { className: 'material-card-badges' });
     tagRow.appendChild(
-      el('span', { className: 'kp-mod-tag', text: getModuleTagLabel(record.moduleTag, lang) })
+      el('span', {
+        className: `doctype-badge doctype-${record.docType}`,
+        text: getDocTypeLabel(record.docType, lang),
+      })
     );
-    tagRow.appendChild(
-      el('span', { className: 'kp-mod-tag', text: `${record.format.toUpperCase()} · ${formatFileSize(record.sizeBytes)}` })
-    );
+    if (record.analysis.domainLabel) {
+      tagRow.appendChild(el('span', { className: 'kp-mod-tag', text: record.analysis.domainLabel }));
+    } else {
+      tagRow.appendChild(
+        el('span', { className: 'kp-mod-tag', text: getModuleTagLabel(record.moduleTag, lang) })
+      );
+    }
     tagRow.appendChild(
       el('span', {
         className: `vis-badge ${record.visibility === 'private' ? 'vis-private' : 'vis-public'}`,
         text:
           record.visibility === 'private'
-            ? `🔒 ${pickLangText(lang, '口令私密', 'Private')}`
+            ? pickLangText(lang, '口令私密', 'Private')
             : pickLangText(lang, '公开可见', 'Public'),
       })
     );
+    if (record.analysis.aiEnhanced) {
+      tagRow.appendChild(
+        el('span', { className: 'status-pill ok', text: pickLangText(lang, 'Agent 精读包', 'Agent Pack') })
+      );
+    }
     metaCol.appendChild(tagRow);
     metaCol.appendChild(el('h3', { className: 'kp-title', text: record.title }));
     metaCol.appendChild(
       el('p', {
         className: 'kp-title-sub',
-        text: `${record.fileName} · ${record.source === 'cloud' ? 'Cloud' : 'Local'} · ${formatTimestamp(record.updatedAt)}`,
+        text: isBuiltin
+          ? pickLangText(
+              lang,
+              '内置通用脱敏旗舰示范 · 支持 10 秒判定、勾选清单与原文条款双向直跳',
+              'Built-in de-identified flagship showcase · Interactive decision filter, checklist & clause jumps'
+            )
+          : `${record.fileName} · ${record.format.toUpperCase()} (${formatFileSize(record.sizeBytes)}) · ${record.source === 'cloud' ? 'Cloud' : 'Local'}`,
       })
     );
     topBar.appendChild(metaCol);
@@ -1150,9 +1504,9 @@ export class MaterialsView {
     const headControls = el('div', { className: 'materials-reader-controls' });
 
     const seg = el('div', { className: 'segmented', attrs: { role: 'group', 'aria-label': 'Reader layout' } });
-    const modes: Array<{ key: ReaderMode; zh: string; en: string }> = [
+    const modes: Array<{ key: ReaderLayoutMode; zh: string; en: string }> = [
       { key: 'split', zh: '双栏对照', en: 'Split' },
-      { key: 'analysis', zh: '结构分析', en: 'Analysis' },
+      { key: 'analysis', zh: '结构拆解', en: 'Analysis' },
       { key: 'original', zh: '原文件', en: 'Original' },
     ];
     for (const m of modes) {
@@ -1171,7 +1525,9 @@ export class MaterialsView {
 
     const dlBtn = el('button', {
       className: 'btn btn-sm btn-quant',
-      text: `⬇ ${pickLangText(lang, '下载原件', 'Download')}`,
+      text: isBuiltin
+        ? pickLangText(lang, '导出示范文本', 'Export Text')
+        : pickLangText(lang, '下载原件', 'Download'),
       attrs: { type: 'button', 'data-action': 'download-material' },
     });
     dlBtn.addEventListener('click', () => {
@@ -1179,78 +1535,87 @@ export class MaterialsView {
     });
     headControls.appendChild(dlBtn);
 
-    const isEditing = this.editDraft?.recordId === record.id;
-    const editBtn = el('button', {
-      className: 'btn btn-sm',
-      text: isEditing
-        ? pickLangText(lang, '取消编辑', 'Cancel Edit')
-        : pickLangText(lang, '编辑分析', 'Edit'),
-      attrs: { type: 'button', 'data-action': 'edit-material' },
-    });
-    editBtn.addEventListener('click', () => {
-      if (isEditing) {
-        this.editDraft = null;
-      } else {
-        this.editDraft = {
-          recordId: record.id,
-          title: record.title,
-          moduleTag: record.moduleTag,
-          summary: record.analysis.summary,
-          keyPointsText: record.analysis.keyPoints.join('\n'),
-          pitfallsText: record.analysis.pitfalls.join('\n'),
-        };
-      }
-      this.confirmDeleteId = null;
-      this.rerender();
-    });
-    headControls.appendChild(editBtn);
-
-    if (this.confirmDeleteId === record.id) {
-      const confirmBtn = el('button', {
-        className: 'btn btn-sm btn-danger',
-        text: pickLangText(lang, '确认永久删除', 'Confirm Delete'),
-        attrs: { type: 'button', 'data-action': 'confirm-delete-material' },
+    if (!isBuiltin) {
+      const isEditing = this.editDraft?.recordId === record.id;
+      const editBtn = el('button', {
+        className: 'btn btn-sm',
+        text: isEditing
+          ? pickLangText(lang, '取消编辑', 'Cancel Edit')
+          : pickLangText(lang, '编辑分析', 'Edit'),
+        attrs: { type: 'button', 'data-action': 'edit-material' },
       });
-      confirmBtn.addEventListener('click', async () => {
-        try {
-          await this.store.deleteMaterial(record.id);
-          this.resetRecordTransientState();
-          this.statusNotice = {
-            kind: 'info',
-            text: pickLangText(lang, `已删除资料《${record.title}》。`, `Deleted "${record.title}".`),
-          };
-        } catch (err) {
-          this.confirmDeleteId = null;
-          this.statusNotice = {
-            kind: 'error',
-            text: err instanceof Error ? err.message : '删除失败。',
+      editBtn.addEventListener('click', () => {
+        if (isEditing) {
+          this.editDraft = null;
+        } else {
+          this.editDraft = {
+            recordId: record.id,
+            title: record.title,
+            docType: record.docType,
+            moduleTag: record.moduleTag,
+            summary: record.analysis.summary,
+            keyPointsText: record.analysis.keyPoints.join('\n'),
+            pitfallsText: record.analysis.pitfalls.join('\n'),
           };
         }
-        this.rerender();
-      });
-      headControls.appendChild(confirmBtn);
-
-      const cancelDelBtn = el('button', {
-        className: 'btn btn-sm',
-        text: pickLangText(lang, '取消', 'Cancel'),
-        attrs: { type: 'button' },
-      });
-      cancelDelBtn.addEventListener('click', () => {
         this.confirmDeleteId = null;
         this.rerender();
       });
-      headControls.appendChild(cancelDelBtn);
-    } else {
-      const delBtn = el('button', {
-        className: 'btn btn-sm btn-danger',
-        text: pickLangText(lang, '删除', 'Delete'),
-        attrs: { type: 'button', 'data-action': 'delete-material' },
-      });
-      delBtn.addEventListener('click', () => {
-        this.confirmDeleteId = record.id;
-        this.rerender();
-      });
-      headControls.appendChild(delBtn);
+      headControls.appendChild(editBtn);
+
+      if (this.confirmDeleteId === record.id) {
+        const confirmBtn = el('button', {
+          className: 'btn btn-sm btn-danger',
+          text: pickLangText(lang, '确认永久删除', 'Confirm Delete'),
+          attrs: { type: 'button', 'data-action': 'confirm-delete-material' },
+        });
+        confirmBtn.addEventListener('click', async () => {
+          try {
+            await this.store.deleteMaterial(record.id);
+            for (const key of Array.from(this.flippedDraftCards)) {
+              if (key.startsWith(`${record.id}#`)) this.flippedDraftCards.delete(key);
+            }
+            for (const key of Array.from(this.coursePackAnswers.keys())) {
+              if (key.startsWith(`${record.id}::`)) this.coursePackAnswers.delete(key);
+            }
+            this.resetRecordTransientState();
+            this.statusNotice = {
+              kind: 'info',
+              text: pickLangText(lang, `已删除资料《${record.title}》。`, `Deleted "${record.title}".`),
+            };
+          } catch (err) {
+            this.confirmDeleteId = null;
+            this.statusNotice = {
+              kind: 'error',
+              text: err instanceof Error ? err.message : '删除失败。',
+            };
+          }
+          this.rerender();
+        });
+        headControls.appendChild(confirmBtn);
+
+        const cancelDelBtn = el('button', {
+          className: 'btn btn-sm',
+          text: pickLangText(lang, '取消', 'Cancel'),
+          attrs: { type: 'button' },
+        });
+        cancelDelBtn.addEventListener('click', () => {
+          this.confirmDeleteId = null;
+          this.rerender();
+        });
+        headControls.appendChild(cancelDelBtn);
+      } else {
+        const delBtn = el('button', {
+          className: 'btn btn-sm btn-danger',
+          text: pickLangText(lang, '删除', 'Delete'),
+          attrs: { type: 'button', 'data-action': 'delete-material' },
+        });
+        delBtn.addEventListener('click', () => {
+          this.confirmDeleteId = record.id;
+          this.rerender();
+        });
+        headControls.appendChild(delBtn);
+      }
     }
 
     topBar.appendChild(headControls);
@@ -1295,22 +1660,23 @@ export class MaterialsView {
     tGroup.appendChild(tInput);
     grid.appendChild(tGroup);
 
-    const mGroup = el('div', { className: 'field-group' });
-    mGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '归属模块', 'Module') }));
-    const mSelect = el('select', { className: 'field-select' }) as HTMLSelectElement;
+    const dtGroup = el('div', { className: 'field-group' });
+    dtGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '文档类型', 'Doc Type') }));
+    const dtSelect = el('select', { className: 'field-select' }) as HTMLSelectElement;
     for (const c of [
-      { value: 'general', label: pickLangText(lang, '通用', 'General') },
-      ...MODULES.map((m) => ({ value: m.id, label: `${m.code} · ${m.titleZh}` })),
+      { value: 'policy', label: pickLangText(lang, '规章制度', 'Policy') },
+      { value: 'course', label: pickLangText(lang, '学科课件', 'Course') },
+      { value: 'general', label: pickLangText(lang, '通用资料', 'General') },
     ]) {
       const opt = el('option', { text: c.label, attrs: { value: c.value } }) as HTMLOptionElement;
-      if (c.value === draft.moduleTag) opt.selected = true;
-      mSelect.appendChild(opt);
+      if (c.value === draft.docType) opt.selected = true;
+      dtSelect.appendChild(opt);
     }
-    mSelect.addEventListener('change', () => {
-      draft.moduleTag = mSelect.value as MaterialModuleTag;
+    dtSelect.addEventListener('change', () => {
+      draft.docType = dtSelect.value as DocumentType;
     });
-    mGroup.appendChild(mSelect);
-    grid.appendChild(mGroup);
+    dtGroup.appendChild(dtSelect);
+    grid.appendChild(dtGroup);
 
     const sGroup = el('div', { className: 'field-group tool-card-wide' });
     sGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '核心摘要', 'Summary') }));
@@ -1333,7 +1699,7 @@ export class MaterialsView {
     grid.appendChild(kGroup);
 
     const pGroup = el('div', { className: 'field-group' });
-    pGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '避坑提示（每行一条）', 'Exam Pitfalls') }));
+    pGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '避坑提示（每行一条）', 'Pitfalls') }));
     const pArea = el('textarea', { className: 'field-textarea', attrs: { rows: '4' } }) as HTMLTextAreaElement;
     pArea.value = draft.pitfallsText;
     pArea.addEventListener('input', () => {
@@ -1352,11 +1718,23 @@ export class MaterialsView {
     });
     saveBtn.addEventListener('click', async () => {
       try {
+        const nextPolicy =
+          draft.docType === 'policy'
+            ? (record.analysis.policy ??
+              extractPolicyAnalysis({
+                title: draft.title,
+                text: record.rawText,
+                outline: record.analysis.outline,
+              }))
+            : record.analysis.policy;
         await this.store.updateMaterial(record.id, {
           title: draft.title,
+          docType: draft.docType,
           moduleTag: draft.moduleTag,
           analysis: {
             ...record.analysis,
+            docType: draft.docType,
+            policy: nextPolicy,
             summary: draft.summary.trim() || record.analysis.summary,
             keyPoints: draft.keyPointsText
               .split(/\r?\n/)
@@ -1390,13 +1768,19 @@ export class MaterialsView {
     const a = record.analysis;
     const pane = el('section', {
       className: 'card materials-pane',
-      attrs: { 'data-pane': 'analysis' },
+      attrs: { 'data-pane': 'analysis', 'data-doc-type': record.docType },
     });
+
+    const isPolicy = record.docType === 'policy' && Boolean(a.policy);
 
     pane.appendChild(
       el('div', {
         className: 'callout-label',
-        text: pickLangText(lang, '结构化分析', 'STRUCTURED ANALYSIS'),
+        text: isPolicy
+          ? pickLangText(lang, '规章制度 6 维交互拆解', 'POLICY 6-PANEL ENGINE')
+          : record.docType === 'course'
+            ? pickLangText(lang, '学科课件结构化拆解', 'COURSE STRUCTURED ANALYSIS')
+            : pickLangText(lang, '通用文档结构化分析', 'STRUCTURED ANALYSIS'),
       })
     );
 
@@ -1404,6 +1788,58 @@ export class MaterialsView {
       pane.appendChild(el('div', { className: 'callout-pitfall', text: a.extractionWarning }));
     }
 
+    // Polymorphic Branch A: Dedicated 6-Panel Policy Engine
+    if (isPolicy && a.policy) {
+      const quickJump = el('div', { className: 'hub-jump-strip policy-anchor-nav' });
+      const anchors: Array<{ id: string; zh: string; en: string; show: boolean }> = [
+        { id: 'policy-scope', zh: '01 适用口径', en: '01 Scope', show: true },
+        { id: 'policy-redlines', zh: '02 红线禁区', en: '02 Red Lines', show: a.policy.redLines.length > 0 },
+        { id: 'policy-decisions', zh: '03 判定矩阵', en: '03 Decisions', show: a.policy.decisionRules.length > 0 },
+        {
+          id: 'policy-procedures',
+          zh: '04 流程清单',
+          en: '04 Workflow',
+          show: a.policy.procedures.length > 0 || a.policy.checklist.length > 0,
+        },
+        { id: 'policy-faq', zh: '05 FAQ', en: '05 FAQ', show: a.policy.faqs.length > 0 },
+      ];
+      for (const anc of anchors.filter((x) => x.show)) {
+        const b = el('button', {
+          className: 'pill-btn',
+          text: pickLangText(lang, anc.zh, anc.en),
+          attrs: { type: 'button' },
+        });
+        b.addEventListener('click', () => {
+          const t = document.getElementById(anc.id);
+          if (t) {
+            t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            pulseHighlight(t);
+          }
+        });
+        quickJump.appendChild(b);
+      }
+      pane.appendChild(quickJump);
+
+      const panels = renderPolicyAnalysisPanels({
+        lang,
+        record,
+        policy: a.policy,
+        store: this.store,
+        uiState: this.policyUiState,
+        onJumpClause: (anchor) => this.jumpToOriginalAnchor(anchor),
+        onRerender: () => this.rerender(),
+      });
+      for (const sec of panels) {
+        pane.appendChild(sec);
+      }
+
+      if (a.glossary.length > 0) {
+        pane.appendChild(this.renderGlossaryBlock(lang, a));
+      }
+      return pane;
+    }
+
+    // Polymorphic Branch B: Course / General Analysis
     const metrics = el('div', { className: 'metrics-grid' });
     const statItems = [
       { label: pickLangText(lang, '词数', 'Words'), val: String(a.wordCount) },
@@ -1419,7 +1855,10 @@ export class MaterialsView {
     }
     pane.appendChild(metrics);
 
-    const summaryBox = el('div', { className: 'callout-essence' });
+    const summaryBox = el('div', {
+      className: 'callout-essence',
+      attrs: { id: 'analysis-summary' },
+    });
     summaryBox.appendChild(
       el('span', {
         className: 'callout-label',
@@ -1438,7 +1877,8 @@ export class MaterialsView {
         })
       );
       const list = el('ul', { className: 'outline-list' });
-      const supportsDomAnchor = record.format === 'md' || record.format === 'docx';
+      const supportsDomAnchor =
+        record.format === 'md' || record.format === 'docx' || record.format === 'json';
 
       for (const h of a.outline) {
         const li = el('li', { className: `outline-lv-${h.level}` });
@@ -1448,17 +1888,7 @@ export class MaterialsView {
             text: h.text,
             attrs: { type: 'button' },
           });
-          jumpBtn.addEventListener('click', () => {
-            if (this.readerMode === 'analysis' || this.showMarkdownSource) {
-              this.showMarkdownSource = false;
-              this.readerMode = window.innerWidth >= 1180 ? 'split' : 'original';
-              this.pendingAnchorJump = h.anchor;
-              this.rerender();
-              return;
-            }
-            const target = document.getElementById(h.anchor);
-            target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          });
+          jumpBtn.addEventListener('click', () => this.jumpToOriginalAnchor(h.anchor));
           li.appendChild(jumpBtn);
         } else {
           li.appendChild(el('span', { className: 'search-hit-meta', text: `• ${h.text}` }));
@@ -1470,7 +1900,10 @@ export class MaterialsView {
     }
 
     if (a.keyPoints.length > 0) {
-      const sec = el('div', { className: 'analysis-block' });
+      const sec = el('div', {
+        className: 'analysis-block',
+        attrs: { id: 'analysis-keypoints' },
+      });
       sec.appendChild(
         el('h4', {
           className: 'analysis-subhead',
@@ -1486,11 +1919,14 @@ export class MaterialsView {
     }
 
     if (a.formulas.length > 0) {
-      const sec = el('div', { className: 'analysis-block' });
+      const sec = el('div', {
+        className: 'analysis-block',
+        attrs: { id: 'analysis-formulas' },
+      });
       sec.appendChild(
         el('h4', {
           className: 'analysis-subhead',
-          text: pickLangText(lang, '公式与量化表达', 'Formulas & Quantitative Expressions'),
+          text: pickLangText(lang, '公式与关键量化指标', 'Formulas & Key Metrics'),
         })
       );
       sec.appendChild(el('div', { className: 'formula-box', text: a.formulas.join('\n') }));
@@ -1498,11 +1934,14 @@ export class MaterialsView {
     }
 
     if (a.pitfalls.length > 0) {
-      const sec = el('div', { className: 'callout-pitfall' });
+      const sec = el('div', {
+        className: 'callout-pitfall',
+        attrs: { id: 'analysis-pitfalls' },
+      });
       sec.appendChild(
         el('span', {
           className: 'callout-label',
-          text: pickLangText(lang, '考场易错与避坑', 'Exam Pitfalls'),
+          text: pickLangText(lang, '易错陷阱与边界提醒', 'Pitfalls & Caveats'),
         })
       );
       const ul = el('ul', { className: 'takeaway-list' });
@@ -1514,46 +1953,21 @@ export class MaterialsView {
     }
 
     if (a.glossary.length > 0) {
-      const sec = el('div', { className: 'analysis-block' });
-      sec.appendChild(
-        el('h4', {
-          className: 'analysis-subhead',
-          text: pickLangText(lang, '双语术语对照', 'Bilingual Glossary'),
-        })
-      );
-      const scroll = el('div', { className: 'table-scroll' });
-      const table = el('table', { className: 'broadsheet-table' });
-      const thead = el('thead');
-      const hr = el('tr');
-      hr.appendChild(el('th', { text: pickLangText(lang, '中文术语', 'ZH Term') }));
-      hr.appendChild(el('th', { text: pickLangText(lang, '英文术语', 'EN Term') }));
-      hr.appendChild(el('th', { text: pickLangText(lang, '上下文释义', 'Context') }));
-      thead.appendChild(hr);
-      table.appendChild(thead);
-
-      const tbody = el('tbody');
-      for (const g of a.glossary) {
-        const tr = el('tr');
-        tr.appendChild(el('td', { text: g.termZh }));
-        tr.appendChild(el('td', { className: 'mono', text: g.termEn }));
-        tr.appendChild(el('td', { text: g.definition }));
-        tbody.appendChild(tr);
-      }
-      table.appendChild(tbody);
-      scroll.appendChild(table);
-      sec.appendChild(scroll);
-      pane.appendChild(sec);
+      pane.appendChild(this.renderGlossaryBlock(lang, a));
     }
 
     if (a.flashcardDrafts.length > 0) {
-      const sec = el('div', { className: 'analysis-block' });
+      const sec = el('div', {
+        className: 'analysis-block',
+        attrs: { id: 'analysis-cards' },
+      });
       sec.appendChild(
         el('h4', {
           className: 'analysis-subhead',
           text: pickLangText(
             lang,
-            '自动生成自测闪卡草稿（点击翻转）',
-            'Auto-Drafted Self-Check Cards (Click to flip)'
+            '自测闪卡草稿（点击翻转）',
+            'Self-Check Cards (Click to flip)'
           ),
         })
       );
@@ -1581,7 +1995,51 @@ export class MaterialsView {
       pane.appendChild(sec);
     }
 
+    if (a.courseQuizzes && a.courseQuizzes.length > 0) {
+      pane.appendChild(
+        renderCoursePackQuizzesSection({
+          lang,
+          recordId: record.id,
+          quizzes: a.courseQuizzes,
+          answersMap: this.coursePackAnswers,
+          onRerender: () => this.rerender(),
+        })
+      );
+    }
+
     return pane;
+  }
+
+  private renderGlossaryBlock(lang: LangMode, a: MaterialAnalysis): HTMLElement {
+    const sec = el('div', { className: 'analysis-block' });
+    sec.appendChild(
+      el('h4', {
+        className: 'analysis-subhead',
+        text: pickLangText(lang, '术语口径对照表', 'Bilingual & Domain Glossary'),
+      })
+    );
+    const scroll = el('div', { className: 'table-scroll' });
+    const table = el('table', { className: 'broadsheet-table' });
+    const thead = el('thead');
+    const hr = el('tr');
+    hr.appendChild(el('th', { text: pickLangText(lang, '中文术语', 'ZH Term') }));
+    hr.appendChild(el('th', { text: pickLangText(lang, '英文术语', 'EN Term') }));
+    hr.appendChild(el('th', { text: pickLangText(lang, '口径释义', 'Definition') }));
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = el('tbody');
+    for (const g of a.glossary) {
+      const tr = el('tr');
+      tr.appendChild(el('td', { text: g.termZh }));
+      tr.appendChild(el('td', { className: 'mono', text: g.termEn }));
+      tr.appendChild(el('td', { text: g.definition }));
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    scroll.appendChild(table);
+    sec.appendChild(scroll);
+    return sec;
   }
 
   private renderOriginalPane(lang: LangMode, record: MaterialRecord): HTMLElement {
@@ -1590,20 +2048,30 @@ export class MaterialsView {
       attrs: { 'data-pane': 'original' },
     });
 
+    const hasStructuredClauses =
+      record.docType === 'policy' &&
+      Boolean(record.analysis.policy?.clauses && record.analysis.policy.clauses.length > 0);
+
     const head = el('div', { className: 'control-row' });
     head.appendChild(
       el('div', {
         className: 'callout-label',
-        text: `${pickLangText(lang, '原文件预览', 'ORIGINAL FILE')} · ${record.fileName}`,
+        text: hasStructuredClauses
+          ? pickLangText(lang, '06 · 原文条款双栏对照', '06 · ANCHORED ORIGINAL CLAUSES')
+          : `${pickLangText(lang, '原文件预览', 'ORIGINAL FILE')} · ${record.fileName}`,
       })
     );
 
-    if (record.format === 'md' || record.format === 'txt') {
+    if (
+      record.format === 'md' ||
+      record.format === 'txt' ||
+      (hasStructuredClauses && record.format !== 'pdf' && record.format !== 'html')
+    ) {
       const toggleSrcBtn = el('button', {
         className: 'btn btn-sm',
         text: this.showMarkdownSource
-          ? pickLangText(lang, '切回排版视图', 'Formatted View')
-          : pickLangText(lang, '查看原文', 'Raw Source'),
+          ? pickLangText(lang, '切回结构条款/排版视图', 'Formatted View')
+          : pickLangText(lang, '查看纯文本原文', 'Raw Source'),
         attrs: { type: 'button' },
       });
       toggleSrcBtn.addEventListener('click', () => {
@@ -1614,7 +2082,12 @@ export class MaterialsView {
     }
     pane.appendChild(head);
 
-    if (record.source === 'cloud' && !record.rawTextLoaded && (record.format === 'md' || record.format === 'txt' || record.format === 'docx')) {
+    if (
+      record.source === 'cloud' &&
+      !record.rawTextLoaded &&
+      (record.format === 'md' || record.format === 'txt' || record.format === 'docx') &&
+      !hasStructuredClauses
+    ) {
       if (this.failedDetailForId === record.id) {
         pane.appendChild(
           el('div', {
@@ -1643,15 +2116,30 @@ export class MaterialsView {
       return pane;
     }
 
-    if ((record.format === 'md' || record.format === 'docx') && record.rawText && !this.showMarkdownSource) {
+    // Policy anchored clause view (when not overridden by raw source or binary PDF/HTML)
+    if (
+      hasStructuredClauses &&
+      record.analysis.policy?.clauses &&
+      !this.showMarkdownSource &&
+      record.format !== 'pdf' &&
+      record.format !== 'html'
+    ) {
+      pane.appendChild(renderPolicyClausesPane(lang, record.analysis.policy.clauses));
+      return pane;
+    }
+
+    if (
+      (record.format === 'md' || record.format === 'docx' || record.format === 'json') &&
+      record.rawText &&
+      !this.showMarkdownSource
+    ) {
       const rendered = el('div', { className: 'material-rendered-body' });
-      // Always re-render through local XSS-safe Markdown renderer
       rendered.innerHTML = renderSafeMarkdown(record.rawText).html;
       pane.appendChild(rendered);
       return pane;
     }
 
-    if (record.format === 'md' || record.format === 'txt') {
+    if (record.format === 'md' || record.format === 'txt' || record.format === 'json') {
       pane.appendChild(el('pre', { className: 'md-plain-text', text: record.rawText }));
       return pane;
     }
@@ -1682,15 +2170,16 @@ export class MaterialsView {
       }
 
       if (record.format === 'html') {
-        const note = el('p', {
-          className: 'search-hit-meta',
-          text: pickLangText(
-            lang,
-            'HTML 原文件在零脚本 + 零外链 CSP 安全沙盒（sandbox=""）内隔离预览。',
-            'HTML rendered inside a zero-script, zero-network CSP sandbox (sandbox="").'
-          ),
-        });
-        pane.appendChild(note);
+        pane.appendChild(
+          el('p', {
+            className: 'search-hit-meta',
+            text: pickLangText(
+              lang,
+              'HTML 原文件在零脚本 + 零外链 CSP 安全沙盒（sandbox=""）内隔离预览。',
+              'HTML rendered inside a zero-script, zero-network CSP sandbox (sandbox="").'
+            ),
+          })
+        );
 
         if (this.htmlTooLargeForId === record.id) {
           pane.appendChild(
@@ -1730,13 +2219,12 @@ export class MaterialsView {
         return pane;
       }
 
-      // PDF Preview
+      // PDF Preview (plus anchored clauses below if a policy PDF had paired clauses)
       const pdfActions = el('div', { className: 'kp-actions' });
       if (this.loadedPreviewForId === record.id && this.activeBlobUrl) {
-        // Synchronous <a> avoids iOS Safari blocking window.open() after async await
         const openLink = el('a', {
           className: 'btn btn-sm btn-primary',
-          text: `↗ ${pickLangText(lang, '新标签页全屏看 PDF', 'Open PDF Fullscreen')}`,
+          text: pickLangText(lang, '新标签页全屏看 PDF ↗', 'Open PDF Fullscreen ↗'),
           attrs: {
             href: this.activeBlobUrl,
             target: '_blank',
@@ -1758,14 +2246,12 @@ export class MaterialsView {
       pane.appendChild(pdfActions);
 
       if (this.loadedPreviewForId === record.id && this.activeBlobUrl) {
-        const frame = el('iframe', {
-          className: 'material-iframe-preview pdf-preview-frame',
-          attrs: {
-            src: this.activeBlobUrl,
-            title: record.title,
-          },
-        });
-        pane.appendChild(frame);
+        pane.appendChild(
+          el('iframe', {
+            className: 'material-iframe-preview pdf-preview-frame',
+            attrs: { src: this.activeBlobUrl, title: record.title },
+          })
+        );
       } else {
         pane.appendChild(
           el('div', {
@@ -1776,6 +2262,10 @@ export class MaterialsView {
         if (this.loadingPreviewForId !== record.id) {
           void this.loadBinaryPreview(record);
         }
+      }
+
+      if (hasStructuredClauses && record.analysis.policy?.clauses) {
+        pane.appendChild(renderPolicyClausesPane(lang, record.analysis.policy.clauses));
       }
       return pane;
     }
@@ -1814,7 +2304,6 @@ export class MaterialsView {
         this.revokeBlobUrl();
         const copy = new Uint8Array(payload.bytes.byteLength);
         copy.set(payload.bytes);
-        // Strictly force application/pdf — never trust untrusted MIME for blob: URLs
         const blob = new Blob([copy.buffer], { type: 'application/pdf' });
         this.activeBlobUrl = URL.createObjectURL(blob);
         this.loadedPreviewForId = record.id;
@@ -1848,7 +2337,6 @@ export class MaterialsView {
       }
       const copy = new Uint8Array(payload.bytes.byteLength);
       copy.set(payload.bytes);
-      // Force application/octet-stream so downloaded HTML/SVG is never executed by browser
       const blob = new Blob([copy.buffer], { type: 'application/octet-stream' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

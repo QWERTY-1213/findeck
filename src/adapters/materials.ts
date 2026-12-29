@@ -1,6 +1,8 @@
 import { defaultMimeForFormat } from '../core/fileParsers';
 import { normalizeMaterialAnalysis } from '../core/materialsAnalyzer';
 import {
+  type CloudAiAnalyzeRequest,
+  type CloudAiAnalyzeResult,
   type CloudBackendConfig,
   type MaterialFilePayload,
   type MaterialQueryOptions,
@@ -51,10 +53,12 @@ async function hashLocalPasscode(passcode: string): Promise<string> {
 
 function sanitizeStoredRecord(rec: StoredLocalMaterial): MaterialRecord {
   const { passcodeHash: _ignored, ...rest } = rec;
+  const normalizedAnalysis = normalizeMaterialAnalysis(rest.analysis);
   return {
     ...rest,
+    docType: rest.docType ?? normalizedAnalysis.docType,
     mimeType: defaultMimeForFormat(rest.format),
-    analysis: normalizeMaterialAnalysis(rest.analysis),
+    analysis: normalizedAnalysis,
     rawTextLoaded: true,
   };
 }
@@ -140,6 +144,9 @@ export class MemoryMaterialsAdapter implements MaterialsRepository {
     const copyBytes = new Uint8Array(input.bytes.byteLength);
     copyBytes.set(input.bytes);
 
+    const normalizedAnalysis = normalizeMaterialAnalysis(input.analysis);
+    const resolvedDocType = input.docType ?? normalizedAnalysis.docType;
+
     const record: StoredLocalMaterial = {
       id,
       title: input.title.trim() || input.fileName,
@@ -147,9 +154,10 @@ export class MemoryMaterialsAdapter implements MaterialsRepository {
       format: input.format,
       mimeType: canonicalMime,
       sizeBytes: copyBytes.byteLength,
+      docType: resolvedDocType,
       moduleTag: input.moduleTag,
       visibility: input.visibility,
-      analysis: normalizeMaterialAnalysis(input.analysis),
+      analysis: { ...normalizedAnalysis, docType: resolvedDocType },
       rawText: input.rawText,
       rawTextLoaded: true,
       createdAt: now,
@@ -185,13 +193,16 @@ export class MemoryMaterialsAdapter implements MaterialsRepository {
       );
     }
 
+    const nextAnalysis = patch.analysis ? normalizeMaterialAnalysis(patch.analysis) : prev.analysis;
+    const nextDocType = patch.docType ?? nextAnalysis.docType ?? prev.docType ?? 'general';
     const updated: StoredLocalMaterial = {
       ...prev,
       title: patch.title !== undefined ? patch.title.trim() || prev.title : prev.title,
+      docType: nextDocType,
       moduleTag: patch.moduleTag ?? prev.moduleTag,
       visibility,
       passcodeHash,
-      analysis: patch.analysis ? normalizeMaterialAnalysis(patch.analysis) : prev.analysis,
+      analysis: { ...nextAnalysis, docType: nextDocType },
       updatedAt: Date.now(),
     };
     this.records.set(id, updated);
@@ -211,14 +222,17 @@ export class LocalIndexedDBMaterialsAdapter implements MaterialsRepository {
   readonly mode = 'local' as const;
   private db: IDBDatabase | null = null;
   private openingPromise: Promise<IDBDatabase | null> | null = null;
+  private degradedToMemory = false;
   private readonly fallback = new MemoryMaterialsAdapter();
 
   private openDb(): Promise<IDBDatabase | null> {
+    if (this.degradedToMemory) return Promise.resolve(null);
     if (this.db) return Promise.resolve(this.db);
     if (this.openingPromise) return this.openingPromise;
 
     this.openingPromise = new Promise((resolve) => {
       if (typeof indexedDB === 'undefined') {
+        this.degradedToMemory = true;
         this.openingPromise = null;
         resolve(null);
         return;
@@ -244,14 +258,17 @@ export class LocalIndexedDBMaterialsAdapter implements MaterialsRepository {
           resolve(this.db);
         };
         req.onerror = () => {
+          this.degradedToMemory = true;
           this.openingPromise = null;
           resolve(null);
         };
         req.onblocked = () => {
+          this.degradedToMemory = true;
           this.openingPromise = null;
           resolve(null);
         };
       } catch {
+        this.degradedToMemory = true;
         this.openingPromise = null;
         resolve(null);
       }
@@ -364,6 +381,9 @@ export class LocalIndexedDBMaterialsAdapter implements MaterialsRepository {
     const copy = new Uint8Array(input.bytes.byteLength);
     copy.set(input.bytes);
 
+    const normalizedAnalysis = normalizeMaterialAnalysis(input.analysis);
+    const resolvedDocType = input.docType ?? normalizedAnalysis.docType;
+
     const record: StoredLocalMaterial = {
       id,
       title: input.title.trim() || input.fileName,
@@ -371,9 +391,10 @@ export class LocalIndexedDBMaterialsAdapter implements MaterialsRepository {
       format: input.format,
       mimeType: canonicalMime,
       sizeBytes: copy.byteLength,
+      docType: resolvedDocType,
       moduleTag: input.moduleTag,
       visibility: input.visibility,
-      analysis: normalizeMaterialAnalysis(input.analysis),
+      analysis: { ...normalizedAnalysis, docType: resolvedDocType },
       rawText: input.rawText,
       rawTextLoaded: true,
       createdAt: now,
@@ -394,6 +415,7 @@ export class LocalIndexedDBMaterialsAdapter implements MaterialsRepository {
       });
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted (quota or private mode)'));
     });
 
     return sanitizeStoredRecord(record);
@@ -420,13 +442,16 @@ export class LocalIndexedDBMaterialsAdapter implements MaterialsRepository {
       );
     }
 
+    const nextAnalysis = patch.analysis ? normalizeMaterialAnalysis(patch.analysis) : prev.analysis;
+    const nextDocType = patch.docType ?? nextAnalysis.docType ?? prev.docType ?? 'general';
     const updated: StoredLocalMaterial = {
       ...prev,
       title: patch.title !== undefined ? patch.title.trim() || prev.title : prev.title,
+      docType: nextDocType,
       moduleTag: patch.moduleTag ?? prev.moduleTag,
       visibility,
       passcodeHash,
-      analysis: patch.analysis ? normalizeMaterialAnalysis(patch.analysis) : prev.analysis,
+      analysis: { ...nextAnalysis, docType: nextDocType },
       updatedAt: Date.now(),
     };
 
@@ -435,6 +460,7 @@ export class LocalIndexedDBMaterialsAdapter implements MaterialsRepository {
       tx.objectStore(IDB_META_STORE).put(updated);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error('IndexedDB update failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB update aborted'));
     });
 
     return sanitizeStoredRecord(updated);
@@ -450,6 +476,7 @@ export class LocalIndexedDBMaterialsAdapter implements MaterialsRepository {
       tx.objectStore(IDB_BLOB_STORE).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB delete aborted'));
     });
   }
 }
@@ -608,10 +635,13 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
   }
 
   private hydrateRecord(raw: MaterialRecord, rawTextLoaded: boolean): MaterialRecord {
+    const normalizedAnalysis = normalizeMaterialAnalysis(raw.analysis);
+    const resolvedDocType = raw.docType ?? normalizedAnalysis.docType;
     return {
       ...raw,
+      docType: resolvedDocType,
       mimeType: defaultMimeForFormat(raw.format),
-      analysis: normalizeMaterialAnalysis(raw.analysis),
+      analysis: { ...normalizedAnalysis, docType: resolvedDocType },
       rawText: typeof raw.rawText === 'string' ? raw.rawText : '',
       rawTextLoaded,
       source: 'cloud',
@@ -720,6 +750,7 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
         title: input.title,
         fileName: input.fileName,
         format: input.format,
+        docType: input.docType ?? input.analysis.docType,
         moduleTag: input.moduleTag,
         visibility: input.visibility,
         passcode: input.passcode,
@@ -784,5 +815,72 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
       throw new Error(await this.parseError(res));
     }
     this.recordCache.delete(id);
+  }
+
+  async analyzeWithCloudAi(
+    payload: CloudAiAnalyzeRequest,
+    options?: { adminToken?: string }
+  ): Promise<CloudAiAnalyzeResult> {
+    const token = options?.adminToken?.trim();
+    if (!token) {
+      return {
+        ok: false,
+        aiAvailable: false,
+        fallback: true,
+        message: '云端 AI 深度拆解仅限作者管理口令（Admin Token）使用，当前保留本地零费用确定性解析。',
+      };
+    }
+
+    try {
+      const res = await this.fetchWithTimeout(`${this.baseEndpoint}/materials/analyze-ai`, {
+        method: 'POST',
+        headers: this.buildHeaders({ adminToken: token }, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          title: payload.title.slice(0, 140),
+          docType: payload.docType,
+          text: payload.text.slice(0, 24_000),
+        }),
+      });
+      if (!res.ok) {
+        const msg = await this.parseError(res);
+        return { ok: false, aiAvailable: false, fallback: true, message: msg };
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        aiAvailable?: boolean;
+        fallback?: boolean;
+        analysis?: unknown;
+        message?: string;
+      };
+      if (!data.ok || !data.analysis) {
+        return {
+          ok: false,
+          aiAvailable: Boolean(data.aiAvailable),
+          fallback: true,
+          message:
+            data.message ||
+            '云端未配置 AI Key，已自动降级为纯前端零费用解析（不阻塞发布）。',
+        };
+      }
+      return {
+        ok: true,
+        aiAvailable: true,
+        analysis: {
+          ...normalizeMaterialAnalysis(data.analysis),
+          docType: payload.docType,
+          aiEnhanced: true,
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        aiAvailable: false,
+        fallback: true,
+        message:
+          err instanceof Error
+            ? `${err.message}（已保留本地确定性解析）`
+            : '云端 AI 请求异常，已降级保留本地解析。',
+      };
+    }
   }
 }

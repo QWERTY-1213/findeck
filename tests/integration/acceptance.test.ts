@@ -470,16 +470,17 @@ describe('FinDeck Black-Box Acceptance & Integration Suite', () => {
   describe('3. Mini-Program Portability Invariant', () => {
     const FORBIDDEN_BROWSER_GLOBALS_RE = /\b(?:window|document|HTMLElement|localStorage)\b/g;
 
-    it('contains zero references to window, document, HTMLElement, or localStorage in src/core/**, src/data/**, and src/adapters/sync.ts', () => {
+    it('contains zero references to window, document, HTMLElement, or localStorage and avoids ES2018 lookbehind/Unicode-property regexes in src/core/**, src/data/**, and src/adapters/sync.ts', () => {
       const targetFiles = [
         ...collectTsFiles(path.join(FINDECK_ROOT, 'src', 'core')),
         ...collectTsFiles(path.join(FINDECK_ROOT, 'src', 'data')),
         path.join(FINDECK_ROOT, 'src', 'adapters', 'sync.ts'),
       ];
 
-      expect(targetFiles.length).toBeGreaterThanOrEqual(10);
+      expect(targetFiles.length).toBeGreaterThanOrEqual(12);
 
       const violations: string[] = [];
+      const ES2018_REGEX_RE = /\(\?<[=!]|\\p\{/g;
       for (const filePath of targetFiles) {
         const content = fs.readFileSync(filePath, 'utf8');
         const matches = content.match(FORBIDDEN_BROWSER_GLOBALS_RE);
@@ -487,9 +488,14 @@ describe('FinDeck Black-Box Acceptance & Integration Suite', () => {
           const rel = path.relative(FINDECK_ROOT, filePath).replace(/\\/g, '/');
           violations.push(`${rel}: ${Array.from(new Set(matches)).join(', ')}`);
         }
+        const es2018Matches = content.match(ES2018_REGEX_RE);
+        if (es2018Matches && es2018Matches.length > 0) {
+          const rel = path.relative(FINDECK_ROOT, filePath).replace(/\\/g, '/');
+          violations.push(`${rel}: ES2018 regex syntax (${Array.from(new Set(es2018Matches)).join(', ')})`);
+        }
       }
 
-      expect(violations, `Browser-only globals found: ${violations.join('; ')}`).toEqual([]);
+      expect(violations, `Mini-Program portability violations found: ${violations.join('; ')}`).toEqual([]);
     });
 
     it('keeps MemoryStorageAdapter completely DOM-free and operational without browser globals', () => {

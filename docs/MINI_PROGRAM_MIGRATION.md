@@ -197,9 +197,11 @@ Before building in WeChat DevTools, unit-test `MiniProgramStorageAdapter` inside
 
 ---
 
-## 6. Reusing Cloud Materials & Analysis (`MaterialsRepository`)
+## 6. Reusing Polymorphic Document Packs, Policy Checklists & Cloud Materials
 
-Because `src/core/fileParsers.ts`, `src/core/materialsAnalyzer.ts`, and `src/core/markdown.ts` are 100% DOM-free and `src/data/materialsTypes.ts` defines the platform-agnostic `MaterialsRepository` port:
+Because `src/core/documentPack.ts`, `src/core/fileParsers.ts`, `src/core/materialsAnalyzer.ts`, `src/core/markdown.ts`, and `src/data/builtinPolicyGuide.ts` are **100% DOM-free and ES2015-safe**, and `src/data/materialsTypes.ts` defines the platform-agnostic `MaterialsRepository` port:
 
+- **Polymorphic Engine Drop-In**: Import `parseFinDeckPackJson`, `extractPolicyAnalysis`, `detectDocumentType`, and `BUILTIN_POLICY_GUIDE` directly in Mini Program pages to power both Course review decks and Policy 6-panel lookup (red lines, 10-second If-Then filters, workflow timelines, and checklists).
+- **Shared Checklist Persistence**: Policy checklist state persists via the exact same `StorageAdapter` port (`findeck_policy_checklist_v1`), so `MiniProgramStorageAdapter` (`wx.setStorageSync`) persists both SM-2 course mastery and policy preparation checklists seamlessly.
 - **Shared Cloud Backend**: The Supabase Edge Function (`cloud/supabase/functions/findeck-materials/index.ts`) works identically from a WeChat Mini Program via `wx.request` (`GET /materials` with `x-passcode`) and `wx.downloadFile` + `wx.openDocument` (native WeChat preview for `.pdf` and `.docx` files!).
-- **Swap to WeChat CloudBase Anytime**: Alternatively, implement `MaterialsRepository` against `wx.cloud.database()` and `wx.cloud.uploadFile()` without touching any parsing or analysis code.
+- **Swap to WeChat CloudBase Anytime**: Alternatively, implement `MaterialsRepository` against `wx.cloud.database()` and `wx.cloud.uploadFile()` without touching any parsing, pack validation, or analysis code.

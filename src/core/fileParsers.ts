@@ -29,6 +29,7 @@ const EXT_TO_FORMAT: Record<string, MaterialFormat> = {
   docx: 'docx',
   html: 'html',
   htm: 'html',
+  json: 'json',
 };
 
 const DOCX_MIME = [
@@ -43,6 +44,7 @@ const FORMAT_TO_MIME: Record<MaterialFormat, string> = {
   pdf: 'application/pdf',
   docx: DOCX_MIME,
   html: 'text/html',
+  json: 'application/json',
 };
 
 const OOXML_MAIN_ENTRY = ['word', '/', 'doc', 'ument.xml'].join('');
@@ -113,6 +115,7 @@ export function detectMaterialFormat(fileName: string, mimeType?: string): Mater
   if (mime === 'text/markdown' || mime === 'text/x-markdown') return 'md';
   if (mime === 'text/html') return 'html';
   if (mime === 'text/plain') return 'txt';
+  if (mime === 'application/json') return 'json';
   return null;
 }
 
@@ -198,6 +201,71 @@ function stripHtmlCommentsLinear(html: string): string {
     pos = end + 3;
   }
   return out;
+}
+
+export const SANDBOX_HTML_CSP =
+  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\';">';
+
+/**
+ * Strict HTML prologue-only <head> locator for sandbox CSP injection (zero DOM, linear O(n)).
+ * Only skips whitespace, HTML comments, <!doctype ...>, and <html ...> before <head>;
+ * any other token (e.g. <title><head></title>, <div data-x="<head>">, raw text) immediately
+ * falls back to wrapping with a guaranteed top-level CSP <head>.
+ */
+export function injectSandboxCspIntoHtml(rawHtml: string): string {
+  const src = rawHtml.replace(/^\uFEFF/, '');
+  const lower = src.toLowerCase();
+  let i = 0;
+  let headInsertIdx = -1;
+
+  while (i < lower.length) {
+    // Skip ASCII whitespace
+    while (i < lower.length && /\s/.test(lower[i])) {
+      i += 1;
+    }
+    if (i >= lower.length) break;
+
+    // Skip HTML comments
+    if (lower.startsWith('<!--', i)) {
+      const endComment = lower.indexOf('-->', i + 4);
+      if (endComment < 0) break;
+      i = endComment + 3;
+      continue;
+    }
+
+    // Skip <!doctype ...>
+    if (lower.startsWith('<!doctype', i)) {
+      const endDoc = lower.indexOf('>', i + 9);
+      if (endDoc < 0) break;
+      i = endDoc + 1;
+      continue;
+    }
+
+    // Skip <html ...>
+    if (lower.startsWith('<html', i) && (i + 5 >= lower.length || /[\s>]/.test(lower[i + 5]))) {
+      const endHtml = lower.indexOf('>', i + 5);
+      if (endHtml < 0) break;
+      i = endHtml + 1;
+      continue;
+    }
+
+    // Match genuine prologue <head ...>
+    if (lower.startsWith('<head', i) && (i + 5 >= lower.length || /[\s>]/.test(lower[i + 5]))) {
+      const endHead = lower.indexOf('>', i + 5);
+      if (endHead > -1 && src[endHead - 1] !== '/') {
+        headInsertIdx = endHead + 1;
+      }
+      break;
+    }
+
+    // Any other tag (<title>, <style>, <div>, <body>) or raw text terminates prologue immediately
+    break;
+  }
+
+  if (headInsertIdx > -1) {
+    return `${src.slice(0, headInsertIdx)}${SANDBOX_HTML_CSP}${src.slice(headInsertIdx)}`;
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${SANDBOX_HTML_CSP}</head><body>${src}</body></html>`;
 }
 
 /**
@@ -704,7 +772,7 @@ export async function parseMaterialBytes(
   const format = detectMaterialFormat(cleanFileName, mimeType);
   if (!format) {
     throw new Error(
-      '暂仅支持 .md / .pdf / .docx / .html / .txt 格式。 / Unsupported format (allowed: .md, .pdf, .docx, .html, .txt).'
+      '暂仅支持 .findeck.json / .md / .pdf / .docx / .html / .txt 格式。 / Unsupported format (allowed: .findeck.json, .md, .pdf, .docx, .html, .txt).'
     );
   }
 
@@ -723,7 +791,7 @@ export async function parseMaterialBytes(
     if (headings[0]?.text) {
       titleGuess = headings[0].text;
     }
-  } else if (format === 'txt') {
+  } else if (format === 'txt' || format === 'json') {
     rawText = decodeUtf8Bytes(bytes).replace(/^\uFEFF/, '');
   } else if (format === 'html') {
     const decoded = decodeUtf8Bytes(bytes).replace(/^\uFEFF/, '');

@@ -14,9 +14,11 @@ import {
   detectMaterialFormat,
   extractTextFromHtml,
   type InflateFn,
+  injectSandboxCspIntoHtml,
   MAX_DECOMPRESSED_BYTES,
   MAX_MATERIAL_SIZE_BYTES,
   parseMaterialBytes,
+  SANDBOX_HTML_CSP,
   sanitizeFileName,
 } from '../../src/core/fileParsers';
 import { renderSafeMarkdown } from '../../src/core/markdown';
@@ -134,6 +136,28 @@ describe('Materials Parser, Safe Markdown & Structured Analyzer', () => {
     expect(res.text).toContain('利率平价');
     expect(res.text).not.toContain('evil_unclosed');
     expect(res.text).not.toContain('color:red');
+  });
+
+  it('injectSandboxCspIntoHtml enforces strict prologue-only <head> matching and blocks comment/RCDATA/attribute bypasses', () => {
+    // 1. Standard HTML injects CSP right inside prologue <head>
+    const normal = '<!doctype html><!-- c --><html><head><title>OK</title></head><body>Hi</body></html>';
+    const normalOut = injectSandboxCspIntoHtml(normal);
+    expect(normalOut).toContain(`<head>${SANDBOX_HTML_CSP}<title>OK</title>`);
+
+    // 2. Leading text + comment <head> bypass must wrap cleanly at top
+    const commentBypass = 'a <!-- <head> --> <img src="https://evil.example/p">';
+    const commentOut = injectSandboxCspIntoHtml(commentBypass);
+    expect(commentOut.startsWith(`<!doctype html><html><head><meta charset="utf-8">${SANDBOX_HTML_CSP}</head><body>`)).toBe(true);
+
+    // 3. RCDATA <title><head></title> bypass must wrap cleanly at top
+    const rcdataBypass = '<title><head></title><img src="https://evil.example/p">';
+    const rcdataOut = injectSandboxCspIntoHtml(rcdataBypass);
+    expect(rcdataOut.startsWith(`<!doctype html><html><head><meta charset="utf-8">${SANDBOX_HTML_CSP}</head><body>`)).toBe(true);
+
+    // 4. Attribute <div data-x="<head>"> bypass must wrap cleanly at top
+    const attrBypass = '<div data-x="<head>">x</div>';
+    const attrOut = injectSandboxCspIntoHtml(attrBypass);
+    expect(attrOut.startsWith(`<!doctype html><html><head><meta charset="utf-8">${SANDBOX_HTML_CSP}</head><body>`)).toBe(true);
   });
 
   it('parses deflated DOCX archives and derives canonical MIME (ignoring spoofed MIME)', async () => {

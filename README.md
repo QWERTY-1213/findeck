@@ -1,9 +1,9 @@
 <div align="center">
 
-# FinDeck
+# FinDeck v3.0
 
-**Bilingual Financial Markets, Derivatives & Risk Management Interactive Workbench**  
-**双语金融市场、衍生品与风险管理交互式研习工作台**
+**Polymorphic Academic Document Decomposition & Interactive Knowledge Workbench**  
+**高校多类型文档拆解与交互知识工作台（学科课件 · 规章制度 · 办事手册 · 通用资料）**
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-9A3F25?style=flat-square)](https://qwerty-1213.github.io/findeck/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square)](#architecture)
@@ -11,7 +11,7 @@
 [![Offline First](https://img.shields.io/badge/Offline--First-100%25-1B4965?style=flat-square)](#key-capabilities)
 [![License: MIT](https://img.shields.io/badge/License-MIT-4E4840?style=flat-square)](./LICENSE)
 
-[Live App](https://qwerty-1213.github.io/findeck/) · [English](#english-overview) · [中文简介](#中文简介) · [Architecture](./docs/ARCHITECTURE.md) · [Cloud Sync Setup](./docs/CLOUD_SETUP.md) · [Mini Program Guide](./docs/MINI_PROGRAM_MIGRATION.md) · [Contributing](./docs/CONTRIBUTING.md)
+[Live App](https://qwerty-1213.github.io/findeck/) · [English](#english-overview) · [中文简介](#中文简介) · [Architecture](./docs/ARCHITECTURE.md) · [Agent Ingest Spec](./docs/AGENT_INGEST_SPEC.md) · [Cloud Sync Setup](./docs/CLOUD_SETUP.md) · [Mini Program Guide](./docs/MINI_PROGRAM_MIGRATION.md) · [Contributing](./docs/CONTRIBUTING.md)
 
 </div>
 
@@ -19,157 +19,131 @@
 
 ## English Overview
 
-**FinDeck** is a zero-backend, offline-first interactive learning and quantitative demonstration workbench built for financial markets, derivatives pricing, and quantitative risk management (covering FRM Part I Book 3, CFA Derivatives, and university derivatives curricula).
+**FinDeck v3.0** is a zero-runtime-dependency, offline-first **polymorphic academic document workbench** that turns static university slide decks, regulation handbooks, and study PDFs into structured, interactive knowledge hubs — with zero LLM cost for learners and zero secrets in the frontend.
 
-Instead of passive slide reading, FinDeck unifies **structured bilingual knowledge synthesis**, a **true SM-2 spaced-repetition flashcard engine**, **diagnostic multiple-choice quizzes with distractor trap analysis**, and **5 interactive quantitative sandboxes with live SVG curves** inside an editorial *Precision Broadsheet* interface. Its pure TypeScript hexagonal core (`src/core/` & `src/data/`) contains zero DOM dependencies, enabling direct drop-in reuse inside WeChat Mini Programs or Taro apps without rewriting a single line of business logic.
+Built around four first-principles invariants (**Separation of Read/Write & Intelligence**, **Polymorphic Document Model**, **Navigation Hub First**, and **Public Shell vs. Private Content Isolation**), FinDeck ships out of the box with **two flagship showcases**:
+1. **Flagship Course (`course`)**: Bilingual Financial Markets, Derivatives & Risk Management — 4-stage macro spine, 6 modules / 12 knowledge points with live interactive SVGs, 24 true SM-2 flashcards, 24 distractor-analyzed diagnostic quizzes, and 5 boundary-guarded quantitative formula sandboxes.
+2. **Flagship Policy (`policy`)**: 100% generic, institution-free *University Academic Status & Scholarship Policy Handbook* — 6 structured panels covering Scope, Red Lines (`MUST NOT` / `MUST`), an interactive 10-second If-Then Eligibility Decision Matrix, Workflow Timeline + persistent Preparation Checklist, Counter-Intuitive FAQ, and dual-pane anchored Original Clause Proof.
+
+Through the open **`findeck-pack/v1` Agent Ingestion Protocol** (`.findeck.json` & YAML-frontmatter `.md`) plus zero-cost deterministic `.md/.pdf/.docx/.html/.txt` parsers and optional Supabase Free Tier cloud sync (with author-only Cloud AI enhancement and `>= 8`-char passcode private zones), any learner or educator can scale FinDeck across courses and campus regulations effortlessly. Its pure TypeScript core (`src/core/` & `src/data/`) contains **zero DOM references and zero browser globals**, enabling direct drop-in reuse inside WeChat Mini Programs or Taro apps.
 
 ## 中文简介
 
-**FinDeck** 是一款零后端、纯离线可运行的双语金融市场与衍生品交互式研习工作台，面向金融工程、FRM 一级（Financial Markets & Products）、CFA 衍生品及量化风险管理的学习、自测与课堂直观演示。
+**FinDeck v3.0** 是一款零运行时依赖、离线优先的**高校多类型文档拆解与交互知识工作台**，将枯燥的学科课件、厚重的学生手册/规章制度及通用资料统一转化为清晰、可交互、可验证的结构化知识中枢。
 
-项目将**四段式逻辑骨架与双语结构化知识矩阵**、**真实 SM-2 间隔重复记忆卡引擎**、**带干扰项拆解的诊断测验与错题本**，以及 **5 套带实时 SVG 图形的量化公式沙盒**融合于「精密财经报刊（Precision Broadsheet）」双主题界面中。核心计算与调度内核（`src/core/` 与 `src/data/`）保持 **100% 零 DOM 耦合的六边形架构**，可通过极简存储适配器直接平滑迁移至微信小程序或 Taro 端，无需重写任何业务逻辑。
+系统基于「读写与智能分离」「多态文档模型」「导航总台优先」「公开壳与私有内容隔离」四大第一性原理设计，开箱内置**双旗舰示范**：
+1. **学科课件旗舰（`course`）**：双语金融市场与衍生品工作台——4 阶逻辑主线、6 模块 12 考点与交互 SVG 图解、24 张真 SM-2 记忆卡、24 道带干扰项拆解的诊断测验与错题本，以及 5 套边界全防护量化公式沙盒。
+2. **规章制度旗舰（`policy`）**：100% 通用脱敏、不含任何特定高校名的《大学生学籍管理与评奖评优通用规章指南》——提供适用口径、红线禁区与必守底线、10 秒交互式条件判定矩阵（If-Then）、办事流程时间轴与持久化勾选清单、反直觉实操 FAQ，以及点击条号一键滚动高亮定位的双栏原文对照。
+
+通过开放的 **Agent 精读知识包协议（`.findeck.json` / YAML Frontmatter `.md`）** 与纯前端零费用原文件解析（`.md` / `.pdf` / `.docx` / `.html` / `.txt`），配合可选的 Supabase 免费云端同步与口令私密专区，既可个人免费离线自用，也适用于课堂与事务演示。核心计算与多态解析层（`src/core/` 与 `src/data/`）保持 **100% 零 DOM、零浏览器全局变量、ES2015 兼容**，支持零业务逻辑重写平滑内化至微信小程序 / Taro。
 
 ---
 
 ## Key Capabilities | 核心能力
 
-1. **Logic Spine & 12 High-Density Knowledge Points (`notes`)**
-   - **4-Stage Macro Spine**: `01 No-Arbitrage Pricing` → `02 Risk Transfer` → `03 Credit Isolation` → `04 Extreme Governance`.
-   - **6 Curriculum Modules (`m1`–`m6`, 12 KPs)**: Market Microstructure & Intermediaries, Futures Mechanics & Orders, Forward/Futures Pricing & Hedging, Options & Greeks, Swaps/Securitization/Insurance, and CCP Default Waterfall & Regulatory Risk.
-   - **Embedded Interactive SVG Diagrams**: Live *Commodity Term Structure* (`Contango` vs `Backwardation` slider for convenience yield `y` and storage cost `u`) and interactive *CCP 4-Layer Default Waterfall* inspector (highlighting why Variation Margin `VM` sits outside the pre-funded waterfall).
+1. **Global Navigation Hub & Breadcrumb Shell (`hub`)**
+   - Multi-dimensional domain partitions (`All`, `Courses`, `Policies`, `General`, `Private Passcode Zone`) with live mastery & checklist progress bars.
+   - **Document × Sub-Section Direct-Jump Matrix**: Jump straight from any card into `Notes / SM-2 / Quiz / Sandboxes` (courses) or `Red Lines / Decision Tree / Workflow & Checklist / FAQ / Original Clauses` (policies).
+   - **Cross-Library Unified Directory Tree & Instant Search (`/`)**: Real-time search across built-in KPs, flashcards, quizzes, policy red lines, decision rules, FAQs, clauses, and uploaded documents with deep anchor highlighting.
 
-2. **True SM-2 Spaced Repetition Engine (`cards`)**
-   - **24 Bilingual Flashcards (`c01`–`c24`)**, each linked to an exact Knowledge Point (`kpId`).
-   - Full SM-2 state transitions (`easiness >= 1.3`, `intervalDays`, `repetitions`, `lapses`, `dueAt`) with 4 ratings (`Again`, `Hard`, `Good`, `Easy`) and live next-interval previews.
-   - `Again` re-queues the card `+3` positions in the active session for immediate reinforcement.
+2. **Polymorphic Document Decomposition (`course` · `policy` · `general`)**
+   - **`course`**: Full bilingual derivatives workbench + support for importing external course `.findeck.json` packs (including interactive diagnostic MCQs, formulas, pitfalls, and flashcards).
+   - **`policy`**: Six-panel compliance engine (Scope, Red Lines, 10-second filterable If-Then Decision Matrix, Step Timeline + auto-saved Material Checklist, Accordion FAQ with Trap Warnings, Dual-Pane Anchored Clause Reader).
+   - **`general`**: Executive summary, clickable outline, key takeaways, extracted formulas/metrics, bilingual glossary, flip-to-test flashcard drafts, and safe original file preview/download.
 
-3. **Interactive Diagnostic Quiz & Wrong-Answer Book (`quiz`)**
-   - **24 Rigorous Bilingual MCQs (`q01`–`q24`)** with per-module accuracy analytics and an instant `Wrong Book` filter.
-   - **Distractor-by-Distractor Trap Analysis (`trapNotes`)** plus one-click jump back to the exact source Knowledge Point with highlight pulse.
+3. **Agent Collaboration & Dual-Channel Ingestion (`docs/AGENT_INGEST_SPEC.md`)**
+   - **Channel A — Agent Document Pack**: Drop any `.findeck.json` (`findeck-pack/v1`) or YAML-frontmatter `.md` produced by your local AI Agent (`pdf2md` + LLM) and optionally attach the original `.pdf`/`.docx`/`.md`/`.html` file for side-by-side verification.
+   - **Channel B — Direct Raw File Upload (`<= 15 MB`)**: Zero-cost deterministic browser parsing with auto `docType` detection, editable drafts, ZIP-bomb/ZIP64 protection, XSS-safe Markdown rendering, and strict `sandbox=""` CSP HTML preview.
+   - **Optional Author-Only Cloud AI Assist (`POST /materials/analyze-ai`)**: Strictly gated by `x-admin-token` + rate-limiting inside Supabase Edge Function, gracefully falling back to zero-cost local parsing if no server AI key is configured.
 
-4. **5 Quantitative Formula Sandboxes & Live SVG Visualizers (`tools`)**
-   - Explicit boundary validation (`T <= 0`, `σ <= 0`, `F·M <= 0`, `NaN` / `Infinity` guards) with zero unhandled runtime exceptions.
-   - Live SVG Payoff/BSM Value curves and Daily Margin Equity trajectories.
+4. **Flagship Bilingual Derivatives Workbench (`notes` · `cards` · `quiz` · `tools`)**
+   - **12 Knowledge Points** + interactive Commodity Term Structure & CCP 4-Layer Default Waterfall SVGs.
+   - **24 True SM-2 Flashcards** (`Again` / `Hard` / `Good` / `Easy`, keyboard shortcuts `Space`, `1`–`4`, `←`/`→`).
+   - **24 Diagnostic MCQs** with distractor trap analysis (`trapNotes`), Wrong-Answer Book, and jump-to-KP pulse highlight.
+   - **5 Quantitative Sandboxes**: Beta Hedge & Cross-Hedge, FX IRP & CIA Arbitrage, Hedge Fund 2-and-20 + HWM, BSM Option + Full Greeks + Put-Call Parity + SVG Payoff Curve, and Futures Margin Path (`IM/MM/VM`) + SVG Equity Chart.
 
-5. **Materials & Structured Analysis Workbench (`materials`) — Original File + Zero-Cost Analysis + Optional Cloud Sync**
-   - Upload `.md`, `.pdf`, `.docx`, `.html`, or `.txt` files (up to 15 MB) with zero external runtime dependencies.
-   - **Dual-Pane Reader**: Inspect the **original file preview & download** (XSS-safe Markdown/DOCX rendering, strict `sandbox=""` HTML iframe, native PDF viewer) side-by-side with **deterministic zero-cost structured analysis** (heading outline, executive summary, key takeaways, extracted formulas, exam pitfalls, bilingual glossary, and interactive flashcard drafts — all editable before publishing).
-   - **Local + Supabase Cloud Sync**: Works offline out of the box via IndexedDB, and connects in 3 minutes to **Supabase Free Tier** (`cloud/supabase/`) for real-time phone-to-phone sharing with optional **Passcode-Protected Private Materials** (`docs/CLOUD_SETUP.md`).
-
-6. **Cross-Cutting Precision Workbench**
-   - **3-Mode Bilingual Switch**: `中文` / `双语 (Bilingual)` / `EN Terms`, persisted locally.
-   - **Dual Editorial Themes**: *Archival Paper & Ink* (Light) and *Deep Slate Trading Desk* (Dark).
-   - **Global Instant Search (`/`)**: Real-time cross-search across KPs, flashcards, and quizzes.
-   - **Versioned JSON Export / Import (`schemaVersion: 2`)**: Safe backup, restore, and automatic migration from legacy v1 progress state.
+5. **Security-Hardened Cloud Sync & Offline Portability**
+   - Works 100% offline via IndexedDB (`LocalIndexedDBMaterialsAdapter`) and connects in 3 minutes to **Supabase Free Tier** (`cloud/supabase/`) with private bucket, RLS deny-all, `>= 8`-char salted+peppered passcodes, and atomic per-IP brute-force lockout (`docs/CLOUD_SETUP.md`).
+   - 3-Mode Language Switch (`中文` / `双语` / `EN`) + Dual Precision Broadsheet Themes (Archival Light / Deep Slate Dark) + Schema-v2 JSON Progress Backup.
 
 ---
 
 ## Architecture | 系统架构
 
-FinDeck follows a strict **Hexagonal (Core / Port / Adapter)** boundary so all domain logic runs identically in modern browsers, Vitest Node environments, and WeChat Mini Programs:
-
 ```mermaid
 flowchart LR
-  subgraph Domain["Pure TypeScript Core (0 DOM / 0 BOM)"]
-    CORE["src/core/<br/>sm2 · finance · quiz · search · progress"]
-    DATA["src/data/<br/>types · modules · knowledgePoints · flashcards · quizzes"]
+  subgraph Producers["Write-Time Intelligence"]
+    AGENT["Local AI Agent<br/>.findeck.json / YAML .md"]
+    RAW["Direct Upload<br/>.md .pdf .docx .html .txt"]
+  end
+
+  subgraph Core["Pure TypeScript Core (0 DOM / 0 BOM / ES2015)"]
+    DATA["src/data/<br/>types · materialsTypes · course data · builtinPolicyGuide"]
+    KERNELS["src/core/<br/>documentPack · fileParsers · materialsAnalyzer<br/>sm2 · finance · quiz · search · progress"]
   end
 
   subgraph Ports["Platform Ports (src/adapters/)"]
     STORAGE["StorageAdapter"]
-    SYNC["SyncRepository (v2 Port)"]
+    MATS["MaterialsRepository"]
   end
 
-  subgraph Targets["Presentation & Runtime Adapters"]
-    WEB["Web UI (src/ui/ + src/styles/)<br/>WebLocalStorageAdapter"]
-    MP["WeChat Mini Program / Taro<br/>MiniProgramStorageAdapter (wx.*)"]
+  subgraph Targets["Runtime Targets"]
+    WEB["Precision Broadsheet Web UI<br/>HubView · Course Views · Policy 6-Panel Engine"]
+    MP["WeChat Mini Program / Taro<br/>wx.* Storage & Native Preview"]
   end
 
-  DATA --> CORE
-  CORE --> STORAGE
-  CORE --> SYNC
+  AGENT --> KERNELS
+  RAW --> KERNELS
+  DATA --> KERNELS
+  KERNELS --> STORAGE
+  KERNELS --> MATS
   STORAGE --> WEB
+  MATS --> WEB
   STORAGE -.-> MP
+  MATS -.-> MP
 ```
 
-For the full 8-part architectural analysis, risk matrix, SM-2 equations, and 3-option trade-off evaluation, read [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
-
----
-
-## Quantitative Kernels Summary | 量化内核一览
-
-| Sandbox | Core Equations & Capabilities | Boundary Guards |
-| :--- | :--- | :--- |
-| **1. Beta Hedge & Cross-Hedge** | `N* = (β* - β)·V_A / (F·M)`, minimum-variance hedge ratio `h* = ρ·(σ_S / σ_F)` | `V_A >= 0`, `F > 0`, `M > 0`, `-1 <= ρ <= 1`, `σ_F > 0` |
-| **2. FX IRP & CIA Detector** | Annual & continuous Interest Rate Parity `F`, forward points, Covered Interest Arbitrage direction & bps profit | `S > 0`, `T >= 0`, `r_b, r_q > -100%`, `F_mkt > 0` |
-| **3. Hedge Fund 2-and-20 + HWM** | Management fee, hard/soft hurdle modes, prior HWM loss-carry recovery (`nav0 = 100 - lossCarry`), net return | `mgmt >= 0`, `0 <= incentive <= 100`, `0 <= lossCarry < 100` |
-| **4. BSM Option + Greeks + Parity** | Dividend-adjusted Call/Put, `Δ, Γ, Vega (/1%), Theta (/day), Rho (/1%)`, Put-Call Parity arbitrage detector & 21-point SVG curve | `S, K, σ > 0`, `T >= 0` (`T=0` evaluates exact intrinsic payoff) |
-| **5. Futures Margin Path (`IM/MM/VM`)** | Multi-day settlement trajectory, `MM` breach detection, top-up back to `IM`, preset stress scenarios + SVG equity chart | `contracts, M, IM, entry > 0`, `0 <= MM <= IM`, `prices > 0` |
+Deep architectural evolution analysis (first-principles breakdown, 8 core questions, threat model, and 3-option comparison): [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).  
+Agent `.findeck.json` schema & prompt templates: [`docs/AGENT_INGEST_SPEC.md`](./docs/AGENT_INGEST_SPEC.md).
 
 ---
 
 ## Quickstart | 快速开始
 
-**Prerequisites**: Node.js `>= 20` (verified on Node `26.x`). Zero external CDN calls; works completely offline after install.
+**Prerequisites**: Node.js `>= 20`. Zero external CDN calls; runs completely offline after install.
 
 ```bash
 # 1. Install dev dependencies (Vite, TypeScript, Vitest)
 npm install
 
-# 2. Start local development server
+# 2. Start local dev server
 npm run dev
 
-# 3. Typecheck & run full unit test suite (SM-2, Finance, Quiz, Progress, Curriculum)
-npm run typecheck   # or: npx tsc --noEmit
-npm test            # or: npx vitest run
+# 3. Typecheck & run full unit + integration test suite
+npm run typecheck
+npm test
 
-# 4. Build production static bundle (dist/)
+# 4. Run OSS compliance & leak scanner
+npm run check:compliance
+
+# 5. Build static production bundle (dist/)
 npm run build
 
-# 5. Preview built bundle locally
-npm run preview
+# 6. Run headless Chromium/Edge E2E verification (Desktop 1440x900 & Mobile 390x844, Light & Dark)
+npm run verify:browser
 ```
-
-### Quality & Compliance Gates | 质量与合规检查
-
-```bash
-# Scan repository for accidental secrets, PII, local paths, or external CDNs
-npm run check:compliance   # or: node scripts/check-compliance.mjs
-
-# Run zero-dependency headless Chromium/Edge E2E verification on Desktop (1440x900) & Mobile (390x844)
-npm run verify:browser     # or: node scripts/verify-browser.mjs
-```
-
----
-
-## Keyboard Shortcuts | 快捷键
-
-| Context | Key | Action |
-| :--- | :--- | :--- |
-| Global | `/` | Focus global instant search |
-| Flashcards (`cards`) | `Space` / `Enter` | Flip active flashcard |
-| Flashcards (`cards`) | `1` / `2` / `3` / `4` | Rate card: `Again` / `Hard` / `Good` / `Easy` |
-| Flashcards (`cards`) | `←` / `→` | Previous / Next card in queue |
-
----
-
-## Mini Program Portability | 微信小程序平滑内化
-
-Because `src/core/` and `src/data/` strictly avoid `window`, `document`, `HTMLElement`, and `localStorage`, porting FinDeck into a **WeChat Mini Program** or **Taro** project requires only implementing a ~20-line `MiniProgramStorageAdapter` wrapping `wx.getStorageSync` / `wx.setStorageSync` / `wx.removeStorageSync` against `StorageAdapter`.
-
-See the step-by-step migration blueprint and code snippets in [`docs/MINI_PROGRAM_MIGRATION.md`](./docs/MINI_PROGRAM_MIGRATION.md).
 
 ---
 
 ## Usage & Licensing Boundary | 使用与授权边界
 
-- **Open-Source & Free Personal Use**: Released under the [MIT License](./LICENSE). Individual learners, educators, and open-source contributors are welcome to study, self-host, fork, and extend FinDeck free of charge.
-- **Institutional / Private Deployments**: Custom institutional deployments, private curriculum licensing, or tailored campus/enterprise editions are handled privately by the author outside this public repository.
+- **Free & Open-Source (MIT License)**: Released under the [MIT License](./LICENSE). Individual learners, educators, and open-source contributors are welcome to study, self-host, fork, and extend FinDeck free of charge.
+- **Private Custom Editions & Services**: Tailored private institutional editions, custom policy packs, or dedicated deployment assistance are handled privately by the author outside this public repository. All public demonstrations are 100% generic and free of any specific institution name.
 
 ---
 
 ## Contributing & License | 参与贡献与开源协议
 
-Contributions adding curriculum depth, edge-case tests, or quantitative visualizers are welcome! Please read [`docs/CONTRIBUTING.md`](./docs/CONTRIBUTING.md) before opening a pull request.
+Contributions adding new generic document packs, parser edge-case tests, or visualizers are welcome! See [`docs/CONTRIBUTING.md`](./docs/CONTRIBUTING.md).
 
 Licensed under the [MIT License](./LICENSE).

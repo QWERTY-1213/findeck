@@ -1,208 +1,260 @@
-# FinDeck — System Architecture & Engineering Blueprint
+# FinDeck v3.0 — System Architecture & Evolution Blueprint
 
-> **Design Philosophy**: Offline-first, zero-backend, strictly typed Hexagonal Core/Adapter architecture delivering a Precision Broadsheet web workbench today and effortless drop-in portability to WeChat Mini Programs tomorrow.
+> **Architecture Thesis**: Evolve FinDeck from a single-course bilingual derivatives workbench into a **Polymorphic Academic Document Decomposition & Interactive Knowledge Workbench** (`course` · `policy` · `general`) grounded in four first-principles invariants: **Separation of Read/Write & Intelligence**, **Polymorphic Document Model**, **Navigation Hub First**, and **Public Shell vs. Private Content Isolation** — while preserving a **100% DOM-free, browser-global-free, ES2015-compatible pure TypeScript core** for zero-rewrite WeChat Mini Program / Taro portability.
 
 ---
 
-## 1. The Core Problem Being Solved
+## 0. First-Principles Foundation
 
-From first principles, mastering bilingual financial markets, derivatives, and risk management (e.g., FRM Part I Book 3, CFA Derivatives, Quantitative Finance courses) suffers from four compounding structural gaps in conventional study tools:
+Before touching code, every architectural boundary in FinDeck v3.0 is derived from four irreducible constraints of university knowledge workflows:
 
-1. **Cognitive Fragmentation**: Traditional PDFs, slide decks, and textbooks separate conceptual taxonomies, mathematical derivations, exam distractor traps, and numerical intuition across disconnected pages. Learners recognize terminology passively but break down under multi-step exam conditions.
-2. **Illusion of Competence vs. Active Recall**: Re-reading static notes creates fluency bias. Durable retention requires **SM-2 spaced repetition** tightly coupled with **bidirectional error-to-source linking** (Wrong Quiz Answer → Distractor Trap Analysis → Exact Knowledge Point → Targeted Flashcard).
-3. **Symbolic Memorization Without Quantitative Intuition**: Learners memorize formulas (`N*`, `IRP`, `BSM`, `Put-Call Parity`, `CCP Waterfall`) as opaque symbols without seeing how changing convenience yield `y` flips Contango to Backwardation, how `r` and `σ` bend BSM option curvature (`Gamma`/`Vega`), or how daily mark-to-market (`VM`) triggers a `Margin Call` replenishment back to `IM` rather than `MM`.
-4. **Deployment & Evolution Friction**: Classroom demonstrations and exam-prep tools must load instantaneously with **zero backend, zero API keys, and 100% offline reliability**, yet the codebase must be architected so the exact same domain math, SM-2 engine, and typed curriculum can be embedded inside a **WeChat Mini Program** (`wx.setStorageSync` / Taro / native WXML) without rewriting business logic.
+1. **Separation of Read/Write & Intelligence（读写与智能分离）**
+   - *Reading and querying* are high-frequency, latency-sensitive, zero-cost, offline-first operations performed by hundreds of students on mobile devices and classroom projectors.
+   - *Deep semantic decomposition* (turning a 40-page PDF regulation, scanned syllabus, or slide deck into red-line warnings, If-Then eligibility matrices, workflows, flashcards, and distractor-analyzed quizzes) is a low-frequency, compute-intensive operation best performed once at **ingest time** — either by a local AI Agent producing a deterministic `FinDeck Document Pack` (`.findeck.json` / YAML-frontmatter `.md`), by deterministic zero-cost client parsers, or by an optional author-gated cloud AI endpoint.
+   - **Consequence**: Students never pay token costs, never wait for streaming LLM hallucinations during exam crunch or deadline checks, and never expose API keys in the frontend.
+
+2. **Polymorphic Document Model（多态文档模型）**
+   - University documents do not share one cognitive geometry:
+     - A **Course Deck (`course`)** demands conceptual synthesis, formula intuition, active recall (SM-2), and distractor diagnostics.
+     - A **Policy / Handbook (`policy`)** demands zero-ambiguity compliance: *Who does this apply to? What gets me disqualified (Red Lines)? Do I qualify right now (If-Then Decision Matrix)? What are the exact steps, deadlines, and paperwork (Workflow + Checklist)? Which article proves this (Clause Anchor Jump)?*
+     - A **General Material (`general`)** demands executive framing, structural outline, glossary, key facts, and original file fidelity.
+   - **Consequence**: Hardcoding a single `M1–M6` syllabus taxonomy is an architectural dead end. `docType: 'course' | 'policy' | 'general'` must drive polymorphic analysis, validation, search indexing, and UI rendering on top of one shared `DocumentRecord` / `DocumentPack` envelope.
+
+3. **Navigation Hub First（导航总台优先）**
+   - Once a workbench holds multiple disciplines, policy handbooks, local uploads, and passcode-locked private packs, dropping users directly into one course's notes creates blind spots and navigation friction.
+   - **Consequence**: The top-level entry must be a **Global Navigation Hub (`Directory Hub`)** that provides domain partitions, a `Document × Sub-Section` direct-jump matrix, a unified cross-library directory tree, live progress indicators, and `/` instant search that lands directly on the exact clause, knowledge point, flashcard, or quiz.
+
+4. **Public Shell vs. Private Content Isolation（公开壳与私有内容隔离）**
+   - An open-source public shell (MIT licensed, hosted on GitHub Pages) must remain 100% free for individual learners, completely free of institution-specific names, proprietary slide decks, internal administrative files, personal PII, or secrets.
+   - Private institutional policies, class-restricted handouts, or custom decks live strictly outside the public repo — either in local browser IndexedDB or in an author-deployed Supabase private bucket protected by RLS deny-all, constant-time admin auth, salted+peppered `>= 8`-char passcodes, and atomic per-IP brute-force lockouts.
+
+---
+
+## 1. What Essential Problem Does the v3.0 Upgrade Solve?
+
+Upgrading from a single-course derivatives review tool to a **Multi-Type Academic Document Workbench (`course` + `policy` + `general`) + Agent Ingestion + Global Navigation Hub** solves four structural failures in campus and self-study information delivery:
+
+1. **The "Dead PDF / Wall-of-Text" Failure Across Campus Life**
+   Students face two equally painful document traps: dense exam courses (formulas + edge cases) and dense institutional handbooks (academic status, exam deferrals, scholarships, credit transfers, competition procedures). Both are distributed as static 20–80 page PDFs or Word docs where the single critical rule ("missed exam without pre-approval = zero credit and no makeup") is buried on page 19 in Article 15.
+2. **Cognitive Mismatch Between Document Types**
+   Forcing a policy handbook into flashcards fails (students do not memorize bureaucratic articles with SM-2; they need a **10-second eligibility check**, **red-line alarms**, and a **checkable paperwork list**). Conversely, forcing a quantitative course into a flat outline fails (students need SM-2 active recall, distractor traps, and live mathematical curves). Polymorphic decomposition matches the interaction model to the document's decision task.
+3. **The "AI Demo Cost & Hallucination" Trap**
+   Calling an LLM on every student page view burns quota, breaks offline/weak-network access, leaks prompts/keys, and risks hallucinating a policy deadline that costs a student a scholarship. Moving intelligence to **Agent-authored, schema-validated `FinDeck Document Packs`** (`.findeck.json` / Frontmatter `.md`) with side-by-side original clause verification turns AI into a deterministic compiler rather than an unpredictable chatbot.
+4. **Fragmented Knowledge Discovery**
+   Without a global Navigation Hub and cross-library `/` search, every new course or handbook becomes a silo. A unified index lets any learner, teacher, or counselor scan all available domains in 3 seconds and jump directly into a specific red line, decision rule, quantitative sandbox, or original paragraph.
 
 ---
 
 ## 2. Core Users & Personas
 
-| Persona | Profile | Primary Context | Jobs-To-Be-Done (JTBD) |
+| Persona | Context & Device | Core Jobs-To-Be-Done (JTBD) | Success Signal |
 | :--- | :--- | :--- | :--- |
-| **P1. Bilingual Finance / FRM / CFA Learner** | Undergraduate/graduate finance students & FRM/CFA candidates | Desktop deep study + mobile commute | Switch smoothly between `中文` / `双语` / `EN Terms`; drill SM-2 cards; catch trap options in MCQs; verify hand calculations in sandboxes; backup/restore progress JSON. |
-| **P2. Instructor & Academic Demonstrator** | Course lecturers, TAs, seminar presenters | Lecture hall projector (`>=1280px`) or tablet | Present a clean Precision Broadsheet desktop workbench; demonstrate interactive option payoff/Greek curves, Contango/Backwardation curves, and CCP waterfall mechanics with zero network failure risk. |
-| **P3. Open-Source Contributor & Quant Educator** | GitHub developers, curriculum maintainers | Local IDE, PRs, Vitest/CI | Fork/extend typed curriculum data (`src/data/`), verify financial math invariants with unit tests, and build custom derivatives study decks. |
-| **P4. Future Mini Program End-User** | Mobile-first self-study learners | WeChat Mini Program (`<480px`) | Consume the exact same flashcards, quizzes, and calculators with native storage persistence (`wx.*`) and optional cloud sync. |
+| **P1. University Student (Daily Study & Regulation Lookup)** | Mobile (`390×844` WeChat / Safari / Chrome) & Desktop library study | Drill course KPs/SM-2/quizzes before exams; check in 10 seconds whether they qualify for a scholarship, makeup exam, or major transfer; tick off required application documents; search `/` across all courses and rules at once. | Finds exact rule + proves it against original clause in `< 15s`; zero mobile overflow or login barrier. |
+| **P2. Educator / Counselor / Demo Presenter** | Desktop projector (`>=1280px`) or tablet in meetings & classrooms | Demonstrate how static course slides and student handbooks transform into interactive visual workbenches; upload a `.docx`/`.pdf` or Agent `.findeck.json` pack live; switch Light/Dark themes and `中文/双语/EN` cleanly; keep internal materials locked behind an 8+ char passcode. | Zero network crash during live demo; immediate broadsheet credibility; clear separation of public demo vs. private docs. |
+| **P3. Open-Source Contributor & AI-Agent Power User** | GitHub / Local IDE + AI Agent (`pdf2md`, Gemini, Claude, etc.) | Feed local PDFs/handbooks to an AI Agent using `docs/AGENT_INGEST_SPEC.md`, generate a `.findeck.json` pack, drop it into FinDeck with optional original PDF attachment, or fork the zero-dependency hexagonal codebase to build domain-specific study hubs. | Passes `typecheck`, `vitest`, `check:compliance`, and strict pack schema validation on first try. |
+| **P4. Future WeChat Mini Program / Taro User** | WeChat Mini Program (`<480px`, restricted JS runtime, 1 MB/key storage) | Reuse the exact same SM-2 scheduler, quantitative kernels, polymorphic analyzers, pack validator, policy checklist state, and unified search engine natively inside WeChat without rewriting business logic. | `src/core/` & `src/data/` import directly with 0 DOM/BOM errors and ES2015 syntax compatibility. |
 
 ---
 
-## 3. MVP Feature Scope
+## 3. MVP Core Capabilities & Module Scope
 
-FinDeck delivers four deeply integrated modules plus cross-cutting workbench capabilities:
+The v3.0 production MVP comprises six cohesive subsystems:
 
-1. **Module 1 — Logic Spine & Structured Knowledge Workbench (`notes`)**
-   - Interactive **4-Stage Core Spine** (`01 No-Arbitrage Pricing` → `02 Risk Transfer` → `03 Credit Isolation` → `04 Extreme Governance`) with one-click deep linking.
-   - **6 Curriculum Modules (`m1`–`m6`) expanded into 12 high-density Knowledge Points (`kp-m1-1` .. `kp-m6-2`)**: bilingual title, `Core Essence` callout, structured comparison matrix, formatted formula block, `Exam Pitfall` warning, bidirectional jumps (`→ Flashcards`, `→ Quiz`), and mastery/bookmark status.
-   - Embedded **Interactive SVG Diagrams**:
-     - *Commodity Term Structure Curve* (Contango vs Backwardation live slider for convenience yield `y` & storage `u`).
-     - *CCP 4-Layer Default Waterfall* (interactive layer inspector showing why `VM` is excluded from the pre-funded default waterfall).
-2. **Module 2 — True SM-2 Spaced Repetition Flashcard Engine (`cards`)**
-   - **24 comprehensive bilingual flashcards** (`c01`–`c24`, 4 per module `m1`–`m6`), each anchored to an exact `kpId`.
-   - True SM-2 scheduling (`easiness >= 1.3`, `intervalDays`, `repetitions`, `lapses`, `dueAt`) with 4 ratings: `Again` (re-queued `+3` cards in active session, resets repetitions), `Hard`, `Good`, `Easy`, displaying live next-interval previews.
-   - Module filter (`all` / `m1`–`m6`), queue mode (`Due Today` / `All Cards` / `Unmastered`), keyboard shortcuts (`Space`/`Enter` flip, `1/2/3/4` rate, `←`/`→` navigate), and jump back to source KP.
-3. **Module 3 — Interactive Quiz & Wrong-Answer Diagnostic Book (`quiz`)**
-   - **24 rigorous bilingual MCQs** (`q01`–`q24`, 4 per module `m1`–`m6`).
-   - Module filter + `Wrong Book` filter + per-module accuracy breakdown.
-   - Instant grading with **distractor-by-distractor trap analysis** (`trapNotes`), visual option locking, and one-click jump back to exact `kpId` with highlight pulse.
-4. **Module 4 — Quantitative Formula Sandboxes & Visualizers (`tools`)**
-   - **5 interactive quantitative sandboxes** with explicit boundary/error validation (`T <= 0`, `σ <= 0`, `F·M <= 0`, `NaN`):
-     1. **Index Futures Beta Adjustment & Cross-Hedge Sandbox**: `N* = (β* - β)·V_A / (F·M)` + minimum-variance hedge ratio `h* = ρ·(σ_S/σ_F)`.
-     2. **FX Interest Rate Parity (IRP) & Covered Interest Arbitrage (CIA) Detector**: Annual vs Continuous compounding, forward points, plus optional market forward quote `F_mkt` to compute exact arbitrage direction & profit in bps.
-     3. **Hedge Fund 2-and-20 + High-Water Mark (HWM) Simulator**: Management fee, hard/soft hurdle mode, prior HWM deficit recovery, itemized fee waterfall.
-     4. **Black-Scholes-Merton (BSM) European Option Pricer + Full Greeks + Put-Call Parity Arbitrage Detector + Interactive SVG Payoff & Value Curve**: Computes `Call`, `Put`, `Delta`, `Gamma`, `Vega`, `Theta`, `Rho`, parity deviation against `c_mkt`/`p_mkt`, and renders a live 21-point SVG payoff vs BSM curve across `[0.5K, 1.5K]`.
-     5. **Futures Margin Call Path Simulator (`IM / MM / VM`) + Interactive SVG Equity Path**: Multi-day settlement scenarios plotting daily equity against `IM` and `MM` lines and computing exact variation deposits required back to `IM`.
-5. **Cross-Cutting Workbench Features**
-   - **Global Instant Search** (`/`): filters KPs, flashcards, and quizzes in real time with direct jump.
-   - **3-Mode Bilingual Switch** (`中文` / `双语` / `EN Terms`), persisted.
-   - **Dual-Theme Precision Broadsheet** (`Archival Paper & Ink` Light / `Deep Slate Trading Desk` Dark), persisted.
-   - **Responsive Desktop Workbench (`>=960px`) & Mobile App Shell (`<960px`)** + SVG Mastery Ring.
-   - **Progress Export / Import (JSON) & Reset**: versioned schema (`schemaVersion: 2`) with strict runtime validation and automatic migration from legacy v1 state.
+1. **Global Navigation Hub & Breadcrumb Shell (`HubView` + `FinDeckApp`)**
+   - Default landing view (`hub`) placed first in desktop sidebar and mobile bottom navigation, paired with a persistent top breadcrumb bar on all sub-views for one-tap return.
+   - **Multi-Dimensional Domain Partitions**: `All`, `Courses (学科复习)`, `Policies (规章制度与办事指南)`, `General (通用资料)`, `Private Passcode Zone (口令私密专区)` with live counts, mastery metrics, and checklist progress.
+   - **Document × Sub-Section Direct-Jump Matrix**: Every document card displays type/format/source/visibility badges, summary preview, and direct-jump buttons to its exact analytical sections (`知识精讲 / SM-2 / 测验 / 沙盒` for courses; `核心红线 / 条件判定树 / 流程清单 / FAQ / 原文条款` for policies).
+   - **Cross-Library Unified Directory Tree & Instant Search (`/`)**: Indexes built-in course KPs/flashcards/quizzes, flagship policy red lines/rules/FAQs/clauses, and all local/cloud documents with deep anchor highlighting.
+2. **Polymorphic Document Decomposition Engine (`src/core/documentPack.ts`, `src/core/materialsAnalyzer.ts`)**
+   - Supports three first-class `docType` profiles:
+     - `course`: Retains the full flagship Bilingual Financial Markets & Derivatives workbench (4-stage spine, 6 modules / 12 KPs + interactive SVGs, 24 SM-2 flashcards, 24 diagnostic MCQs with distractor trap analysis, 5 boundary-guarded quantitative sandboxes) AND supports importing new `course` packs (with custom takeaways, formulas, flashcards, and interactive MCQs).
+     - `policy`: Renders 6 specialized sections — ① Scope & Eligibility, ② Red Lines & Mandatory Rules (`must-not` / `must`), ③ Interactive 10-Second Condition Decision Matrix (`If-Then` filterable by scenario, eligibility, and keyword), ④ Step-by-Step Procedure Timeline + Persistent Interactive Checklist, ⑤ Practical FAQ with Counter-Intuitive Trap Warnings, ⑥ Dual-Pane Original Clause Reader with one-click `clauseAnchor` scroll + pulse highlight.
+     - `general`: Executive summary, clickable outline, key takeaways, extracted formulas/metrics, bilingual glossary, flip-to-test flashcard drafts, and original preview/download.
+3. **Dual Flagship Built-In Showcases (Zero Setup, Zero Institution Leakage)**
+   - **Flagship `course`**: Bilingual Financial Markets, Derivatives & Risk Management (`m1`–`m6`, 12 KPs, 24 SM-2 cards, 24 MCQs, 5 quantitative sandboxes).
+   - **Flagship `policy`**: 100% generic, institution-free *University Academic Status & Scholarship Policy Handbook* (`大学生学籍管理与评奖评优通用规章指南`) featuring 6 red lines, 8 If-Then decision rules, 5 workflow steps, 6 checkable preparation items, 6 practical FAQs, and 12 core anchored original articles (spanning Articles 1–22 across 5 chapters).
+4. **Dual-Channel Ingestion & Agent Collaboration Pipeline**
+   - **Channel A — Agent Document Pack (`.findeck.json` & YAML-Frontmatter `.md`)**: Schema-validated import with prototype-pollution rejection, field caps, optional original file attachment (`.pdf`/`.docx`/`.md`/`.html`/`.txt`), downloadable `.findeck.json` template, and full prompt specification in `docs/AGENT_INGEST_SPEC.md`.
+   - **Channel B — Direct Raw File Upload (`.md` / `.pdf` / `.docx` / `.html` / `.txt`, `<= 15 MB`)**: Zero-cost deterministic client parsing + automatic `docType` classification + editable draft preview before publish.
+   - **Optional Author-Only Cloud AI Assist (`POST /materials/analyze-ai`)**: Strictly gated by `x-admin-token` + rate-limiting inside Supabase Edge Function; gracefully falls back to deterministic local parsing when no server AI key is configured.
+5. **Security-Hardened Dual-Pane Reader & Storage Layer**
+   - Local offline IndexedDB (`LocalIndexedDBMaterialsAdapter`) + deterministic `MemoryMaterialsAdapter` + optional Supabase Free Tier (`SupabaseMaterialsAdapter` + Edge Function v3).
+   - Strict canonical MIME derivation, magic-byte validation, linear-time XSS-safe Markdown renderer, zero-script/zero-network `sandbox=""` HTML CSP preview, and iOS/WeChat PDF fallback controls.
+6. **Precision Broadsheet Dual-Theme UI (`tokens.css` / `layout.css` / `components.css`)**
+   - Warm Archival Paper (Light) and Deep Slate Trading Desk (Dark), zero external CDN fonts, zero horizontal overflow across Desktop (`1440×900`) and Mobile (`390×844`).
 
 ---
 
-## 4. Explicit Non-Goals (What NOT to Build in v1)
+## 4. Explicit Non-Goals (What NOT to Build Now)
 
-1. **No Custom Backend / Auth / Database**: Eliminates server ops, login friction, latency, and PII exposure. Cloud sync is modeled strictly as an optional `SyncRepository` TypeScript port for v2.
-2. **No Runtime LLM / External API Dependency**: Zero external network calls (not even CDN fonts or analytics). Guarantees classroom/offline determinism and zero token cost.
-3. **No Heavy SPA Framework or Charting Megabundles**: Avoid Next.js, Redux, Tailwind runtime bloat, or Chart.js/ECharts (>200 KB). Vanilla TypeScript + modular CSS tokens + custom inline SVG delivers `<80 KB` gzipped bundles and full Mini Program core portability.
-4. **No Monetization or Institutional Portals in Public Repo**: Public repository and site remain 100% open-source and free for personal study; private institutional deployments are handled separately by the author.
-5. **No Social Feeds / Comments / Real-Time Market Tickers**: Out of scope for a deterministic exam & quantitative intuition workbench.
-6. **No Compiled Mini Program Build Target (`dist/mp`) in v1**: Instead of maintaining dual WXML/Taro build pipelines prematurely, enforce strict DOM-free isolation in `src/core/`, `src/data/`, and `src/adapters/` plus a dedicated migration blueprint (`docs/MINI_PROGRAM_MIGRATION.md`).
-
----
-
-## 5. Technical & Product Risks + Engineering Mitigations
-
-| Risk | Severity | Exact Engineering Mitigation |
-| :--- | :--- | :--- |
-| **`localStorage` corruption, private-mode quota failure, or v1→v2 schema drift** | High | Wrap all reads/writes in `SafeStorage` / `WebLocalStorageAdapter`; version state with `schemaVersion: 2`; validate every parsed field via `parseAndMigrateProgress()` with automatic v1 migration and safe default fallback; provide JSON Export/Import backup. |
-| **Floating-point & domain boundary errors (`T=0`, `σ<=0`, `F*M=0`, `NaN`, `Infinity`)** | High | Pure guards in `src/core/finance.ts` returning typed `{ ok: true, data } \| { ok: false, error }`; `T=0` in BSM evaluates exact intrinsic value `max(S-K, 0)` / `max(K-S, 0)`; normal CDF `Φ(x)` uses Abramowitz-Stegun (`|err| < 7.5e-8`); explicit division-by-zero guards in `N*` and `IRP`. |
-| **XSS or DOM injection from search/import/template strings** | High | Never pass unescaped user input (`searchQuery`, imported JSON, calculator strings) to `innerHTML`; build dynamic text via `textContent` or strict `escapeHtml()`; zero inline `onclick` attributes. |
-| **Mobile viewport horizontal overflow, `100dvh` jump, bottom-nav occlusion** | Medium | Use `min-height: 100dvh`, `padding-bottom: calc(88px + env(safe-area-inset-bottom))`, `min-width: 0` on CSS grid children, responsive SVG `viewBox` (`width: 100%; height: auto`), and automated headless browser assertions (`scrollWidth <= innerWidth`). |
-| **SM-2 queue deadlocks (empty due list, rating boundary, filter mutation mid-session)** | Medium | Deterministic state transitions in `src/core/sm2.ts`; clamp `easiness >= 1.3`; handle empty queue with completion screen & "Review All" CTA; unit-test every rating path. |
-| **Offline / restricted-network font & SVG failure** | Medium | Zero external CDNs; curated system CJK + serif + monospace stacks; 100% inline SVG icons and charts. |
-| **Accidental secret, PII, or compliance leaks in OSS commits** | Critical | Dedicated `scripts/check-compliance.mjs` gate checking generic OSS hygiene rules (secrets/keys, private keys, emails/phones, local paths, external CDNs) plus runtime-only `FINDECK_COMPLIANCE_BLOCKLIST` / `FINDECK_COMPLIANCE_BLOCKLIST_FILE` support. |
+| Excluded Feature | Why Building It Now Hurts the Product |
+| :--- | :--- |
+| **Public Unauthenticated "Ask AI" Chatbot on Every Page** | Invites instant quota exhaustion/DDoS, introduces non-deterministic policy hallucinations (high liability for student deadlines), requires mandatory server billing, and breaks offline classroom demos. |
+| **Multi-Tenant User Accounts, OAuth, Roles & RBAC Dashboard** | Massive auth/session maintenance overhead and GDPR/PII compliance liability for individual learners who only need instant read access or a simple passcode for private class materials. |
+| **Heavy Frontend Frameworks / Rich Text WYSIWYG / PDF.js Mega-Bundles** | Bloats bundle size from `<100 KB` gzipped to `>1.5 MB`, degrades mobile cold start on campus networks, and destroys clean Hexagonal isolation needed for WeChat Mini Program porting. |
+| **In-Browser OCR / Tesseract.wasm for Scanned PDFs** | Downloads 15–30 MB WASM + CJK language weights on mobile data, freezes low-end phones, and delivers inferior accuracy compared to local Agent preprocessing (`pdf2md` / multimodal LLM → `.findeck.json`). |
+| **Real-Time Collaborative Editing, Comments, or Social Feeds** | Distracts from authoritative curriculum/policy reference fidelity, requires moderation/anti-spam infrastructure, and forces persistent WebSocket servers. |
+| **Commercial Paywalls, License Servers, or Institution-Specific Branding in OSS Repo** | Violates the public open-source free-for-individuals boundary; institutional customization belongs strictly in private deployments outside the public repository. |
 
 ---
 
-## 6. System Decomposition
+## 5. Comprehensive Technical, Security & UX Risk Matrix
 
-### 6.1 Hexagonal / Core-Adapter Directory Architecture
+| Risk Domain | Threat / Failure Mode | Severity | Concrete Engineering Mitigation |
+| :--- | :--- | :--- | :--- |
+| **Multi-Format Parsing XSS & Script Execution** | Malicious `<script>`, `javascript:`, SVG event handlers, or active HTML uploaded as `.md`, `.html`, or `.findeck.json` executes on the GitHub Pages or Supabase origin. | **Critical** | Pure-TS `renderSafeMarkdown()` escapes all raw HTML and whitelists only `http(s):` / `#anchor` hrefs; HTML previews render strictly inside `<iframe sandbox="" referrerpolicy="no-referrer">` with injected `CSP: default-src 'none'; style-src 'unsafe-inline'; img-src data:;`; cloud `/file` serves HTML as `text/plain` + `Content-Disposition: attachment` + `CSP: default-src 'none'; sandbox`; downloads force `application/octet-stream`. |
+| **DOCX / PDF Decompression & Zip-Bomb DoS** | Crafted `.docx` (ZIP) or `.pdf` (`/FlateDecode`) expands 50 KB into 2 GB, crashing browser tab or draining Edge Function memory; ZIP64 sentinels or regex ReDoS freeze UI thread. | **Critical** | Hard `15 MB` upload cap + `20 MB` `MAX_DECOMPRESSED_BYTES` streaming cap enforced inside `inflate` and ZIP Central Directory header checks; ZIP64 sentinels rejected cleanly; linear-time HTML comment/tag strippers (zero catastrophic backtracking); PDF object stream lookback bounded to `480` bytes & max `160` content streams. |
+| **Prototype Pollution via `.findeck.json` or Progress Import** | Crafted JSON containing `__proto__`, `constructor`, or `prototype` keys pollutes `Object.prototype` during pack ingestion or backup restore. | **High** | Explicit `FORBIDDEN_KEYS` guards in both `src/core/documentPack.ts` and `src/core/progress.ts`; strict allowlist reconstruction of every nested object (never `Object.assign` untrusted JSON onto prototypes). |
+| **Cloud AI Endpoint Quota Drain & API Key Leakage** | Attackers discover `/materials/analyze-ai` and drain author's LLM budget, or client bundle leaks API keys, or SSRF targets internal metadata IPs via config URL. | **Critical** | `POST /materials/analyze-ai` requires constant-time verified `FINDECK_ADMIN_SECRET` (`x-admin-token`) + atomic Postgres quota RPC (`findeck_consume_rate_limit`) enforced both per-IP and globally (fail-closed on DB error); LLM keys exist **only** in Supabase Server Secrets (`FINDECK_AI_API_KEY`, never `VITE_*`); server validates HTTPS public hostnames, disables redirects (`redirect: 'error'`), caps input (`24,000` chars) & upstream stream response (`256 KB`), and returns graceful `{ aiAvailable: false, fallback: true }` when unconfigured. |
+| **Private Policy / Handout Unauthorized Leakage & Brute-Force** | Weak 4-digit passcodes guessed via automated script; direct Supabase REST/Storage URL bypasses Edge Function; stale `adminToken` leaked via `localStorage` or unverified URL. | **Critical** | Private Storage bucket (`public = false`) + forced Postgres RLS deny-all (drops any stale policies + `REVOKE ALL` from `anon`/`authenticated`); `>= 8`-char passcodes hashed with PBKDF2-SHA256 (`100,000` iterations, random 16B salt + required server pepper, fail-closed if unconfigured); atomic Postgres RPC locks offending IPs for 15 min after 10 failures; `adminToken` and `activePasscode` stay strictly in volatile JS memory and neither is sent during initial unverified URL probe. |
+| **Mobile Performance & Large Payload Jank** | Fetching 50 documents with full `120 KB` raw text on mobile cellular stalls rendering; >2 MB inline HTML iframe freezes WebView; unbounded blob URLs leak memory. | **High** | Cloud list `GET /materials?limit=50` omits `raw_text` and hydrates on demand via `GET /materials/:id`; inline HTML preview capped at `2 MB`; monotonic sequence guards (`refreshSeq`, `previewSeq`, `detailSeq`) cancel stale async renders; `URL.revokeObjectURL()` runs on view switch and `dispose()`. |
+| **iOS Safari & WeChat WebView Compatibility** | Inline PDF `<iframe>` shows only page 1 on iOS Safari; `window.open()` after `await` gets popup-blocked; `100dvh` toolbar resize causes bottom-nav overlap; older WebViews lack ES2018 lookbehind/Unicode property regexes. | **Medium** | Synchronous `<a target="_blank" rel="noopener noreferrer">` fullscreen PDF link + explicit Download CTA + iOS/WeChat notice; `padding-bottom: calc(88px + env(safe-area-inset-bottom))`; `src/core/` & `src/data/` strictly avoid ES2018 regex lookbehind (`(?<=)`) and `\p{}` escapes. |
+| **Mini Program Portability Drift** | A contributor accidentally references `window`, `document`, `HTMLElement`, or `localStorage` inside `src/core/` or `src/data/`. | **Medium** | Automated Vitest portability invariant (`tests/integration/acceptance.test.ts`) statically scans every file under `src/core/`, `src/data/`, and `src/adapters/sync.ts` and fails CI on any browser-global reference. |
 
-```text
-findeck/
-├── index.html
-├── package.json
-├── tsconfig.json
-├── vite.config.ts
-├── vitest.config.ts
-├── LICENSE                          # MIT
-├── README.md                        # Bilingual OSS showcase + setup + license boundary
-├── docs/
-│   ├── ARCHITECTURE.md              # This document
-│   ├── MINI_PROGRAM_MIGRATION.md    # WeChat Mini Program / Taro adapter guide
-│   └── CONTRIBUTING.md
-├── scripts/
-│   ├── check-compliance.mjs         # Automated OSS hygiene & leak scanner
-│   └── verify-browser.mjs           # Headless Chromium/Edge desktop + mobile E2E check
-├── src/
-│   ├── core/                        # 100% DOM-FREE pure TypeScript domain kernels
-│   │   ├── sm2.ts                   # True SM-2 scheduler + session queue engine
-│   │   ├── finance.ts               # Beta hedge, IRP/CIA, 2-and-20 HWM, BSM + Greeks + Parity, Margin Path
-│   │   ├── quiz.ts                  # Grading, wrong-book, per-module analytics
-│   │   ├── search.ts                # Unified search across KPs, flashcards, quizzes
-│   │   └── progress.ts              # Schema v2 validator, v1 migrator, JSON export/import
-│   ├── data/                        # Typed bilingual curriculum repository (0 DOM refs)
-│   │   ├── types.ts                 # Shared domain types
-│   │   ├── modules.ts               # 6 module definitions + 4-stage macro spine
-│   │   ├── knowledgePoints.ts       # 12 structured KPs (m1-m6)
-│   │   ├── flashcards.ts            # 24 SM-2 flashcards (c01-c24)
-│   │   └── quizzes.ts               # 24 MCQs with distractor trap notes (q01-q24)
-│   ├── adapters/                    # Platform I/O ports & implementations
-│   │   ├── storage.ts               # StorageAdapter + WebLocalStorageAdapter + MemoryStorageAdapter
-│   │   └── sync.ts                  # Future v2 SyncRepository port (NoopSyncRepository in v1)
-│   ├── ui/                          # Web presentation layer (only layer touching window/document)
-│   │   ├── dom.ts                   # Safe DOM helpers, escapeHtml, pulse highlight
-│   │   ├── store.ts                 # Reactive UI store backed by core + StorageAdapter
-│   │   ├── svgCharts.ts             # Pure SVG generators: MasteryRing, TermStructure, Waterfall, BsmPayoff, MarginPath
-│   │   ├── views/
-│   │   │   ├── NotesView.ts         # Spine + module filter + 12 KPs + embedded diagrams
-│   │   │   ├── FlashcardsView.ts    # SM-2 deck + keyboard controls + interval previews
-│   │   │   ├── QuizView.ts          # 24 MCQs + wrong-book + module score breakdown
-│   │   │   └── ToolsView.ts         # 5 quantitative sandboxes + JSON backup footer
-│   │   └── App.ts                   # Desktop Workbench + Mobile App Shell + Global Search + Theme/Lang toggles
-│   ├── styles/
-│   │   ├── tokens.css               # Light/Dark editorial broadsheet design tokens
-│   │   ├── layout.css               # Responsive Workbench (>=960px) & Mobile Shell (<960px)
-│   │   └── components.css           # Cards, tables, SM-2 deck, quiz options, sandboxes, SVG charts
-│   └── main.ts                      # Entrypoint wiring WebLocalStorageAdapter -> App
-└── tests/
-    └── unit/
-        ├── sm2.test.ts
-        ├── finance.test.ts
-        ├── quiz.test.ts
-        ├── progress.test.ts
-        └── curriculum.test.ts
+---
+
+## 6. System Decomposition & Interface Architecture
+
+### 6.1 Hexagonal Architecture Diagram
+
+```mermaid
+flowchart TB
+  subgraph Ingestion["Intelligence & Authoring Producers (Write-Time)"]
+    AGENT["Local AI Agent (pdf2md / LLM)<br/>Outputs .findeck.json or YAML .md"]
+    RAW["Direct File Upload<br/>.md · .pdf · .docx · .html · .txt"]
+    CLOUDAI["Optional Cloud AI Endpoint<br/>POST /materials/analyze-ai (Admin-Only)"]
+  end
+
+  subgraph Core["100% Pure TypeScript Core (0 DOM · 0 BOM · ES2015-Safe)"]
+    DATA["src/data/<br/>types · materialsTypes · modules · knowledgePoints<br/>flashcards · quizzes · builtinPolicyGuide"]
+    PACK["src/core/documentPack.ts<br/>Pack Schema Validator · Frontmatter Parser · Policy Extractor"]
+    PARSERS["src/core/fileParsers.ts · markdown.ts · materialsAnalyzer.ts<br/>Zip/PDF/HTML/MD Hardened Parsers · DocType Classifier"]
+    ENGINES["src/core/sm2.ts · finance.ts · quiz.ts · search.ts · progress.ts<br/>SM-2 · 5 Quant Kernels · Cross-Library Search · Schema v2"]
+  end
+
+  subgraph Ports["Platform Adapters (src/adapters/)"]
+    STORAGE["StorageAdapter<br/>WebLocalStorage · Memory · Future wx.setStorageSync"]
+    MATREPO["MaterialsRepository<br/>LocalIndexedDB · Memory · SupabaseMaterialsAdapter"]
+    INFLATE["InflateFn<br/>DecompressionStream (Web) · zlib (Node) · Mini Program"]
+  end
+
+  subgraph WebUI["Precision Broadsheet Web UI (src/ui/ + src/styles/)"]
+    HUB["HubView (Navigation Hub)<br/>Domain Partitions · File×Section Matrix · Unified Tree"]
+    COURSEUI["Course Workbench<br/>NotesView · FlashcardsView · QuizView · ToolsView"]
+    DOCUI["Polymorphic Document Reader (MaterialsView)<br/>Policy 6-Panel Engine · Course Pack Quizzes · Dual-Pane Split"]
+    SHELL["FinDeckApp Shell<br/>Sidebar · Top Breadcrumbs · Global Search (/) · Dual Theme"]
+  end
+
+  subgraph Cloud["Optional Supabase Free Tier (cloud/supabase/)"]
+    EDGE["Edge Function: findeck-materials v3<br/>Admin Auth · Salted Passcodes · Atomic Rate-Limit · Optional AI"]
+    DB["Postgres (RLS Deny-All)<br/>findeck_materials · findeck_auth_attempts"]
+    BUCKET["Private Storage Bucket<br/>findeck-materials (<=15MB, Canonical MIME)"]
+  end
+
+  AGENT --> PACK
+  RAW --> PARSERS
+  PARSERS --> PACK
+  CLOUDAI -.-> EDGE
+
+  DATA --> PACK
+  DATA --> ENGINES
+  PACK --> ENGINES
+  ENGINES --> STORAGE
+  ENGINES --> MATREPO
+  PARSERS --> INFLATE
+
+  STORAGE --> SHELL
+  MATREPO --> SHELL
+  SHELL --> HUB
+  SHELL --> COURSEUI
+  SHELL --> DOCUI
+
+  MATREPO -.HTTPS.-> EDGE
+  EDGE --> DB
+  EDGE --> BUCKET
 ```
 
-### 6.2 Core TypeScript Contracts & Ports
+### 6.2 Polymorphic Data Model (`DocumentPack` & `MaterialRecord`)
 
-- **Domain Models (`src/data/types.ts`)**: `KnowledgePoint`, `Flashcard` (plain-text `aZh`/`aEn`), `SM2CardState`, `QuizQuestion`, `UserProgressState` (`schemaVersion: 2`), `StorageAdapter`, and `SyncRepository`.
-- **Pure Kernels (`src/core/`)**:
-  - `finance.ts`: `calcBetaHedge`, `calcIrp`, `calcHedgeFundFee`, `calcBsmOption`, `calcMarginPath` — every function returns `FinanceResult<T>`.
-  - `sm2.ts`: `createInitialCardState`, `rateCard`, `previewIntervals`, `buildSessionQueue`.
-  - `quiz.ts`: `gradeQuizAnswer`, `computeQuizAnalytics`.
-  - `search.ts`: `searchCurriculum`.
-  - `progress.ts`: `createDefaultProgress`, `parseAndMigrateProgress`, `exportProgressJson`, `importProgressJson`.
-- **Platform Adapters (`src/adapters/`)**:
-  - `WebLocalStorageAdapter` wraps `window.localStorage` safely for browsers.
-  - `MemoryStorageAdapter` provides an in-memory map for deterministic unit testing and Mini Program mocks.
-  - `NoopSyncRepository` implements `SyncRepository` in v1; v2 can plug in `HttpSyncRepository` (`GET/PUT /v1/progress`, `GET /v1/decks`) or WeChat CloudBase.
+- **Shared Discriminator**: `DocumentType = 'course' | 'policy' | 'general'`
+- **Built-in vs. User Sources**: `source: 'builtin' | 'local' | 'cloud'`
+- **Unified `MaterialAnalysis` Envelope**:
+  - Common metadata: `docType`, `domainLabel`, `tags`, `summary`, `charCount`, `wordCount`, `estimatedReadMinutes`, `bilingualRatio`, `suggestedModule`, `outline`, `keyPoints`, `formulas`, `pitfalls`, `glossary`, `flashcardDrafts`, `extractionWarning`, `aiEnhanced`.
+  - **`policy` Extension (`PolicyAnalysis`)**:
+    - `scope`: `{ audience, effectiveDate, issuingBody, summary }`
+    - `redLines`: `PolicyRedLine[]` (`severity: 'must-not' | 'must'`, `title`, `detail`, `consequence`, `clauseRef`, `clauseAnchor`)
+    - `decisionRules`: `PolicyDecisionRule[]` (`scenario`, `condition`, `outcome`, `eligibilityTag: 'eligible' | 'conditional' | 'ineligible'`, `exceptions`, `clauseRef`, `clauseAnchor`)
+    - `procedures`: `PolicyProcedureStep[]` (`step`, `title`, `actor`, `deadline`, `action`, `clauseRef`, `clauseAnchor`)
+    - `checklist`: `PolicyChecklistItem[]` (`id`, `label`, `required`, `note`, `clauseRef`)
+    - `faqs`: `PolicyFaqItem[]` (`id`, `question`, `answer`, `trapWarning`, `clauseRef`, `clauseAnchor`)
+    - `clauses`: `PolicyClauseItem[]` (`id`, `clauseNo`, `chapter`, `title`, `body`)
+  - **`course` Extension (`CoursePackQuizItem[]`)**:
+    - Enables imported non-finance course packs to deliver interactive MCQs with instant grading and distractor trap notes alongside takeaways, formulas, and flashcards.
+- **Canonical Agent Exchange Protocol (`FinDeckDocumentPackV1`, `.findeck.json`)**:
+  - Fully specified in [`docs/AGENT_INGEST_SPEC.md`](./AGENT_INGEST_SPEC.md), validated by `parseFinDeckPackJson()` in `src/core/documentPack.ts`.
 
-### 6.3 SM-2 Transition Equations & Legacy v1 Migration
+### 6.3 Frontend Navigation & View Topology
 
-- **Quality Mapping**: `again -> q=1`, `hard -> q=3`, `good -> q=4`, `easy -> q=5`.
-- **Easiness Factor**:
-  `ef' = max(1.3, round4(ef + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))))`
-- **Interval & Status Rules**:
-  - `again`: `repetitions = 0`, `intervalDays = 0`, `lapses += 1`, `dueAt = now` (remains immediately due and re-queued `+3` in active session), `status = 'learning'`.
-  - `hard`: `repetitions = state.repetitions === 0 ? 1 : state.repetitions + 1`, `intervalDays = state.repetitions === 0 ? 1 : (state.repetitions === 1 ? 3 : max(1, round(intervalDays * 1.2)))`, `status = intervalDays >= 6 ? 'mastered' : 'learning'`.
-  - `good`: `repetitions += 1`, `intervalDays = repetitions === 1 ? 1 : (repetitions === 2 ? 6 : round(intervalDays * ef'))`, `status = 'mastered'`.
-  - `easy`: `repetitions += 1`, `intervalDays = repetitions === 1 ? 4 : (repetitions === 2 ? 10 : round(intervalDays * ef' * 1.3))`, `status = 'mastered'`.
-- **Legacy v1 Migration (`frm_bilingual_demo_v1`)**:
-  - Valid card IDs (`c01`–`c24`): `mastered` → `{ ef: 2.5, intervalDays: 6, repetitions: 2, status: 'mastered' }`; `hard` → `{ ef: 2.36, intervalDays: 1, repetitions: 1, lapses: 1, status: 'learning' }`.
-  - Valid quiz IDs (`q01`–`q24`): integer answers in `0..3` migrate to `quizAnswers`; wrong flags deduplicate into `wrongQuizIds`.
+| Tab / Route | View Class | Purpose | Breadcrumb Context |
+| :--- | :--- | :--- | :--- |
+| `hub` *(Default)* | `HubView` | Global Navigation Hub: domain partitions, `Document × Section` direct-jump matrix, unified cross-library directory tree, Agent pack quick-import. | Root (Hidden) |
+| `notes` | `NotesView` | Flagship Course: 4-stage macro spine, 6 modules / 12 KPs, comparison matrices, interactive SVG diagrams. | `总览导航 / 金融市场与金融产品 / 核心笔记` |
+| `cards` | `FlashcardsView` | Flagship Course: 24 bilingual SM-2 flashcards with live interval previews and keyboard shortcuts. | `总览导航 / 金融市场与金融产品 / SM-2 闪卡` |
+| `quiz` | `QuizView` | Flagship Course: 24 diagnostic MCQs, per-module accuracy, wrong-answer book, jump-to-KP. | `总览导航 / 金融市场与金融产品 / 实战测验` |
+| `tools` | `ToolsView` | Flagship Course: 5 boundary-guarded quantitative sandboxes with SVG curves + JSON progress backup. | `总览导航 / 金融市场与金融产品 / 量化沙盒` |
+| `materials` | `MaterialsView` | Polymorphic Document & Policy Workbench: Flagship Policy Guide + all uploaded/imported `policy` / `course` / `general` docs, 6-panel Policy Engine, interactive decision filter, checklist, dual-pane clause jump, dual-channel uploader, Cloud/Passcode drawers. | `总览导航 / [文体标签] · [当前文档标题]` |
 
-### 6.4 Frontend / Backend Split & Mini Program Portability
+### 6.4 Optional Cloud Backend API Contract (`cloud/supabase/functions/findeck-materials/index.ts`)
 
-- **v1 (Client-First Static App)**: Persists `UserProgressState` via `WebLocalStorageAdapter` under `findeck_progress_v2` (with automatic migration from legacy v1 storage). Zero server required.
-- **v2 (Optional Cloud Sync)**: Implement `SyncRepository` with two REST endpoints (`GET /v1/progress`, `PUT /v1/progress` using `updatedAt` / per-card `lastRatedAt` merge) and optional `GET /v1/decks`.
-- **Mini Program Portability**: Because `src/core/` and `src/data/` are 100% DOM-free, embedding FinDeck into WeChat Mini Program or Taro requires only a ~20-line `MiniProgramStorageAdapter` wrapping `wx.getStorageSync` / `wx.setStorageSync` / `wx.removeStorageSync`. See [`MINI_PROGRAM_MIGRATION.md`](./MINI_PROGRAM_MIGRATION.md).
+| Endpoint | Auth | Behavior |
+| :--- | :--- | :--- |
+| `GET /materials?limit=50&offset=0` | Public / Optional `x-passcode` / Optional `x-admin-token` | Lightweight catalog list (omits `raw_text`, returns `docType` + `analysis_json`); pushes `visibility = 'public'` filter into SQL when unauthenticated. |
+| `GET /materials/:id` | Public / Verified `x-passcode` / `x-admin-token` | Returns full document detail including `raw_text`. |
+| `GET /materials/:id/file` | Public / Verified `x-passcode` / `x-admin-token` | Streams original binary from private bucket with `CSP: default-src 'none'; sandbox`, `nosniff`, and neutral `text/plain` + `attachment` for HTML. |
+| `POST /materials` | **Admin Only** (`x-admin-token`) | Validates file size (`<=15 MB`), canonical MIME, magic bytes (`.pdf`/`.docx`/`.json`), sanitized analysis JSON (`<=128 KB`), and salted+peppered `>=8`-char passcode for private docs. |
+| `PATCH /materials/:id` | **Admin Only** (`x-admin-token`) | Updates title, `docType`, `moduleTag`, `visibility`/passcode, and `analysis_json`. |
+| `DELETE /materials/:id` | **Admin Only** (`x-admin-token`) | Deletes DB row first (returns `404` if missing), then removes storage blob. |
+| `POST /materials/analyze-ai` | **Admin Only** (`x-admin-token` + dedicated rate-limit) | Optional server-side LLM deep decomposition using server-only secrets (`FINDECK_AI_API_URL`, `FINDECK_AI_API_KEY`, `FINDECK_AI_MODEL`); returns `{ ok: false, aiAvailable: false, fallback: true }` gracefully when unconfigured. |
+
+### 6.5 Mini Program Portability Invariant
+
+Every file under `src/core/` and `src/data/` strictly guarantees:
+- **0 DOM references** (`window`, `document`, `HTMLElement`, `localStorage` forbidden and enforced by Vitest).
+- **0 runtime npm dependencies** (`dependencies` absent from `package.json`).
+- **ES2015-safe syntax** (no ES2018 regex lookbehind or Unicode property escapes; portable UTF-8 decoder fallback).
+- Policy checklist persistence flows through the same `StorageAdapter` port (`findeck_policy_checklist_v1`), meaning `wx.getStorageSync` / `wx.setStorageSync` powers both course progress and policy checklists identically.
 
 ---
 
 ## 7. Three Implementation Options Evaluated
 
-1. **Option 1 — Fastest Launch (Single-File Enhanced HTML/CSS/JS)**
-   Expand a monolithic `.html` file in place with inline JS arrays, CSS media queries, and script tags.
-2. **Option 2 — Stable & Extensible (Recommended: Vite + Vanilla TypeScript + Hexagonal Core/Adapter + Vitest + Inline SVG)**
-   Pure TypeScript domain kernels (`src/core/`) + typed curriculum (`src/data/`) + platform ports (`src/adapters/`) + Precision Broadsheet Web UI (`src/ui/`, `src/styles/`) + full Vitest unit suite + headless browser smoke verification + tree-shaken `dist/` static build.
-3. **Option 3 — Low-Cost Solo Dev (Zero-Bundler Native ESM + JSDoc + `node --test`)**
-   Raw `.mjs` ES modules loaded via `<script type="module">` with JSDoc annotations and `node:test`, skipping bundlers.
+### Option A — Fastest Launch (Static Markdown Catalog + Simple Link Cards)
+Keep the existing 5-tab layout, add a static HTML/Markdown landing page linking to pre-rendered `.md` policy articles, and rely only on raw Markdown rendering inside `MaterialsView` without a polymorphic `PolicyAnalysis` schema, interactive decision matrix, or `.findeck.json` Agent ingestion protocol.
+
+### Option B — Stable & Extensible (Recommended: Hexagonal Polymorphic Core + Navigation Hub + Agent Pack Protocol + Optional Supabase Cloud & Gated AI)
+Upgrade `src/data/` and `src/core/` into a pure-TS polymorphic engine (`course` / `policy` / `general`) with a strict `.findeck.json` + YAML-frontmatter `.md` Agent ingestion specification, introduce a top-level `HubView` (domain partitions + `Document × Section` direct-jump matrix + unified directory tree + cross-library `/` search), ship dual flagship showcases (Finance Course + Generic Policy Handbook) with interactive 6-panel Policy UX (red lines, 10-second If-Then filter, timeline + persistent checklist, FAQ, dual-pane clause anchor jump), and harden Supabase Edge Function v3 with optional admin-only `POST /materials/analyze-ai` and graceful zero-cost fallback.
+
+### Option C — Low-Cost Solo Dev (Pure Local Static JSON Bundle, Zero Cloud Backend, Zero Uploader)
+Compile all courses and policies as hand-authored TypeScript files checked directly into `src/data/` and deploy purely on GitHub Pages with no runtime file uploader, no IndexedDB storage, and no Supabase private passcode zone. Updates require a git commit and rebuild every time.
 
 ---
 
-## 8. Option Comparison & Recommended Solution
+## 8. Option Comparison Matrix & Final Recommendation
 
-| Dimension | Option 1: Single HTML | Option 2: Vite + TS Core/Adapter | Option 3: Native ESM + JSDoc |
+| Dimension | Option A: Fastest Launch | Option B: Hexagonal Polymorphic + Hub + Agent Pack *(Recommended)* | Option C: Static-Only Repo |
 | :--- | :--- | :--- | :--- |
-| **Pros** | Zero build config; opens via `file://`. | Strict TypeScript contracts; 100% pure-TS core reusable in Mini Programs; Vitest coverage on all math & SM-2 edges; `<80 KB` gz bundle; OSS-grade repo structure. | No bundler setup; zero `npm` build step; simple mental model. |
-| **Cons** | 3,000+ line monolith; hard to unit-test; impossible to share cleanly with Mini Program; poor contributor ergonomics. | Requires Node/npm install & `vite build` for production bundle. | Weak compile-time safety (JSDoc only); no CSS bundling/minification; `file://` CORS blocks ES module imports without a local server anyway. |
-| **Dev Cycle** | 1–2 days (steep maintenance debt) | 2–3 days (clean modular velocity) | 2 days |
-| **Mini Program Readiness** | Low (DOM-coupled globals) | **Very High** (Drop-in `src/core` + `src/data` + `wx.*` adapter) | Medium (requires TS refactor later) |
-| **OSS Showcase Polish** | Low (single-file demo feel) | **Very High** (CI-ready TS + tests + docs + broadsheet UI) | Medium |
-| **Best-Fit Scenarios** | One-off throwaway prototype | **Production open-source project, classroom showcase & Mini Program foundation** | Quick internal script |
+| **Pros** | Minimal code churn; fastest initial prototype; low cognitive complexity. | Unifies courses, policies, and general docs under one clean schema; Agent `.findeck.json` gives 100x extraction quality at $0 student cost; Navigation Hub & 10s Policy Decision Matrix wow both students and teachers; 100% offline-first + optional Supabase private zone; 100% Mini Program core portability. | Absolute zero cloud setup; tiny attack surface; simple git workflow. |
+| **Cons** | Policies remain flat walls of text (no 10s eligibility tree, no red-line cards, no clause jump); no Agent pack protocol; weak OSS differentiation. | Higher upfront engineering rigor (polymorphic types, schema validators, dual-channel importer, E2E verification across 6 views). | Non-technical teachers/counselors cannot upload new files or lock private handouts without git; fails live upload demos. |
+| **Estimated Dev Cycle** | 1 day | **2–4 days** (cleanly staged, fully tested) | 1.5 days |
+| **Ops & Cost Burden** | Very Low ($0) | **Very Low ($0 on GitHub Pages + Supabase Free Tier)** | Zero ($0) |
+| **Demo & OSS Star Potential** | Low–Medium | **Very High (Flagship dual showcase + Agent protocol + Precision Broadsheet UX)** | Medium |
+| **Mini Program Portability** | Medium | **Very High (100% pure-TS `src/core/` & `src/data/`)** | High |
+| **Best-Fit Scenario** | Temporary internal wiki | **Production daily study/policy tool, live teacher/counselor demo, 2000+ Star OSS flagship & Mini Program core** | Personal static blog |
 
-### Final Decision: **Option 2 (Vite + Vanilla TypeScript + Hexagonal Core/Adapter Architecture)**
+### Final Architectural Decision: **Option B**
 
-Option 2 delivers the exact architectural balance required: zero heavy framework bloat (unlike React/Next.js), compile-time TypeScript & Vitest verification of every financial formula and SM-2 state transition, an editorial Precision Broadsheet interface built for desktop projectors and mobile commuters alike, and immediate drop-in portability to WeChat Mini Programs via `StorageAdapter`.
+Option B directly fulfills all four first-principles invariants simultaneously:
+- **Students** get zero-latency offline access to both rigorous course review (SM-2 + quantitative curves) and 10-second policy verification (red lines + If-Then matrix + checkable paperwork + clause proof).
+- **Teachers & Presenters** get a cohesive Navigation Hub and live file/pack upload with optional private passcode protection.
+- **AI Agents & Open-Source Contributors** get an open, deterministic `.findeck.json` & Frontmatter ingestion specification (`docs/AGENT_INGEST_SPEC.md`) that turns any local document pipeline into an interactive workbench without exposing API keys or burning runtime tokens.
+- **Future Mini Program Engineering** inherits a statically verified, 100% DOM-free TypeScript core ready for drop-in `wx.*` integration.

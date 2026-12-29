@@ -56,6 +56,20 @@ npx supabase secrets set FINDECK_PASSCODE_PEPPER="<YOUR_PASSCODE_PEPPER>"
 npx supabase functions deploy findeck-materials --workdir cloud/supabase --no-verify-jwt
 ```
 
+### Step 3b — Optional Author-Only Cloud AI Deep Decomposition (`POST /materials/analyze-ai`)
+
+FinDeck works at **$0 cost** out of the box using deterministic client parsers and Agent `.findeck.json` packs. If you also want an optional one-click Cloud AI enhancement button when uploading raw `.pdf`/`.docx`/`.md` files as the author:
+
+```bash
+# Server-only secrets (NEVER add these as VITE_* frontend variables)
+npx supabase secrets set FINDECK_AI_API_URL="https://api.openai.com/v1/chat/completions"
+npx supabase secrets set FINDECK_AI_API_KEY="<YOUR_SERVER_ONLY_LLM_KEY>"
+npx supabase secrets set FINDECK_AI_MODEL="gpt-4o-mini"
+```
+
+- **Strict Access Control**: `POST /materials/analyze-ai` rejects every request without a valid constant-time `x-admin-token` (`401`) and enforces persistent per-IP rate limiting (`15` calls / window).
+- **Graceful Fallback**: If these secrets are omitted, the endpoint responds cleanly with `{ ok: false, aiAvailable: false, fallback: true }` and FinDeck keeps your zero-cost deterministic draft without blocking publishing.
+
 > **Security Highlights**:
 > - Private material passcodes require at least **8 characters** and are verified with per-record salted + peppered SHA-256 plus persistent per-IP lockout (`public.findeck_auth_attempts`, 10 failures -> 15 min cooldown).
 > - Original `.html` downloads are always served with `Content-Type: text/plain`, `Content-Disposition: attachment`, and `Content-Security-Policy: default-src 'none'; sandbox` so uploaded HTML never executes on the Supabase origin.
