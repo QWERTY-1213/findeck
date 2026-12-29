@@ -1,0 +1,155 @@
+/* ==========================================================================
+   FinDeck Design Tokens — "Editorial Financial Atelier / Precision Broadsheet"
+   Zero external CDN imports; system editorial serif + geometric sans + tabular mono.
+   ========================================================================== */
+
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  /* Surface hierarchy: Warm Archival Paper */
+  --desk: #eae3d5;
+  --paper: #f7f3ea;
+  --card: #fffdf9;
+  --card-soft: #f2ece0;
+  --card-elevated: #ffffff;
+
+  /* Ink & Borders */
+  --ink: #1d1b18;
+  --ink-2: #4e4840;
+  --muted: #7a7266;
+  --rule: #ddd3c2;
+  --rule-strong: #c5b8a2;
+
+  /* Semantic Accents */
+  --accent: #9a3f25;
+  --accent-soft: rgba(154, 63, 37, 0.1);
+  --accent-ink: #ffffff;
+  --quant: #1b4965;
+  --quant-soft: rgba(27, 73, 101, 0.1);
+  --ok: #256445;
+  --ok-soft: rgba(37, 100, 69, 0.11);
+  --warn: #a86416;
+  --warn-soft: rgba(168, 100, 22, 0.12);
+  --danger: #a62b2b;
+  --danger-soft: rgba(166, 43, 43, 0.11);
+
+  /* Shadows */
+  --shadow-sm: 0 1px 2px rgba(29, 27, 24, 0.05);
+  --shadow-md: 0 8px 24px rgba(29, 27, 24, 0.07), 0 1px 3px rgba(29, 27, 24, 0.04);
+  --shadow-focus: 0 0 0 3px rgba(154, 63, 37, 0.22);
+
+  /* Typography */
+  --font-serif: 'Noto Serif SC', 'Songti SC', 'STSong', 'Source Han Serif SC', Georgia, 'Times New Roman', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+
+  /* Radii & Spacing */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --sidebar-w: 260px;
+  --stage-max: 1120px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surface hierarchy: Deep Slate Trading Desk */
+  --desk: #0c1017;
+  --paper: #121822;
+  --card: #18202d;
+  --card-soft: #1f2938;
+  --card-elevated: #222d3e;
+
+  /* Ink & Borders */
+  --ink: #ece7de;
+  --ink-2: #b9b2a6;
+  --muted: #848d9b;
+  --rule: #2a3546;
+  --rule-strong: #3b495f;
+
+  /* Semantic Accents */
+  --accent: #e07a5f;
+  --accent-soft: rgba(224, 122, 95, 0.14);
+  --accent-ink: #11161f;
+  --quant: #6ea8d8;
+  --quant-soft: rgba(110, 168, 216, 0.14);
+  --ok: #4ea87e;
+  --ok-soft: rgba(78, 168, 126, 0.15);
+  --warn: #e3a857;
+  --warn-soft: rgba(227, 168, 87, 0.15);
+  --danger: #e26464;
+  --danger-soft: rgba(226, 100, 100, 0.15);
+
+  /* Shadows */
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.38), 0 1px 4px rgba(0, 0, 0, 0.24);
+  --shadow-focus: 0 0 0 3px rgba(224, 122, 95, 0.28);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 16px;
+  -webkit-text-size-adjust: 100%;
+  background-color: var(--desk);
+  color: var(--ink);
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--desk);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-serif {
+  font-family: var(--font-serif);
+  letter-spacing: -0.01em;
+}
+
+.mono,
+.tabular,
+code,
+pre {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+img,
+svg {
+  max-width: 100%;
+}
