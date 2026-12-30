@@ -54,7 +54,7 @@ npm test                   # or: npx vitest run
 # 3. Production Vite build
 npm run build
 
-# 4. Static OSS compliance & leak scan
+# 4. Static public-repo compliance & leak scan
 npm run check:compliance   # or: node scripts/check-compliance.mjs
 
 # 5. Headless Chromium/Edge Desktop + Mobile smoke & overflow check
@@ -68,3 +68,11 @@ All checks must pass with zero errors before opening a PR:
 - [ ] `node scripts/check-compliance.mjs` reports zero findings
 - [ ] `node scripts/verify-browser.mjs` passes Desktop (`1440x900`) & Mobile (`390x844`) checks across Light & Dark themes with zero console/runtime errors and zero horizontal overflow
 - [ ] Public docs and UI remain free of institution-specific names, personal PII, secrets, or external CDNs
+
+---
+
+## License & Contributor Grant
+
+FinDeck is distributed publicly under the [PolyForm Noncommercial License 1.0.0](../LICENSE) (see [NOTICE](../NOTICE)).
+
+By submitting a pull request or contribution to this repository, you represent that it is your original work (or that you hold full legal authority to submit it without infringing employer or third-party rights) and grant the repository maintainer (`QWERTY-1213`) a perpetual, worldwide, non-exclusive, royalty-free, irrevocable, sublicensable copyright and patent license to use, modify, redistribute, and relicense your contribution under both the repository's public license and any separate private or commercial licenses. Do not submit third-party proprietary or incompatibly licensed materials. If you do not wish to grant these rights, please do not submit a pull request.

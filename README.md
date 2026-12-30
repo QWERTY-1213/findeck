@@ -9,7 +9,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square)](#architecture)
 [![Zero Runtime Deps](https://img.shields.io/badge/Runtime%20Deps-0-256445?style=flat-square)](#architecture)
 [![Offline First](https://img.shields.io/badge/Offline--First-100%25-1B4965?style=flat-square)](#key-capabilities)
-[![License: MIT](https://img.shields.io/badge/License-MIT-4E4840?style=flat-square)](./LICENSE)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-4E4840?style=flat-square)](./LICENSE)
 
 [Live App](https://qwerty-1213.github.io/findeck/) · [English](#english-overview) · [中文简介](#中文简介) · [Architecture](./docs/ARCHITECTURE.md) · [Redesign Prompt](./docs/REDESIGN_PROMPT.md) · [Agent Ingest Spec](./docs/AGENT_INGEST_SPEC.md) · [Cloud Sync Setup](./docs/CLOUD_SETUP.md) · [Mini Program Guide](./docs/MINI_PROGRAM_MIGRATION.md) · [Contributing](./docs/CONTRIBUTING.md)
 
@@ -128,7 +128,7 @@ npm run dev
 npm run typecheck
 npm test
 
-# 4. Run OSS compliance & leak scanner
+# 4. Run public-repo compliance & leak scanner
 npm run check:compliance
 
 # 5. Build static production bundle (dist/)
@@ -142,13 +142,13 @@ npm run verify:browser
 
 ## Usage & Licensing Boundary | 使用与授权边界
 
-- **Free & Open-Source (MIT License)**: Released under the [MIT License](./LICENSE). Individual learners, educators, and open-source contributors are welcome to study, self-host, fork, and extend FinDeck free of charge.
-- **Private Custom Editions & Services**: Tailored private institutional editions, custom policy packs, or dedicated deployment assistance are handled privately by the author outside this public repository. All public demonstrations are 100% generic and free of any specific institution name.
+- **Source-Available & Free for Permitted Noncommercial Use (PolyForm Noncommercial 1.0.0)**: Released under the [PolyForm Noncommercial License 1.0.0](./LICENSE) (see [NOTICE](./NOTICE)), whose full text controls all permissions and boundaries. Individual learners, researchers, and eligible noncommercial organizations (as defined in the license) may study, self-host, fork, and extend FinDeck free of charge within the permitted scope.
+- **Out-of-Scope & Commercial Licensing**: Uses outside the permitted purposes of the PolyForm Noncommercial License 1.0.0 (which may include commercial deployment, paid redistribution, commercial SaaS hosting, or for-profit training/course bundling depending on entity and purpose under the license text) require separate written authorization from the author. For licensing inquiries or private custom editions, open a non-sensitive inquiry via [GitHub Issues](https://github.com/QWERTY-1213/findeck/issues) or reach the maintainer profile [`QWERTY-1213`](https://github.com/QWERTY-1213) (do not post private/sensitive details publicly). All public demonstrations remain 100% generic and free of any specific institution name.
 
 ---
 
-## Contributing & License | 参与贡献与开源协议
+## Contributing & License | 参与贡献与授权协议
 
-Contributions adding new generic document packs, parser edge-case tests, or visualizers are welcome! See [`docs/CONTRIBUTING.md`](./docs/CONTRIBUTING.md).
+Contributions adding new generic document packs, parser edge-case tests, or visualizers are welcome! See [`docs/CONTRIBUTING.md`](./docs/CONTRIBUTING.md) for contributor license terms.
 
-Licensed under the [MIT License](./LICENSE).
+Licensed under the [PolyForm Noncommercial License 1.0.0](./LICENSE) (see [NOTICE](./NOTICE)). Uses outside the license scope require separate written authorization from the author.

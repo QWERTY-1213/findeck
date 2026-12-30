@@ -704,8 +704,8 @@ export class HubView {
       el('span', {
         text: pickUiText(
           lang,
-          'MIT 开源 · 文档默认保存在本机浏览器，内置示例均已脱敏。',
-          'MIT License · Files stay in your local browser by default; built-in samples are generic.'
+          'PolyForm 非商用 1.0.0 · 遵循协议的非商用学习免费，超出许可范围须另行授权 · 文档默认保存在本机浏览器。',
+          'PolyForm Noncommercial 1.0.0 · Free within permitted noncommercial scope; other uses require authorization · Local-first storage.'
         ),
       })
     );

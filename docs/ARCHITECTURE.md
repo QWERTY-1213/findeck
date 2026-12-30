@@ -26,7 +26,7 @@ Before touching code, every architectural boundary in FinDeck v3.0 is derived fr
    - **Consequence**: The top-level entry must be a **Global Navigation Hub (`Directory Hub`)** that provides domain partitions, a `Document × Sub-Section` direct-jump matrix, a unified cross-library directory tree, live progress indicators, and `/` instant search that lands directly on the exact clause, knowledge point, flashcard, or quiz.
 
 4. **Public Shell vs. Private Content Isolation（公开壳与私有内容隔离）**
-   - An open-source public shell (MIT licensed, hosted on GitHub Pages) must remain 100% free for individual learners, completely free of institution-specific names, proprietary slide decks, internal administrative files, personal PII, or secrets.
+   - A source-available public shell (PolyForm Noncommercial 1.0.0 licensed, hosted on GitHub Pages) must remain 100% free for individual learners and noncommercial use, completely free of institution-specific names, proprietary slide decks, internal administrative files, personal PII, or secrets.
    - Private institutional policies, class-restricted handouts, or custom decks live strictly outside the public repo — either in local browser IndexedDB or in an author-deployed Supabase private bucket protected by RLS deny-all, constant-time admin auth, salted+peppered `>= 8`-char passcodes, and atomic per-IP brute-force lockouts.
 
 ---
@@ -52,7 +52,7 @@ Upgrading from a single-course derivatives review tool to a **Multi-Type Academi
 | :--- | :--- | :--- | :--- |
 | **P1. University Student (Daily Study & Regulation Lookup)** | Mobile (`390×844` WeChat / Safari / Chrome) & Desktop library study | Drill course KPs/SM-2/quizzes before exams; check in 10 seconds whether they qualify for a scholarship, makeup exam, or major transfer; tick off required application documents; search `/` across all courses and rules at once. | Finds exact rule + proves it against original clause in `< 15s`; zero mobile overflow or login barrier. |
 | **P2. Educator / Counselor / Demo Presenter** | Desktop projector (`>=1280px`) or tablet in meetings & classrooms | Demonstrate how static course slides and student handbooks transform into interactive visual workbenches; upload a `.docx`/`.pdf` or Agent `.findeck.json` pack live; switch Light/Dark themes and `中文/双语/EN` cleanly; keep internal materials locked behind an 8+ char passcode. | Zero network crash during live demo; immediate broadsheet credibility; clear separation of public demo vs. private docs. |
-| **P3. Open-Source Contributor & AI-Agent Power User** | GitHub / Local IDE + AI Agent (`pdf2md`, Gemini, Claude, etc.) | Feed local PDFs/handbooks to an AI Agent using `docs/AGENT_INGEST_SPEC.md`, generate a `.findeck.json` pack, drop it into FinDeck with optional original PDF attachment, or fork the zero-dependency hexagonal codebase to build domain-specific study hubs. | Passes `typecheck`, `vitest`, `check:compliance`, and strict pack schema validation on first try. |
+| **P3. Community Contributor & AI-Agent Power User** | GitHub / Local IDE + AI Agent (`pdf2md`, Gemini, Claude, etc.) | Feed local PDFs/handbooks to an AI Agent using `docs/AGENT_INGEST_SPEC.md`, generate a `.findeck.json` pack, drop it into FinDeck with optional original PDF attachment, or fork the zero-dependency hexagonal codebase for noncommercial study hubs. | Passes `typecheck`, `vitest`, `check:compliance`, and strict pack schema validation on first try. |
 | **P4. Future WeChat Mini Program / Taro User** | WeChat Mini Program (`<480px`, restricted JS runtime, 1 MB/key storage) | Reuse the exact same SM-2 scheduler, quantitative kernels, polymorphic analyzers, pack validator, policy checklist state, and unified search engine natively inside WeChat without rewriting business logic. | `src/core/` & `src/data/` import directly with 0 DOM/BOM errors and ES2015 syntax compatibility. |
 
 ---
@@ -95,7 +95,7 @@ The v3.0 production MVP comprises six cohesive subsystems:
 | **Heavy Frontend Frameworks / Rich Text WYSIWYG / PDF.js Mega-Bundles** | Bloats bundle size from `<100 KB` gzipped to `>1.5 MB`, degrades mobile cold start on campus networks, and destroys clean Hexagonal isolation needed for WeChat Mini Program porting. |
 | **In-Browser OCR / Tesseract.wasm for Scanned PDFs** | Downloads 15–30 MB WASM + CJK language weights on mobile data, freezes low-end phones, and delivers inferior accuracy compared to local Agent preprocessing (`pdf2md` / multimodal LLM → `.findeck.json`). |
 | **Real-Time Collaborative Editing, Comments, or Social Feeds** | Distracts from authoritative curriculum/policy reference fidelity, requires moderation/anti-spam infrastructure, and forces persistent WebSocket servers. |
-| **Commercial Paywalls, License Servers, or Institution-Specific Branding in OSS Repo** | Violates the public open-source free-for-individuals boundary; institutional customization belongs strictly in private deployments outside the public repository. |
+| **Commercial Paywalls, License Servers, or Institution-Specific Branding in Public Repo** | Violates the public noncommercial free-for-individuals boundary; commercial licensing and institutional customization belong strictly in private deployments outside the public repository. |
 
 ---
 
@@ -245,19 +245,19 @@ Compile all courses and policies as hand-authored TypeScript files checked direc
 | Dimension | Option A: Fastest Launch | Option B: Hexagonal Polymorphic + Hub + Agent Pack *(Recommended)* | Option C: Static-Only Repo |
 | :--- | :--- | :--- | :--- |
 | **Pros** | Minimal code churn; fastest initial prototype; low cognitive complexity. | Unifies courses, policies, and general docs under one clean schema; Agent `.findeck.json` gives 100x extraction quality at $0 student cost; Navigation Hub & 10s Policy Decision Matrix wow both students and teachers; 100% offline-first + optional Supabase private zone; 100% Mini Program core portability. | Absolute zero cloud setup; tiny attack surface; simple git workflow. |
-| **Cons** | Policies remain flat walls of text (no 10s eligibility tree, no red-line cards, no clause jump); no Agent pack protocol; weak OSS differentiation. | Higher upfront engineering rigor (polymorphic types, schema validators, dual-channel importer, E2E verification across 6 views). | Non-technical teachers/counselors cannot upload new files or lock private handouts without git; fails live upload demos. |
+| **Cons** | Policies remain flat walls of text (no 10s eligibility tree, no red-line cards, no clause jump); no Agent pack protocol; weak public-repo differentiation. | Higher upfront engineering rigor (polymorphic types, schema validators, dual-channel importer, E2E verification across 6 views). | Non-technical teachers/counselors cannot upload new files or lock private handouts without git; fails live upload demos. |
 | **Estimated Dev Cycle** | 1 day | **2–4 days** (cleanly staged, fully tested) | 1.5 days |
 | **Ops & Cost Burden** | Very Low ($0) | **Very Low ($0 on GitHub Pages + Supabase Free Tier)** | Zero ($0) |
-| **Demo & OSS Star Potential** | Low–Medium | **Very High (Flagship dual showcase + Agent protocol + Precision Broadsheet UX)** | Medium |
+| **Demo & Community Star Potential** | Low–Medium | **Very High (Flagship dual showcase + Agent protocol + Precision Broadsheet UX)** | Medium |
 | **Mini Program Portability** | Medium | **Very High (100% pure-TS `src/core/` & `src/data/`)** | High |
-| **Best-Fit Scenario** | Temporary internal wiki | **Production daily study/policy tool, live teacher/counselor demo, 2000+ Star OSS flagship & Mini Program core** | Personal static blog |
+| **Best-Fit Scenario** | Temporary internal wiki | **Production daily study/policy tool, live teacher/counselor demo, flagship source-available showcase & Mini Program core** | Personal static blog |
 
 ### Final Architectural Decision: **Option B**
 
 Option B directly fulfills all four first-principles invariants simultaneously:
 - **Students** get zero-latency offline access to both rigorous course review (SM-2 + quantitative curves) and 10-second policy verification (red lines + If-Then matrix + checkable paperwork + clause proof).
 - **Teachers & Presenters** get a cohesive Navigation Hub and live file/pack upload with optional private passcode protection.
-- **AI Agents & Open-Source Contributors** get an open, deterministic `.findeck.json` & Frontmatter ingestion specification (`docs/AGENT_INGEST_SPEC.md`) that turns any local document pipeline into an interactive workbench without exposing API keys or burning runtime tokens.
+- **AI Agents & Community Contributors** get an open, deterministic `.findeck.json` & Frontmatter ingestion specification (`docs/AGENT_INGEST_SPEC.md`) that turns any local document pipeline into an interactive workbench without exposing API keys or burning runtime tokens.
 - **Future Mini Program Engineering** inherits a statically verified, 100% DOM-free TypeScript core ready for drop-in `wx.*` integration.
 
 ---

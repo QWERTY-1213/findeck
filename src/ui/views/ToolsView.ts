@@ -1112,8 +1112,8 @@ export class ToolsView {
       el('strong', {
         text: pickLangText(
           lang,
-          'FinDeck · 开源双语金融与衍生品交互工作台 (MIT License)',
-          'FinDeck · Open-Source Bilingual Quantitative Finance Workbench (MIT License)'
+          'FinDeck · 双语金融与衍生品交互工作台 (PolyForm Noncommercial 1.0.0)',
+          'FinDeck · Bilingual Quantitative Finance Workbench (PolyForm Noncommercial 1.0.0)'
         ),
       })
     );
@@ -1121,8 +1121,8 @@ export class ToolsView {
       el('span', {
         text: pickLangText(
           lang,
-          '离线声明：本应用为 100% 纯前端零 API 离线架构，所有计算与 SM-2 数据仅保存在浏览器本地 localStorage，不依赖外部 CDN 或远程服务器。个人学习完全免费；机构定制或教学部署授权事宜由作者私下对接处理。',
-          'Offline & Licensing Notice: 100% zero-API offline client execution via localStorage with zero external CDNs. Free for personal learning; institutional licensing is handled privately by the author.'
+          '离线与授权声明：本应用为 100% 纯前端零 API 离线架构，所有计算与 SM-2 数据仅保存在浏览器本地 localStorage，不依赖外部 CDN 或远程服务器。使用须以仓库内 PolyForm Noncommercial 1.0.0 协议全文为准；超出其许可范围的使用或定制授权，请通过 GitHub (QWERTY-1213) 另行书面约定。',
+          'Offline & Licensing Notice: 100% zero-API offline client execution via localStorage with zero external CDNs. All use is governed by the full PolyForm Noncommercial License 1.0.0 in this repository; uses outside its permitted scope require separate written authorization via GitHub (QWERTY-1213).'
         ),
       })
     );

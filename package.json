@@ -3,7 +3,7 @@
   "version": "3.2.0",
   "description": "Polymorphic academic document decomposition and interactive knowledge workbench for university courses, policies, and handbooks",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
