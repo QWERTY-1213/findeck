@@ -164,6 +164,7 @@ class CdpClient {
     this.pending = new Map();
     this.consoleErrors = [];
     this.exceptions = [];
+    this.externalRequests = [];
     this.loadWaiters = [];
 
     this.ws.addEventListener('message', (event) => {
@@ -181,7 +182,19 @@ class CdpClient {
         return;
       }
 
-      if (msg.method === 'Runtime.exceptionThrown') {
+      if (msg.method === 'Network.requestWillBeSent') {
+        const url = String(msg.params?.request?.url || '');
+        if (
+          url &&
+          !url.startsWith('http://127.0.0.1:') &&
+          !url.startsWith('http://localhost:') &&
+          !url.startsWith('blob:') &&
+          !url.startsWith('data:') &&
+          !url.startsWith('about:')
+        ) {
+          this.externalRequests.push(url);
+        }
+      } else if (msg.method === 'Runtime.exceptionThrown') {
         const desc =
           msg.params?.exceptionDetails?.exception?.description ||
           msg.params?.exceptionDetails?.text ||
@@ -271,6 +284,7 @@ class CdpClient {
 
 async function runBrowserSuite(cdp, baseUrl, shotDir) {
   await cdp.send('Page.enable');
+  await cdp.send('Network.enable');
   await cdp.send('Runtime.enable');
   await cdp.send('Log.enable');
 
@@ -281,27 +295,56 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     await new Promise((r) => setTimeout(r, 180));
   `;
 
-  // 1. Desktop (1440x900) Light Mode — Navigation Hub Landing
+  // 1. Desktop (1440x900) Light Mode — Navigation Hub Landing (Wave 0 Density & Single-Search Gates)
   await cdp.setViewport(1440, 900, false);
   await cdp.navigate(baseUrl);
 
   const boot = await cdp.evaluate(`
     const root = document.getElementById('app') || document.body;
     const text = (root.innerText || '').trim();
+    const isVisible = (el) => {
+      if (!el) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const visibleSearchInputs = Array.from(document.querySelectorAll('input[type="search"]')).filter(isVisible).length;
+    const cards = Array.from(document.querySelectorAll('[data-hub-card]'));
+    const maxCardButtons = cards.reduce((mx, c) => Math.max(mx, c.querySelectorAll('.hub-jump-btn').length), 0);
+    const maxCardPills = cards.reduce((mx, c) => Math.max(mx, c.querySelectorAll('.hub-subtle-pill').length), 0);
+    const summaryClampOk = Array.from(document.querySelectorAll('.hub-doc-summary')).every((el) => {
+      const st = window.getComputedStyle(el);
+      const lh = Number.parseFloat(st.lineHeight) || 22;
+      const h = el.getBoundingClientRect().height;
+      return h <= lh * 1.65;
+    });
     return {
       readyState: document.readyState,
       textLen: text.length,
+      defaultLang: document.documentElement.lang,
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
       svgCount: document.querySelectorAll('svg').length,
+      visibleSearchInputs,
+      maxCardButtons,
+      maxCardPills,
+      summaryClampOk,
       hasHubHero: Boolean(document.querySelector('[data-hub-section="hero"]')),
+      hasMatrix: Boolean(document.querySelector('[data-hub-section="matrix"]')),
+      hasTree: Boolean(document.querySelector('[data-hub-section="directory-tree"]')),
       hasCourseCard: Boolean(document.querySelector('[data-hub-card="builtin-course-finance"]')),
       hasPolicyCard: Boolean(document.querySelector('[data-hub-card="builtin-policy-academic-guide"]')),
-      hasTree: Boolean(document.querySelector('[data-hub-section="directory-tree"]')),
     };
   `);
   assert(boot.textLen > 200, `App rendered empty content (len=${boot.textLen})`);
-  assert(boot.hasHubHero && boot.hasCourseCard && boot.hasPolicyCard && boot.hasTree,
+  assert(boot.defaultLang === 'zh-CN', `Wave 0 default language gate failed: expected zh-CN, got ${boot.defaultLang}`);
+  assert(boot.summaryClampOk, 'Wave 0 card summary 1-line clamp gate failed');
+  assert(boot.visibleSearchInputs === 1, `Wave 0 gate failed: expected exactly 1 visible search input on Hub, got ${boot.visibleSearchInputs}`);
+  assert(boot.hasMatrix && !boot.hasTree, `Wave 0 gate failed: Hub Cards and Directory Tree must be mutually exclusive (hasMatrix=${boot.hasMatrix}, hasTree=${boot.hasTree})`);
+  assert(boot.maxCardButtons <= 2 && boot.maxCardPills <= 2, `Wave 0 card density gate failed: maxButtons=${boot.maxCardButtons}, maxPills=${boot.maxCardPills}`);
+  assert(
+    boot.hasHubHero && boot.hasCourseCard && boot.hasPolicyCard,
     `Navigation Hub missing expected flagship sections: ${JSON.stringify(boot)}`
   );
   assert(
@@ -313,7 +356,36 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   const desktopHubLightShot = path.join(shotDir, 'desktop-hub-light.png');
   await cdp.screenshot(desktopHubLightShot);
 
-  // 1b. v3.1 Homepage Directory Search (live filtering, zero focus loss, <mark> highlight across cards & directory tree)
+  // 1b. Switch to Directory Tree view via Segmented Switch -> verify mutual exclusivity & visibleSearchInputs === 1
+  const treeSwitchCheck = await cdp.evaluate(`
+    const treeTab = document.querySelector('[data-hub-view-mode="tree"]');
+    if (!treeTab) return { ok: false, reason: 'Tree segmented switch missing' };
+    treeTab.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const isVisible = (el) => {
+      if (!el) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const visibleSearchInputs = Array.from(document.querySelectorAll('input[type="search"]')).filter(isVisible).length;
+    const hasMatrix = Boolean(document.querySelector('[data-hub-section="matrix"]'));
+    const hasTree = Boolean(document.querySelector('[data-hub-section="directory-tree"]'));
+    return { ok: visibleSearchInputs === 1 && !hasMatrix && hasTree, visibleSearchInputs, hasMatrix, hasTree };
+  `);
+  assert(treeSwitchCheck.ok, `Wave 0 Hub Tree mode gate failed: ${JSON.stringify(treeSwitchCheck)}`);
+
+  const desktopTreeLightShot = path.join(shotDir, 'desktop-tree-light.png');
+  await cdp.screenshot(desktopTreeLightShot);
+
+  // Switch back to Cards view
+  await cdp.evaluate(`
+    document.querySelector('[data-hub-view-mode="cards"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+  `);
+
+  // 1c. Homepage Directory Search (live filtering, zero focus loss, <mark> highlight)
   const hubDirSearch = await cdp.evaluate(`
     const dirInput = document.querySelector('input[data-search="hub-directory"]');
     if (!dirInput) return { ok: false, reason: 'Hub directory search input missing' };
@@ -371,12 +443,6 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   `);
   assert(hubMultiSearch.ok, `Hub multi-token & domain-filtered stat failed: ${JSON.stringify(hubMultiSearch)}`);
 
-  // Scroll to capture Directory Tree screenshot
-  await cdp.evaluate(`document.querySelector('[data-hub-section="directory-tree"]')?.scrollIntoView({ block: 'start' }); await new Promise((r) => setTimeout(r, 150));`);
-  const desktopTreeLightShot = path.join(shotDir, 'desktop-tree-light.png');
-  await cdp.screenshot(desktopTreeLightShot);
-  await cdp.evaluate(`window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 100));`);
-
   // 2. Theme Toggle -> Dark Mode on Hub
   const themeResult = await cdp.evaluate(`
     const btn = document.querySelector('[data-action="toggle-theme"]');
@@ -423,9 +489,9 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     polFilter.click();
     await new Promise((r) => setTimeout(r, 150));
 
-    const jumpDecisions = document.querySelector('[data-hub-jump="builtin-policy-academic-guide:policy-decisions"]');
-    if (!jumpDecisions) return { ok: false, reason: 'Policy direct jump button missing' };
-    jumpDecisions.click();
+    const jumpPolicy = document.querySelector('[data-hub-jump="builtin-policy-academic-guide:policy-redlines"]');
+    if (!jumpPolicy) return { ok: false, reason: 'Policy direct jump button missing' };
+    jumpPolicy.click();
     await new Promise((r) => setTimeout(r, 250));
 
     const hasRedlines = Boolean(document.getElementById('policy-redlines'));
@@ -552,7 +618,8 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   `);
   assert(breadcrumbBack.ok, `Breadcrumb return to Hub failed: ${JSON.stringify(breadcrumbBack)}`);
 
-  // 5. Global Cross-Library Search (`BSM` for course + `缓考` for policy)
+  // 5. Global Cross-Library Search on sub-view (`BSM` for course + `缓考` for policy)
+  await cdp.evaluate(switchTabScript('notes'));
   const searchCheck = await cdp.evaluate(`
     const input = document.querySelector('input[data-search="global"]');
     if (!input) return { ok: false, reason: 'Search input missing' };
@@ -574,16 +641,140 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   `);
   assert(searchCheck.ok, `Cross-library global search failed: ${JSON.stringify(searchCheck)}`);
 
-  // 6. Course Tabs: Notes, Flashcards, Quiz, Tools
+  // 6. Wave 0 Notes Sticky TOC (1440x900, 1200x800 critical boundary, 1024x768 compact drawer) + Cross-Module Jump + SVG
   await cdp.evaluate(switchTabScript('notes'));
-  const notesCheck = await cdp.evaluate(`
-    const svgs = Array.from(document.querySelectorAll('svg')).filter((s) => {
+  const notesDesktop1440 = await cdp.evaluate(`
+    const kpCards = document.querySelectorAll('[data-kp-id]');
+    const desktopToc = document.querySelector('[data-notes-toc="desktop"]');
+    const readingPane = document.querySelector('[data-notes-stage="true"]');
+    const tocRect = desktopToc ? desktopToc.getBoundingClientRect() : null;
+    const paneRect = readingPane ? readingPane.getBoundingClientRect() : null;
+
+    // Cross-module click from M1 to M4 KP (which contains BSM SVG diagram!)
+    const targetBtn = document.querySelector('[data-notes-toc="desktop"] [data-toc-kp="kp-m4-2"]');
+    if (targetBtn) {
+      targetBtn.click();
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const svgsAfterJump = Array.from(document.querySelectorAll('svg')).filter((s) => {
       const r = s.getBoundingClientRect();
       return r.width > 40 && r.height > 40;
     });
-    return { diagramCount: svgs.length };
+    const jumpedCardExists = Boolean(document.getElementById('kp-m4-2'));
+    return {
+      initialFocusedCount: kpCards.length,
+      tocVisible: Boolean(tocRect && tocRect.width > 180 && tocRect.width <= 242),
+      paneWidth: paneRect ? Math.round(paneRect.width) : 0,
+      jumpedCardExists,
+      diagramCount: svgsAfterJump.length,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
   `);
-  assert(notesCheck.diagramCount >= 1, 'Expected embedded SVG diagrams in Notes view');
+  assert(
+    notesDesktop1440.initialFocusedCount === 2,
+    `Wave 0 Notes single-module M1 focus gate failed: expected 2 KPs, got ${notesDesktop1440.initialFocusedCount}`
+  );
+  assert(
+    notesDesktop1440.tocVisible && notesDesktop1440.paneWidth >= 560 && notesDesktop1440.jumpedCardExists && notesDesktop1440.diagramCount >= 1,
+    `Wave 0 Notes 1440px Sticky TOC gate failed: ${JSON.stringify(notesDesktop1440)}`
+  );
+  assert(notesDesktop1440.scrollWidth <= notesDesktop1440.innerWidth, `Notes 1440px overflow`);
+  const desktopNotesLightShot = path.join(shotDir, 'desktop-notes-light.png');
+  await cdp.screenshot(desktopNotesLightShot);
+
+  // Critical 1200x800 boundary gate (Light & Dark across Notes & Hub: sidebar 248 + TOC <= 240 + reading pane >= 560 + 0 overflow)
+  await cdp.setViewport(1200, 800, false);
+  const notesBoundary1200 = await cdp.evaluate(`
+    const check = () => {
+      const tocRect = document.querySelector('[data-notes-toc="desktop"]')?.getBoundingClientRect();
+      const paneRect = document.querySelector('[data-notes-stage="true"]')?.getBoundingClientRect();
+      return {
+        tocVisible: Boolean(tocRect && tocRect.width > 180 && tocRect.width <= 242),
+        paneWidth: paneRect ? Math.round(paneRect.width) : 0,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      };
+    };
+    const lightNotes = check();
+    document.querySelector('[data-action="toggle-theme"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const darkNotes = check();
+    document.querySelector('[data-tab="hub"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const darkHubOverflow = document.documentElement.scrollWidth > window.innerWidth;
+    document.querySelector('[data-action="toggle-theme"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const lightHubOverflow = document.documentElement.scrollWidth > window.innerWidth;
+    document.querySelector('[data-tab="notes"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    return { lightNotes, darkNotes, darkHubOverflow, lightHubOverflow };
+  `);
+  assert(
+    notesBoundary1200.lightNotes.tocVisible &&
+      notesBoundary1200.lightNotes.paneWidth >= 560 &&
+      notesBoundary1200.lightNotes.scrollWidth <= notesBoundary1200.lightNotes.innerWidth &&
+      notesBoundary1200.darkNotes.tocVisible &&
+      notesBoundary1200.darkNotes.paneWidth >= 560 &&
+      notesBoundary1200.darkNotes.scrollWidth <= notesBoundary1200.darkNotes.innerWidth &&
+      !notesBoundary1200.darkHubOverflow &&
+      !notesBoundary1200.lightHubOverflow,
+    `Wave 0 1200x800 Light/Dark critical layout gate failed: ${JSON.stringify(notesBoundary1200)}`
+  );
+
+  // Compact desktop 1024x768 gate (Light & Dark across Notes & Hub; Escape closes drawer + restores focus)
+  await cdp.setViewport(1024, 768, false);
+  const notesCompact1024 = await cdp.evaluate(`
+    const desktopToc = document.querySelector('[data-notes-toc="desktop"]');
+    const desktopHidden = !desktopToc || window.getComputedStyle(desktopToc).display === 'none';
+    const trigger = document.querySelector('[data-action="toggle-compact-toc"]');
+    const triggerRect = trigger ? trigger.getBoundingClientRect() : null;
+    if (trigger) {
+      trigger.click();
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    const panelOpen = !document.querySelector('[data-notes-compact-panel]')?.hidden;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 100));
+    const panelClosedByEsc = Boolean(document.querySelector('[data-notes-compact-panel]')?.hidden);
+    const focusRestored = document.activeElement === trigger;
+    const lightOverflow = document.documentElement.scrollWidth > window.innerWidth;
+
+    document.querySelector('[data-action="toggle-theme"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const darkNotesOverflow = document.documentElement.scrollWidth > window.innerWidth;
+    document.querySelector('[data-tab="hub"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const darkHubOverflow = document.documentElement.scrollWidth > window.innerWidth;
+    document.querySelector('[data-action="toggle-theme"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    document.querySelector('[data-tab="notes"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    return {
+      desktopHidden,
+      triggerVisible: Boolean(triggerRect && triggerRect.width > 100 && triggerRect.height > 20),
+      panelOpen,
+      panelClosedByEsc,
+      focusRestored,
+      lightOverflow,
+      darkNotesOverflow,
+      darkHubOverflow,
+    };
+  `);
+  assert(
+    notesCompact1024.desktopHidden &&
+      notesCompact1024.triggerVisible &&
+      notesCompact1024.panelOpen &&
+      notesCompact1024.panelClosedByEsc &&
+      notesCompact1024.focusRestored &&
+      !notesCompact1024.lightOverflow &&
+      !notesCompact1024.darkNotesOverflow &&
+      !notesCompact1024.darkHubOverflow,
+    `Wave 0 1024x768 compact TOC & Light/Dark gate failed: ${JSON.stringify(notesCompact1024)}`
+  );
+
+  // Restore 1440x900 for remaining desktop checks
+  await cdp.setViewport(1440, 900, false);
 
   await cdp.evaluate(switchTabScript('cards'));
   const cardsCheck = await cdp.evaluate(`
@@ -710,22 +901,209 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   `);
   assert(mdUploadCheck.ok, `Raw .md upload check failed: ${JSON.stringify(mdUploadCheck)}`);
 
+  // 7b. Wave 0 Browser E2E: .pptx Slide Deck Upload + In-Doc Highlight + Valid OLE2 .doc Archive + Disguised HTML .doc Rejection
+  const wave0OfficeUploadCheck = await cdp.evaluate(`
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (u8) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < u8.length; i += 1) c = crcTable[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const buildStoredZip = (entries) => {
+      const enc = new TextEncoder();
+      const localParts = [];
+      const cdParts = [];
+      let offset = 0;
+      for (const item of entries) {
+        const nameBytes = enc.encode(item.name);
+        const rawBytes = enc.encode(item.content);
+        const crc = crc32(rawBytes);
+        const lfh = new Uint8Array(30 + nameBytes.length);
+        const lv = new DataView(lfh.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint32(14, crc, true);
+        lv.setUint32(18, rawBytes.byteLength, true);
+        lv.setUint32(22, rawBytes.byteLength, true);
+        lv.setUint16(26, nameBytes.length, true);
+        lfh.set(nameBytes, 30);
+
+        const cdh = new Uint8Array(46 + nameBytes.length);
+        const cv = new DataView(cdh.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint32(16, crc, true);
+        cv.setUint32(20, rawBytes.byteLength, true);
+        cv.setUint32(24, rawBytes.byteLength, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint32(42, offset, true);
+        cdh.set(nameBytes, 46);
+
+        localParts.push(lfh, rawBytes);
+        cdParts.push(cdh);
+        offset += lfh.byteLength + rawBytes.byteLength;
+      }
+      const cdOffset = offset;
+      const cdSize = cdParts.reduce((s, p) => s + p.byteLength, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, entries.length, true);
+      ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, cdOffset, true);
+
+      const out = new Uint8Array(cdOffset + cdSize + 22);
+      let cursor = 0;
+      for (const p of [...localParts, ...cdParts, eocd]) {
+        out.set(p, cursor);
+        cursor += p.byteLength;
+      }
+      return out;
+    };
+
+    const pptxBytes = buildStoredZip([
+      {
+        name: '_rels/.rels',
+        content: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>',
+      },
+      {
+        name: 'ppt/presentation.xml',
+        content: '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldSz cx="12192000" cy="6858000"/><p:sldIdLst><p:sldId id="256" r:id="rIdS1"/></p:sldIdLst></p:presentation>',
+      },
+      {
+        name: 'ppt/_rels/presentation.xml.rels',
+        content: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+      },
+      {
+        name: 'ppt/slides/slide1.xml',
+        content: '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>E2E 幻灯片：期权平价</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:txBody><a:p><a:r><a:t>无套利核心关键词：Delta对冲</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+      },
+    ]);
+
+    // (a) Upload .pptx -> verify Slide Deck Reader, #slide-1 anchor, and in-doc highlight
+    document.querySelector('[data-action="toggle-upload-panel"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    let fileInput = document.querySelector('input[data-input="material-file"]');
+    let dt = new DataTransfer();
+    dt.items.add(new File([pptxBytes], 'derivatives-e2e.pptx', { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }));
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 300));
+    document.querySelector('[data-action="publish-material"]')?.click();
+    await new Promise((r) => setTimeout(r, 350));
+
+    const hasPptxSheet = Boolean(document.querySelector('[data-pptx-sheet="true"]'));
+    const hasSlide1 = Boolean(document.getElementById('slide-1'));
+    const origSearch = document.querySelector('input[data-search="original-doc"]');
+    if (origSearch) {
+      origSearch.value = 'Delta对冲';
+      origSearch.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    const pptxHitCount = document.querySelectorAll('[data-pptx-sheet="true"] mark.doc-search-hit').length;
+    document.querySelector('[data-action="orig-search-clear"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+
+    // (b) Upload valid 512-byte OLE2 .doc -> verify archive-only card
+    const ole2 = new Uint8Array(512);
+    ole2.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0);
+    const ov = new DataView(ole2.buffer);
+    ov.setUint16(24, 0x003e, true);
+    ov.setUint16(26, 0x0003, true);
+    ov.setUint16(28, 0xfffe, true);
+    ov.setUint16(30, 0x0009, true);
+    ov.setUint16(32, 0x0006, true);
+
+    document.querySelector('[data-action="toggle-upload-panel"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    fileInput = document.querySelector('input[data-input="material-file"]');
+    dt = new DataTransfer();
+    dt.items.add(new File([ole2], 'legacy-handbook.doc', { type: 'application/msword' }));
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 250));
+    document.querySelector('[data-action="publish-material"]')?.click();
+    await new Promise((r) => setTimeout(r, 300));
+    const hasLegacyArchive = Boolean(document.querySelector('[data-legacy-archive="true"]'));
+
+    // (c) Upload disguised HTML masquerading as .doc -> verify ERR_LEGACY_FORMAT_MISMATCH banner
+    document.querySelector('[data-action="toggle-upload-panel"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    fileInput = document.querySelector('input[data-input="material-file"]');
+    dt = new DataTransfer();
+    dt.items.add(new File(['<!DOCTYPE html><html><body>fake</body></html>'], 'spoof.doc', { type: 'application/msword' }));
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 250));
+    const mismatchErrText = document.querySelector('.error-banner')?.textContent || '';
+    document.querySelector('[data-action="toggle-upload-panel"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+
+    return {
+      ok: hasPptxSheet && hasSlide1 && pptxHitCount >= 1 && hasLegacyArchive && mismatchErrText.includes('ERR_LEGACY_FORMAT_MISMATCH'),
+      hasPptxSheet,
+      hasSlide1,
+      pptxHitCount,
+      hasLegacyArchive,
+      mismatchErrText,
+    };
+  `);
+  assert(
+    wave0OfficeUploadCheck.ok,
+    `Wave 0 Office (.pptx/.doc/spoof) E2E failed: ${JSON.stringify(wave0OfficeUploadCheck)}`
+  );
+
   // 8. Mobile Viewport (390x844) Light & Dark Checks across Hub, Policy, and Tools
   await cdp.setViewport(390, 844, true);
   await cdp.evaluate(switchTabScript('hub'));
   const mobileHubLight = await cdp.evaluate(`
+    const cards = Array.from(document.querySelectorAll('[data-hub-card]'));
+    const maxPills = cards.reduce((mx, c) => Math.max(mx, c.querySelectorAll('.hub-subtle-pill').length), 0);
+    const maxButtons = cards.reduce((mx, c) => Math.max(mx, c.querySelectorAll('.hub-jump-btn').length), 0);
     return {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
+      scrollY: Math.round(window.scrollY),
+      maxPills,
+      maxButtons,
       hasHub: Boolean(document.querySelector('[data-hub-section="hero"]')),
     };
   `);
   assert(
-    mobileHubLight.hasHub && mobileHubLight.scrollWidth <= mobileHubLight.innerWidth,
-    `Mobile Hub Light overflow: ${JSON.stringify(mobileHubLight)}`
+    mobileHubLight.hasHub &&
+      mobileHubLight.scrollWidth <= mobileHubLight.innerWidth &&
+      mobileHubLight.maxPills <= 2 &&
+      mobileHubLight.maxButtons <= 2 &&
+      mobileHubLight.scrollY === 0,
+    `Mobile Hub Light gate failed: ${JSON.stringify(mobileHubLight)}`
   );
   const mobileHubLightShot = path.join(shotDir, 'mobile-hub-light.png');
   await cdp.screenshot(mobileHubLightShot);
+
+  // Mobile Notes compact drawer & overflow check (390x844)
+  await cdp.evaluate(switchTabScript('notes'));
+  const mobileNotesLight = await cdp.evaluate(`
+    const trigger = document.querySelector('[data-action="toggle-compact-toc"]');
+    return {
+      hasTrigger: Boolean(trigger && trigger.getBoundingClientRect().width > 100),
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  `);
+  assert(
+    mobileNotesLight.hasTrigger && mobileNotesLight.scrollWidth <= mobileNotesLight.innerWidth,
+    `Mobile Notes Light failed: ${JSON.stringify(mobileNotesLight)}`
+  );
+  const mobileNotesLightShot = path.join(shotDir, 'mobile-notes-light.png');
+  await cdp.screenshot(mobileNotesLightShot);
+  await cdp.evaluate(switchTabScript('hub'));
 
   // Mobile Dark Policy view + Original Pane (390x844 overflow & toolbar check)
   await cdp.evaluate(`
@@ -771,9 +1149,11 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
       desktopHubLightShot,
       desktopTreeLightShot,
       desktopHubDarkShot,
+      desktopNotesLightShot,
       desktopPolicyShot,
       desktopOrigModalShot,
       mobileHubLightShot,
+      mobileNotesLightShot,
       mobilePolicyDarkShot,
       mobileToolsDarkShot,
     ],
@@ -850,6 +1230,10 @@ async function main() {
     const result = await runBrowserSuite(cdp, baseUrl, shotDir);
 
     assert(
+      cdp.externalRequests.length === 0,
+      `External network requests detected (zero-CDN gate failed):\n${cdp.externalRequests.join('\n')}`
+    );
+    assert(
       cdp.consoleErrors.length === 0,
       `Browser console.error(s) detected:\n${cdp.consoleErrors.join('\n')}`
     );
@@ -859,7 +1243,7 @@ async function main() {
     );
 
     console.log(
-      '[verify-browser] PASS — Desktop (1440x900) & Mobile (390x844), Light & Dark, Hub, Policy 6-Panel Engine, Agent Pack & MD Upload, Cross-Search, 4 Course Modules, 0 errors, 0 overflow.'
+      '[verify-browser] PASS — 1440x900 / 1200x800 / 1024x768 / 390x844, Light & Dark, Hub, Notes Sticky TOC, Policy 6-Panel, PPTX/DOC/Spoof/Pack/MD Upload, 0 external requests, 0 errors, 0 overflow.'
     );
     console.log('[verify-browser] Verification screenshots (saved in OS temp dir):');
     for (const shot of result.screenshots) {

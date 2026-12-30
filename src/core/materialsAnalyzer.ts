@@ -6,6 +6,7 @@ import type {
   MaterialGlossaryItem,
   MaterialHeading,
   MaterialModuleTag,
+  PptxDeckMeta,
 } from '../data/materialsTypes';
 import type { ModuleId } from '../data/types';
 import {
@@ -326,6 +327,23 @@ export function normalizeMaterialAnalysis(raw: unknown): MaterialAnalysis {
 
   const tags = strArray(obj.tags).slice(0, 8);
 
+  const pptxMetaRaw = obj.pptxMeta;
+  let pptxMeta: PptxDeckMeta | undefined;
+  if (pptxMetaRaw && typeof pptxMetaRaw === 'object' && !Array.isArray(pptxMetaRaw)) {
+    const pm = pptxMetaRaw as Record<string, unknown>;
+    const slideCount = Math.max(0, Math.floor(Number(pm.slideCount) || 0));
+    const aspectRatio = Number(pm.aspectRatio);
+    if (slideCount >= 0 && Number.isFinite(aspectRatio) && aspectRatio > 0) {
+      pptxMeta = {
+        slideCount,
+        aspectRatio,
+        aspectLabel: typeof pm.aspectLabel === 'string' && pm.aspectLabel ? pm.aspectLabel : '16:9',
+        hasMedia: pm.hasMedia === true,
+        hiddenCount: Math.max(0, Math.floor(Number(pm.hiddenCount) || 0)),
+      };
+    }
+  }
+
   return {
     docType,
     domainLabel:
@@ -347,6 +365,7 @@ export function normalizeMaterialAnalysis(raw: unknown): MaterialAnalysis {
     flashcardDrafts,
     policy,
     courseQuizzes: courseQuizzes.length > 0 ? courseQuizzes : undefined,
+    pptxMeta,
     aiEnhanced: obj.aiEnhanced === true ? true : undefined,
     extractionWarning:
       typeof obj.extractionWarning === 'string' && obj.extractionWarning.trim()
@@ -367,6 +386,7 @@ export function analyzeMaterialContent(input: {
   headings?: MaterialHeading[];
   warning?: string;
   docTypeHint?: DocumentType;
+  pptxMeta?: PptxDeckMeta;
 }): MaterialAnalysis {
   const fm =
     input.format === 'md'
@@ -474,6 +494,7 @@ export function analyzeMaterialContent(input: {
     glossary,
     flashcardDrafts,
     policy,
+    pptxMeta: input.pptxMeta,
     extractionWarning: input.warning,
   };
 }

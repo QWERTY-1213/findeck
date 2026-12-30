@@ -163,10 +163,10 @@ export const BUILTIN_POLICY_GUIDE: MaterialRecord = {
   hasFileBlob: false,
   analysis: {
     docType: 'policy',
-    domainLabel: '学籍管理 · 评奖评优 · 通用示范',
+    domainLabel: '学籍与评优 · 通用示例',
     tags: ['学籍红线', '缓考补考', '奖学金资格', '转专业', '毕业核查'],
     summary:
-      '面向本科生高频痛点的 100% 通用脱敏规章拆解旗舰示范：提炼 6 条不可触碰红线/必守底线、8 条 10 秒条件判定规则、5 步办事流程与可勾选材料清单、6 个反直觉实操 FAQ，支持一键直跳定位 12 条核心原文。',
+      '涵盖报到注册、考勤预警、缓考补考、评奖评优与毕业审核条款。',
     charCount: BUILTIN_POLICY_MARKDOWN.replace(/\s+/g, '').length,
     wordCount: BUILTIN_POLICY_MARKDOWN.replace(/\s+/g, '').length,
     estimatedReadMinutes: 4,

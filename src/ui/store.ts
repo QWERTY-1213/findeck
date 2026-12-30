@@ -19,6 +19,7 @@ import { gradeQuizAnswer } from '../core/quiz';
 import { createInitialCardState, rateCard } from '../core/sm2';
 import type { DeckQueueMode } from '../core/sm2';
 import { BUILTIN_POLICY_GUIDE, BUILTIN_POLICY_GUIDE_ID } from '../data/builtinPolicyGuide';
+import { KNOWLEDGE_POINTS } from '../data/knowledgePoints';
 import type {
   CloudAiAnalyzeRequest,
   CloudAiAnalyzeResult,
@@ -141,6 +142,8 @@ export class AppStore {
   private materialsRepo: MaterialsRepository;
   private cloudConfig: CloudBackendConfig | null = null;
   private userMaterialsList: MaterialRecord[] = [];
+  // Local-only records (e.g., Wave 0 .pptx/.doc/.ppt) retained seamlessly when connected to a v3.1 cloud backend
+  private localOnlyMaterialsList: MaterialRecord[] = [];
   private materialsLoading = false;
   private materialsLoadedOnce = false;
   private lastRefreshFailedAt = 0;
@@ -176,7 +179,7 @@ export class AppStore {
     this.ui = {
       activeTab: 'hub',
       hubDomainFilter: 'all',
-      notesModFilter: 'all',
+      notesModFilter: 'm1',
       notesBookmarksOnly: false,
       cardsModFilter: 'all',
       cardsQueueMode: 'due',
@@ -262,15 +265,37 @@ export class AppStore {
     return this.jumpNonce;
   }
 
+  private isLocalOnlyRecord(id: string): boolean {
+    return (
+      this.materialsRepo.mode === 'cloud' &&
+      !this.userMaterialsList.some((m) => m.id === id) &&
+      this.localOnlyMaterialsList.some((m) => m.id === id)
+    );
+  }
+
   getAllCatalogMaterials(): MaterialRecord[] {
+    if (this.materialsRepo.mode === 'cloud' && this.localOnlyMaterialsList.length > 0) {
+      const cloudIds = new Set(this.userMaterialsList.map((m) => m.id));
+      const extraLocal = this.localOnlyMaterialsList.filter((m) => !cloudIds.has(m.id));
+      return [BUILTIN_POLICY_GUIDE, ...extraLocal, ...this.userMaterialsList];
+    }
     return [BUILTIN_POLICY_GUIDE, ...this.userMaterialsList];
   }
 
   getMaterialsState(): MaterialsRuntimeState {
+    const combinedUser =
+      this.materialsRepo.mode === 'cloud' && this.localOnlyMaterialsList.length > 0
+        ? [
+            ...this.localOnlyMaterialsList.filter(
+              (lm) => !this.userMaterialsList.some((cm) => cm.id === lm.id)
+            ),
+            ...this.userMaterialsList,
+          ]
+        : this.userMaterialsList;
     return {
       mode: this.materialsRepo.mode,
       items: this.getAllCatalogMaterials(),
-      userItems: this.userMaterialsList,
+      userItems: combinedUser,
       loading: this.materialsLoading,
       error: this.materialsError,
       activePasscode: this.activePasscode,
@@ -358,6 +383,7 @@ export class AppStore {
     this.activePasscode = passcode.trim();
     this.detailSeq += 1;
     this.userMaterialsList = [];
+    this.localOnlyMaterialsList = [];
     await this.refreshMaterials();
   }
 
@@ -377,7 +403,20 @@ export class AppStore {
       });
       if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
 
+      let localSupplement: MaterialRecord[] = [];
+      if (targetRepo.mode === 'cloud') {
+        try {
+          localSupplement = await this.localMaterialsRepo.listMaterials({
+            passcode: this.activePasscode || undefined,
+          });
+        } catch {
+          localSupplement = [];
+        }
+        if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
+      }
+
       this.userMaterialsList = items;
+      this.localOnlyMaterialsList = localSupplement;
       this.materialsLoadedOnce = true;
       this.lastRefreshFailedAt = 0;
 
@@ -395,7 +434,13 @@ export class AppStore {
       if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
       this.userMaterialsList = [];
       this.lastRefreshFailedAt = Date.now();
-      this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
+      const allFallback = this.getAllCatalogMaterials();
+      if (
+        !this.ui.selectedMaterialId ||
+        !allFallback.some((m) => m.id === this.ui.selectedMaterialId)
+      ) {
+        this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
+      }
       this.materialsError = err instanceof Error ? err.message : '加载资料列表失败。';
     } finally {
       if (seq === this.refreshSeq) {
@@ -408,6 +453,9 @@ export class AppStore {
 
   async loadMaterialDetail(id: string): Promise<MaterialRecord | null> {
     if (id === BUILTIN_POLICY_GUIDE_ID) return BUILTIN_POLICY_GUIDE;
+    if (this.isLocalOnlyRecord(id)) {
+      return this.localOnlyMaterialsList.find((m) => m.id === id) ?? null;
+    }
     const existing = this.userMaterialsList.find((m) => m.id === id);
     if (existing?.rawTextLoaded) return existing;
     const targetRepo = this.materialsRepo;
@@ -427,6 +475,36 @@ export class AppStore {
     this.mutationRevision += 1;
     this.notify();
     return detail;
+  }
+
+  async uploadMaterialLocalOnly(input: MaterialUploadInput): Promise<MaterialRecord> {
+    const created = await this.localMaterialsRepo.uploadMaterial(input);
+    if (this.materialsRepo.mode === 'cloud') {
+      this.localOnlyMaterialsList = [
+        created,
+        ...this.localOnlyMaterialsList.filter((m) => m.id !== created.id),
+      ];
+    } else {
+      this.userMaterialsList = [
+        created,
+        ...this.userMaterialsList.filter((m) => m.id !== created.id),
+      ];
+    }
+    if (input.visibility === 'private' && input.passcode?.trim() && !this.activePasscode) {
+      this.activePasscode = input.passcode.trim();
+    }
+    this.ui = {
+      ...this.ui,
+      activeTab: 'materials',
+      selectedMaterialId: created.id,
+      materialsDocTypeFilter: 'all',
+      materialsModFilter: 'all',
+      materialsFormatFilter: 'all',
+    };
+    this.mutationRevision += 1;
+    this.notify();
+    await this.refreshMaterials();
+    return created;
   }
 
   async uploadMaterial(
@@ -463,8 +541,10 @@ export class AppStore {
     if (id === BUILTIN_POLICY_GUIDE_ID) {
       throw new Error('内置旗舰示范规章为只读，可导出示例包或导入自己的新规章文件。');
     }
-    const updated = await this.materialsRepo.updateMaterial(id, patch, {
-      adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
+    const localOnly = this.isLocalOnlyRecord(id);
+    const repo = localOnly ? this.localMaterialsRepo : this.materialsRepo;
+    const updated = await repo.updateMaterial(id, patch, {
+      adminToken: !localOnly && repo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
     if (patch.visibility === 'private' && patch.passcode?.trim()) {
       this.activePasscode = patch.passcode.trim();
@@ -477,8 +557,10 @@ export class AppStore {
     if (id === BUILTIN_POLICY_GUIDE_ID) {
       throw new Error('内置旗舰示范规章不可删除。');
     }
-    await this.materialsRepo.deleteMaterial(id, {
-      adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
+    const localOnly = this.isLocalOnlyRecord(id);
+    const repo = localOnly ? this.localMaterialsRepo : this.materialsRepo;
+    await repo.deleteMaterial(id, {
+      adminToken: !localOnly && repo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
     if (this.ui.selectedMaterialId === id) {
       this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
@@ -494,9 +576,11 @@ export class AppStore {
         fileName: 'university-academic-policy-guide.md',
       };
     }
-    return this.materialsRepo.getFileBytes(id, {
+    const localOnly = this.isLocalOnlyRecord(id);
+    const repo = localOnly ? this.localMaterialsRepo : this.materialsRepo;
+    return repo.getFileBytes(id, {
       passcode: this.activePasscode || undefined,
-      adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
+      adminToken: !localOnly && repo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
   }
 
@@ -541,6 +625,13 @@ export class AppStore {
         this.adminToken = pendingAdminToken.trim();
       }
       this.userMaterialsList = items;
+      try {
+        this.localOnlyMaterialsList = await this.localMaterialsRepo.listMaterials({
+          passcode: this.activePasscode || undefined,
+        });
+      } catch {
+        this.localOnlyMaterialsList = [];
+      }
       this.materialsLoadedOnce = true;
       this.lastRefreshFailedAt = 0;
       this.materialsError = null;
@@ -574,6 +665,7 @@ export class AppStore {
     this.lastRefreshFailedAt = 0;
     this.materialsRepo = this.localMaterialsRepo;
     this.userMaterialsList = [];
+    this.localOnlyMaterialsList = [];
     this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
     await this.refreshMaterials();
   }
@@ -697,7 +789,11 @@ export class AppStore {
 
   setTab(tab: WorkspaceTab): void {
     if (this.ui.activeTab === tab) return;
-    this.ui = { ...this.ui, activeTab: tab };
+    this.ui = {
+      ...this.ui,
+      activeTab: tab,
+      ...(tab === 'hub' ? { searchQuery: '' } : {}),
+    };
     this.mutationRevision += 1;
     this.notify();
     if (tab === 'materials' || tab === 'hub') {
@@ -791,12 +887,13 @@ export class AppStore {
   }
 
   jumpToKp(kpId: string): void {
+    const targetKp = KNOWLEDGE_POINTS.find((k) => k.id === kpId);
     this.jumpNonce += 1;
     this.mutationRevision += 1;
     this.ui = {
       ...this.ui,
       activeTab: 'notes',
-      notesModFilter: 'all',
+      notesModFilter: targetKp ? targetKp.mod : 'm1',
       notesBookmarksOnly: false,
       searchQuery: '',
       highlightedKpId: kpId,

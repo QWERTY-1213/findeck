@@ -1,5 +1,5 @@
 import type { MaterialRecord } from '../data/materialsTypes';
-import type { Flashcard, KnowledgePoint, ModuleId, ModuleMeta, QuizQuestion } from '../data/types';
+import type { Flashcard, KnowledgePoint, LangMode, ModuleId, ModuleMeta, QuizQuestion } from '../data/types';
 
 export interface SearchHit<T> {
   item: T;
@@ -162,10 +162,12 @@ export function searchCurriculum(
 
 function findDeepPolicyAnchor(
   tokens: readonly string[],
-  mat: MaterialRecord
+  mat: MaterialRecord,
+  lang: LangMode = 'zh'
 ): { anchor?: string; label?: string } {
   const p = mat.analysis.policy;
   if (!p) return {};
+  const isEn = lang === 'en';
 
   const matchesAll = (txt: string): boolean => {
     const lower = txt.toLowerCase();
@@ -176,7 +178,7 @@ function findDeepPolicyAnchor(
     if (matchesAll(`${rl.title} ${rl.detail} ${rl.consequence} ${rl.clauseRef}`)) {
       return {
         anchor: 'policy-redlines',
-        label: `红线 · ${rl.title.slice(0, 28)} (${rl.clauseRef})`,
+        label: `${isEn ? 'Red Line' : '红线'} · ${rl.title.slice(0, 28)} (${rl.clauseRef})`,
       };
     }
   }
@@ -184,7 +186,7 @@ function findDeepPolicyAnchor(
     if (matchesAll(`${dr.scenario} ${dr.condition} ${dr.outcome} ${dr.exceptions ?? ''} ${dr.clauseRef}`)) {
       return {
         anchor: 'policy-decisions',
-        label: `判定 · ${dr.scenario} (${dr.clauseRef})`,
+        label: `${isEn ? 'Rule' : '判定'} · ${dr.scenario} (${dr.clauseRef})`,
       };
     }
   }
@@ -200,7 +202,7 @@ function findDeepPolicyAnchor(
     if (matchesAll(`${st.title} ${st.action} ${st.deadline} ${st.actor}`)) {
       return {
         anchor: 'policy-procedures',
-        label: `流程第${st.step}步 · ${st.title}`,
+        label: isEn ? `Step ${st.step} · ${st.title}` : `流程第${st.step}步 · ${st.title}`,
       };
     }
   }
@@ -217,7 +219,8 @@ function findDeepPolicyAnchor(
 
 export function searchMaterials(
   query: string,
-  materials: readonly MaterialRecord[]
+  materials: readonly MaterialRecord[],
+  lang: LangMode = 'zh'
 ): Array<SearchHit<MaterialRecord>> {
   const phrase = query.trim().toLowerCase();
   if (!phrase || materials.length === 0) {
@@ -260,7 +263,7 @@ export function searchMaterials(
       { text: mat.rawText.slice(0, 48_000), weight: 2 },
     ]);
     if (score > 0) {
-      const deep = findDeepPolicyAnchor(tokens, mat);
+      const deep = findDeepPolicyAnchor(tokens, mat, lang);
       hits.push({
         item: mat,
         score,
@@ -294,8 +297,10 @@ export function filterHubDirectory(
     flashcards: readonly Flashcard[];
     quizzes: readonly QuizQuestion[];
     materials: readonly MaterialRecord[];
-  }
+  },
+  lang: LangMode = 'zh'
 ): HubDirectorySearchResult {
+  const isEn = lang === 'en';
   const phrase = query.trim().toLowerCase();
   const materialMap = Object.create(null) as Record<string, HubMaterialSearchMatch>;
 
@@ -349,7 +354,7 @@ export function filterHubDirectory(
   }
 
   const courseMetaText =
-    '金融市场与金融产品 双语衍生品工作台 Financial Markets Derivatives Risk Workbench SM-2 闪卡 量化沙盒 BSM IRP HWM Beta Margin';
+    '金融市场与衍生品 金融市场与金融产品 双语衍生品工作台 期货 远期 期权定价 风险对冲 Financial Markets & Derivatives Risk Workbench SM-2 闪卡 记忆卡 量化沙盒 BSM IRP HWM Beta Margin';
   const courseHeaderMatched = tokensMatchText(tokens, courseMetaText);
   const courseMatched =
     courseHeaderMatched ||
@@ -360,7 +365,7 @@ export function filterHubDirectory(
   const courseSnippets: HubCourseSearchMatch['snippets'] = [];
   for (const h of currHits.knowledgePoints.slice(0, 3)) {
     courseSnippets.push({
-      label: `${h.item.id} · ${h.item.titleZh}`,
+      label: `${h.item.id} · ${isEn ? h.item.titleEn : h.item.titleZh}`,
       targetTab: 'notes',
       kpId: h.item.id,
     });
@@ -368,7 +373,7 @@ export function filterHubDirectory(
   if (courseSnippets.length < 3 && currHits.flashcards.length > 0) {
     const fc = currHits.flashcards[0].item;
     courseSnippets.push({
-      label: `闪卡 · ${fc.qZh.slice(0, 28)}`,
+      label: isEn ? `Card · ${fc.qEn.slice(0, 28)}` : `闪卡 · ${fc.qZh.slice(0, 28)}`,
       targetTab: 'cards',
       mod: fc.mod,
     });
@@ -376,14 +381,14 @@ export function filterHubDirectory(
   if (courseSnippets.length < 3 && currHits.quizzes.length > 0) {
     const q = currHits.quizzes[0].item;
     courseSnippets.push({
-      label: `测验 · ${q.topicZh}`,
+      label: isEn ? `Quiz · ${q.topicEn}` : `测验 · ${q.topicZh}`,
       targetTab: 'quiz',
       mod: q.mod,
     });
   }
 
   // 2. Materials matching (with deep node-level match extraction)
-  const matHits = searchMaterials(phrase, corpus.materials);
+  const matHits = searchMaterials(phrase, corpus.materials, lang);
   const scoreById = new Map<string, number>();
   for (const h of matHits) {
     scoreById.set(h.item.id, h.score);
@@ -407,7 +412,7 @@ export function filterHubDirectory(
         if (tokensMatchText(tokens, `${rl.title} ${rl.detail} ${rl.consequence} ${rl.clauseRef}`)) {
           if (matchLabels.length < 3) {
             matchLabels.push({
-              text: `红线 · ${rl.title.slice(0, 24)} (${rl.clauseRef})`,
+              text: `${isEn ? 'Red Line' : '红线'} · ${rl.title.slice(0, 24)} (${rl.clauseRef})`,
               anchor: 'policy-redlines',
               readerMode: 'split',
             });
@@ -418,7 +423,7 @@ export function filterHubDirectory(
         if (tokensMatchText(tokens, `${dr.scenario} ${dr.condition} ${dr.outcome} ${dr.exceptions ?? ''} ${dr.clauseRef}`)) {
           if (matchLabels.length < 3) {
             matchLabels.push({
-              text: `判定 · ${dr.scenario} (${dr.clauseRef})`,
+              text: `${isEn ? 'Rule' : '判定'} · ${dr.scenario} (${dr.clauseRef})`,
               anchor: 'policy-decisions',
               readerMode: 'split',
             });
@@ -455,7 +460,7 @@ export function filterHubDirectory(
         matchedOutlineAnchors.push(h.anchor);
         if (matchLabels.length < 3) {
           matchLabels.push({
-            text: `目录 · ${h.text.slice(0, 24)}`,
+            text: `${isEn ? 'Section' : '目录'} · ${h.text.slice(0, 24)}`,
             anchor: h.anchor,
             readerMode: 'split',
           });

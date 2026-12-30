@@ -43,7 +43,7 @@ function isValidCardState(value: unknown): value is SM2CardState {
 export function createDefaultProgress(now: number = Date.now()): UserProgressState {
   return {
     schemaVersion: 2,
-    lang: 'bi',
+    lang: 'zh',
     theme: 'light',
     cards: {},
     quizAnswers: {},
@@ -154,6 +154,14 @@ function migrateLegacyV1(legacyRaw: string, now: number): UserProgressState | nu
   if (!isPlainObject(parsed)) {
     return null;
   }
+  const hasRecognizedV1Field =
+    isPlainObject(parsed.mastered) ||
+    isPlainObject(parsed.hard) ||
+    isPlainObject(parsed.answers) ||
+    isPlainObject(parsed.wrong);
+  if (!hasRecognizedV1Field) {
+    return null;
+  }
 
   const mastered = isPlainObject(parsed.mastered) ? parsed.mastered : {};
   const hard = isPlainObject(parsed.hard) ? parsed.hard : {};
@@ -219,6 +227,88 @@ function migrateLegacyV1(legacyRaw: string, now: number): UserProgressState | nu
   };
 }
 
+function recoverPartialV2Progress(
+  parsed: Record<string, unknown>,
+  now: number
+): UserProgressState | null {
+  if (parsed.schemaVersion !== undefined && parsed.schemaVersion !== 2) {
+    return null;
+  }
+
+  const cards: Record<string, SM2CardState> = {};
+  if (isPlainObject(parsed.cards)) {
+    for (const [id, cardVal] of Object.entries(parsed.cards)) {
+      if (FORBIDDEN_KEYS.has(id) || !id) continue;
+      if (!isValidCardState(cardVal)) continue;
+      cards[id] = {
+        easiness: cardVal.easiness,
+        intervalDays: cardVal.intervalDays,
+        repetitions: cardVal.repetitions,
+        lapses: cardVal.lapses,
+        dueAt: cardVal.dueAt,
+        lastRatedAt: cardVal.lastRatedAt,
+        status: cardVal.status,
+      };
+    }
+  }
+
+  const quizAnswers: Record<string, number> = {};
+  if (isPlainObject(parsed.quizAnswers)) {
+    for (const [qid, ans] of Object.entries(parsed.quizAnswers)) {
+      if (FORBIDDEN_KEYS.has(qid) || !qid) continue;
+      if (typeof ans !== 'number' || !Number.isInteger(ans) || ans < 0 || ans > 3) continue;
+      quizAnswers[qid] = ans;
+    }
+  }
+
+  const wrongSet = new Set<string>();
+  if (Array.isArray(parsed.wrongQuizIds)) {
+    for (const item of parsed.wrongQuizIds) {
+      if (typeof item === 'string' && item && !FORBIDDEN_KEYS.has(item)) {
+        wrongSet.add(item);
+      }
+    }
+  }
+
+  const bookmarkSet = new Set<string>();
+  if (Array.isArray(parsed.bookmarkedKpIds)) {
+    for (const item of parsed.bookmarkedKpIds) {
+      if (typeof item === 'string' && item && !FORBIDDEN_KEYS.has(item)) {
+        bookmarkSet.add(item);
+      }
+    }
+  }
+
+  const hasValidActivity =
+    Object.keys(cards).length > 0 ||
+    Object.keys(quizAnswers).length > 0 ||
+    wrongSet.size > 0 ||
+    bookmarkSet.size > 0;
+
+  const lang: LangMode = isValidLang(parsed.lang)
+    ? parsed.lang
+    : hasValidActivity
+      ? 'bi'
+      : 'zh';
+
+  const theme: ThemeMode = isValidTheme(parsed.theme) ? parsed.theme : 'light';
+  const updatedAt =
+    typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
+      ? parsed.updatedAt
+      : now;
+
+  return {
+    schemaVersion: 2,
+    lang,
+    theme,
+    cards,
+    quizAnswers,
+    wrongQuizIds: Array.from(wrongSet),
+    bookmarkedKpIds: Array.from(bookmarkSet),
+    updatedAt,
+  };
+}
+
 export function parseAndMigrateProgress(
   raw: string | null,
   legacyRaw?: string | null,
@@ -227,12 +317,20 @@ export function parseAndMigrateProgress(
   if (raw !== null && raw.trim() !== '') {
     try {
       const parsed: unknown = JSON.parse(raw);
-      const validated = validateStrictV2(parsed);
-      if (validated.ok) {
-        return validated.state;
+      if (isPlainObject(parsed)) {
+        const direct = validateStrictV2(parsed);
+        if (direct.ok) {
+          return direct.state;
+        }
+        // Deterministic 5-state recovery for valid JSON objects (including partial objects or missing/invalid lang):
+        // preserves valid 'zh'|'bi'|'en', keeps 'bi' if valid historical activity exists, otherwise normalizes to 'zh'.
+        const recovered = recoverPartialV2Progress(parsed, now);
+        if (recovered) {
+          return recovered;
+        }
       }
     } catch {
-      // Fall through to legacy migration or default
+      // Malformed JSON falls through to valid legacy v1 migration if present, else safe 'zh' default
     }
   }
 

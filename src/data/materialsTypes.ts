@@ -1,10 +1,40 @@
 import type { ModuleId } from './types';
 
 export type DocumentType = 'course' | 'policy' | 'general';
-export type MaterialFormat = 'md' | 'pdf' | 'docx' | 'html' | 'txt' | 'json';
+export type MaterialFormat =
+  | 'md'
+  | 'pdf'
+  | 'docx'
+  | 'pptx'
+  | 'doc'
+  | 'ppt'
+  | 'html'
+  | 'txt'
+  | 'json';
+export type MaterialParseStatus = 'parsed' | 'legacy_binary' | 'parse_failed';
+export type MaterialIndexingPolicy = 'indexable' | 'skip';
 export type MaterialVisibility = 'public' | 'private';
 export type MaterialModuleTag = ModuleId | 'general';
 export type MaterialSource = 'builtin' | 'cloud' | 'local';
+
+export interface PptxSlideRecord {
+  index: number;
+  anchor: string;
+  title: string;
+  bullets: Array<{ level: number; text: string }>;
+  tables: string[][][];
+  notes: string;
+  hidden: boolean;
+  hasText: boolean;
+}
+
+export interface PptxDeckMeta {
+  slideCount: number;
+  aspectRatio: number;
+  aspectLabel: string;
+  hasMedia: boolean;
+  hiddenCount: number;
+}
 
 export const MIN_PASSCODE_LENGTH = 8;
 
@@ -125,6 +155,7 @@ export interface MaterialAnalysis {
   flashcardDrafts: MaterialFlashcardDraft[];
   policy?: PolicyAnalysis;
   courseQuizzes?: CoursePackQuizItem[];
+  pptxMeta?: PptxDeckMeta;
   aiEnhanced?: boolean;
   extractionWarning?: string;
 }
@@ -154,6 +185,8 @@ export interface MaterialRecord {
   title: string;
   fileName: string;
   format: MaterialFormat;
+  parseStatus?: MaterialParseStatus;
+  indexingPolicy?: MaterialIndexingPolicy;
   mimeType: string;
   sizeBytes: number;
   docType: DocumentType;
@@ -172,6 +205,8 @@ export interface MaterialUploadInput {
   title: string;
   fileName: string;
   format: MaterialFormat;
+  parseStatus?: MaterialParseStatus;
+  indexingPolicy?: MaterialIndexingPolicy;
   mimeType: string;
   bytes: Uint8Array;
   docType?: DocumentType;

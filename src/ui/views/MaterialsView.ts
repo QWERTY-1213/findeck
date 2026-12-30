@@ -21,6 +21,7 @@ import {
   highlightSafeHtml,
   prepareSandboxedHtmlPreview,
   renderRichDocxHtml,
+  renderRichPptxHtml,
 } from '../../core/originalViewer';
 import { SAMPLE_FINDECK_POLICY_PACK_JSON } from '../../data/builtinPolicyGuide';
 import {
@@ -176,6 +177,7 @@ export class MaterialsView {
   private failedPreviewMessage: string | null = null;
   private loadedRawHtml: string | null = null;
   private loadedDocxHtml: string | null = null;
+  private loadedPptxHtml: string | null = null;
   private loadedJsonSource: string | null = null;
   private htmlTooLargeForId: string | null = null;
   private loadingDetailForId: string | null = null;
@@ -198,6 +200,7 @@ export class MaterialsView {
   private htmlDebounceTimer: number | null = null;
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
   private restoreFocusAfterModal = false;
+  private focusModalOnOpen = false;
 
   constructor(private readonly store: AppStore) {}
 
@@ -209,23 +212,31 @@ export class MaterialsView {
     // Do NOT revoke openTabBlobUrls on tab switch (dispose): user's opened original tabs stay refreshable/printable for the page lifetime!
     this.detachFullscreenEsc();
     this.fullscreenOriginal = false;
+    this.focusModalOnOpen = false;
     this.loadedPreviewForId = null;
     this.loadingPreviewForId = null;
     this.failedPreviewForId = null;
     this.failedPreviewMessage = null;
     this.loadedRawHtml = null;
     this.loadedDocxHtml = null;
+    this.loadedPptxHtml = null;
     this.loadedJsonSource = null;
     this.htmlTooLargeForId = null;
     this.loadingDetailForId = null;
     this.failedDetailForId = null;
     this.lastRenderedRecordId = null;
     this.confirmDeleteId = null;
+    this.editDraft = null;
+    this.statusNotice = null;
+    this.lastContainer = null;
     this.origBodyEl = null;
     this.origSnippetHostEl = null;
     this.origFrameEl = null;
     this.origOpenLinkEl = null;
     this.origCountEl = null;
+    this.origPrevBtnEl = null;
+    this.origNextBtnEl = null;
+    this.origClearBtnEl = null;
   }
 
   private clearHtmlDebounce(): void {
@@ -247,11 +258,17 @@ export class MaterialsView {
     this.keydownHandler = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && this.fullscreenOriginal) {
         const target = e.target as HTMLElement | null;
-        if (target && target.tagName === 'INPUT' && (target as HTMLInputElement).value) {
+        if (
+          target &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') &&
+          (target as HTMLInputElement | HTMLTextAreaElement).value
+        ) {
           return;
         }
         e.preventDefault();
+        this.clearHtmlDebounce();
         this.fullscreenOriginal = false;
+        this.focusModalOnOpen = false;
         this.restoreFocusAfterModal = true;
         this.detachFullscreenEsc();
         this.rerender();
@@ -277,8 +294,10 @@ export class MaterialsView {
       this.activeBlobSharedToTab = true;
       this.openTabBlobUrls.push(this.activeBlobUrl);
       while (this.openTabBlobUrls.length > 24) {
-        const oldest = this.openTabBlobUrls.shift();
-        if (oldest && oldest !== this.activeBlobUrl) {
+        const oldestIdx = this.openTabBlobUrls.findIndex((u) => u !== this.activeBlobUrl);
+        if (oldestIdx < 0) break;
+        const [oldest] = this.openTabBlobUrls.splice(oldestIdx, 1);
+        if (oldest) {
           URL.revokeObjectURL(oldest);
         }
       }
@@ -305,6 +324,7 @@ export class MaterialsView {
     this.failedPreviewMessage = null;
     this.loadedRawHtml = null;
     this.loadedDocxHtml = null;
+    this.loadedPptxHtml = null;
     this.loadedJsonSource = null;
     this.htmlTooLargeForId = null;
     this.loadingDetailForId = null;
@@ -322,8 +342,15 @@ export class MaterialsView {
       if (this.originalViewMode === 'clauses' && !hasClauses) return 'original';
       return this.originalViewMode;
     }
-    // Binary native formats (PDF / HTML / DOCX) open in Original Format by default so original formatting is never hidden
-    if (record.format === 'pdf' || record.format === 'html' || record.format === 'docx') {
+    // Binary / slide / archive formats open in Original / Slide Deck view by default
+    if (
+      record.format === 'pdf' ||
+      record.format === 'html' ||
+      record.format === 'docx' ||
+      record.format === 'pptx' ||
+      record.format === 'doc' ||
+      record.format === 'ppt'
+    ) {
       return 'original';
     }
     // Policy MD/JSON packs with structured clauses show anchored clauses by default when split-comparing
@@ -484,6 +511,9 @@ export class MaterialsView {
     });
     uploadBtn.addEventListener('click', () => {
       this.showUploadPanel = !this.showUploadPanel;
+      if (!this.showUploadPanel) {
+        this.fileParseSeq += 1;
+      }
       this.editDraft = null;
       this.statusNotice = null;
       this.rerender();
@@ -555,6 +585,9 @@ export class MaterialsView {
       { key: 'md', label: 'MD' },
       { key: 'pdf', label: 'PDF' },
       { key: 'docx', label: 'DOCX' },
+      { key: 'pptx', label: 'PPTX' },
+      { key: 'doc', label: 'DOC' },
+      { key: 'ppt', label: 'PPT' },
       { key: 'html', label: 'HTML' },
       { key: 'txt', label: 'TXT' },
     ];
@@ -659,7 +692,18 @@ export class MaterialsView {
 
     if (this.fullscreenOriginal) {
       this.attachFullscreenEsc();
-      container.appendChild(this.renderFullscreenOriginalModal(lang, selected));
+      const modalEl = this.renderFullscreenOriginalModal(lang, selected);
+      container.appendChild(modalEl);
+      if (this.focusModalOnOpen) {
+        this.focusModalOnOpen = false;
+        window.requestAnimationFrame(() => {
+          const initialFocus =
+            modalEl.querySelector<HTMLElement>('[data-action="toggle-fullscreen-original"]') ??
+            modalEl.querySelector<HTMLElement>('input[data-search="original-doc"]') ??
+            modalEl;
+          initialFocus.focus();
+        });
+      }
     } else {
       this.detachFullscreenEsc();
     }
@@ -671,13 +715,18 @@ export class MaterialsView {
         selected.source === 'cloud' &&
         !selected.rawTextLoaded &&
         this.loadingDetailForId === selected.id;
+      const awaitingBinaryPreview =
+        (selected.format === 'pptx' || selected.format === 'docx') &&
+        selected.hasFileBlob &&
+        this.loadedPreviewForId !== selected.id &&
+        this.failedPreviewForId !== selected.id;
       if (target) {
         this.pendingAnchorJump = null;
         target.classList.remove('search-dimmed');
         target.classList.add('anchor-focused');
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
         pulseHighlight(target);
-      } else if (!awaitingCloudText) {
+      } else if (!awaitingCloudText && !awaitingBinaryPreview) {
         this.pendingAnchorJump = null;
       }
     }
@@ -711,8 +760,8 @@ export class MaterialsView {
               )
             : pickLangText(
                 lang,
-                '点击上方「+ 导入文档 / 知识包」体验 .findeck.json 知识包或 .md/.pdf/.docx/.html 即时拆解。',
-                'Click "+ Import Doc / Pack" to import a .findeck.json pack or parse .md/.pdf/.docx/.html locally.'
+                '点击上方「+ 导入文档 / 知识包」体验 .findeck.json 知识包或 Word (.docx/.doc) / PPT (.pptx/.ppt) / PDF / Markdown 即时导入。',
+                'Click "+ Import Doc / Pack" to import .findeck.json packs or Word (.docx/.doc), PPT (.pptx/.ppt), PDF, or Markdown files.'
               ),
       })
     );
@@ -1008,7 +1057,7 @@ export class MaterialsView {
       className: 'sr-only-input',
       attrs: {
         type: 'file',
-        accept: '.json,.findeck.json,.md,.markdown,.pdf,.docx,.html,.htm,.txt',
+        accept: '.json,.findeck.json,.md,.markdown,.pdf,.docx,.pptx,.doc,.ppt,.html,.htm,.txt',
         'data-input': 'material-file',
       },
     }) as HTMLInputElement;
@@ -1044,6 +1093,8 @@ export class MaterialsView {
             isAgentPack: true,
             parsed: {
               format: 'json',
+              parseStatus: 'parsed',
+              indexingPolicy: 'indexable',
               mimeType: 'application/json',
               cleanFileName: file.name,
               titleGuess: pack.title,
@@ -1088,6 +1139,7 @@ export class MaterialsView {
           text: parsed.rawText,
           headings: parsed.headings,
           warning: parsed.warning,
+          pptxMeta: parsed.pptxMeta,
         });
         this.draft = {
           isAgentPack: false,
@@ -1146,8 +1198,8 @@ export class MaterialsView {
           ? `${this.draft.parsed.cleanFileName} (${formatFileSize(this.draft.bytes.byteLength)})`
           : pickLangText(
               lang,
-              '点击选择或拖拽文件到此处（支持 .findeck.json 知识包，或 .md / .pdf / .docx / .html / .txt，最大 15 MB）',
-              'Click or drop a .findeck.json pack or raw .md / .pdf / .docx / .html / .txt file (max 15 MB)'
+              '点击选择或拖拽文件到此处（支持 Word .docx/.doc · PPT .pptx/.ppt · PDF · Markdown · 知识包 .findeck.json，单文件上限 15 MB）',
+              'Click or drop Word (.docx/.doc), PPT (.pptx/.ppt), PDF, Markdown, or .findeck.json pack (max 15 MB)'
             ),
       })
     );
@@ -1156,8 +1208,8 @@ export class MaterialsView {
         className: 'search-hit-meta',
         text: pickLangText(
           lang,
-          '零费用纯本地解析与校验，发布前绝不自动上传；内部规章/课件请务必设为「口令私密」',
-          'Validated & parsed locally at zero cost; set restricted handbooks/slides to Private'
+          '零费用纯本地解析与安全校验；图片密集型超大 PPT 建议先在 PowerPoint/WPS 压缩图片或导出精简 PDF；内部资料请设为「口令私密」',
+          'Parsed locally at zero cost; compress heavy image PPTs or export PDF if > 15 MB; set restricted files to Private'
         ),
       })
     );
@@ -1182,7 +1234,7 @@ export class MaterialsView {
         el('strong', {
           text: d.pairedAttachmentName
             ? pickLangText(lang, `已附挂原文件：${d.pairedAttachmentName}`, `Paired original: ${d.pairedAttachmentName}`)
-            : pickLangText(lang, '可选：为此 Agent 知识包附挂原文件（.pdf / .docx / .md / .html）', 'Optional: Pair original file (.pdf / .docx / .md / .html)'),
+            : pickLangText(lang, '可选：为此 Agent 知识包附挂原文件（.pdf / .docx / .pptx / .md / .html）', 'Optional: Pair original file (.pdf / .docx / .pptx / .md / .html)'),
         })
       );
       attachText.appendChild(
@@ -1203,7 +1255,7 @@ export class MaterialsView {
       );
       const attachInput = el('input', {
         className: 'sr-only-input',
-        attrs: { type: 'file', accept: '.pdf,.docx,.md,.html,.htm,.txt' },
+        attrs: { type: 'file', accept: '.pdf,.docx,.pptx,.md,.html,.htm,.txt' },
       }) as HTMLInputElement;
       attachInput.addEventListener('change', async () => {
         const f = attachInput.files?.[0];
@@ -1460,10 +1512,99 @@ export class MaterialsView {
 
     card.appendChild(formGrid);
 
+    const isWave0LocalOnlyFmt =
+      d.parsed.format === 'pptx' || d.parsed.format === 'doc' || d.parsed.format === 'ppt';
+    const cloudBlocksNewFmt = matState.mode === 'cloud' && isWave0LocalOnlyFmt;
+
+    if (cloudBlocksNewFmt) {
+      const lockNotice = el('div', { className: 'callout-pitfall' });
+      lockNotice.appendChild(
+        el('span', {
+          className: 'callout-label',
+          text: pickLangText(lang, 'Wave 0 本地优先提示', 'Wave 0 Local-First Notice'),
+        })
+      );
+      lockNotice.appendChild(
+        document.createTextNode(
+          pickLangText(
+            lang,
+            `当前连接的云端为 v3.1 后端，暂未开通 .${d.parsed.format} 云端同步（待 Wave 1A 云端迁移上线后解锁）。点击下方按钮可保留当前云端配置与会话口令，同时将此文件直接保存在本机 IndexedDB 离线库中阅读。`,
+            `Connected v3.1 cloud backend does not yet accept .${d.parsed.format} (scheduled for Wave 1A). Save directly to your local IndexedDB library below without disconnecting your cloud configuration.`
+          )
+        )
+      );
+      card.appendChild(lockNotice);
+    }
+
     const actions = el('div', { className: 'kp-actions' });
 
+    if (cloudBlocksNewFmt) {
+      const saveLocalOnlyBtn = el('button', {
+        className: 'btn btn-primary',
+        text: this.busy
+          ? pickLangText(lang, '正在保存到本机...', 'Saving Locally...')
+          : pickLangText(lang, '保留云端配置 · 仅保存至本机离线库', 'Keep Cloud · Save Locally Only'),
+        attrs: { type: 'button', 'data-action': 'save-local-only-wave0' },
+      });
+      saveLocalOnlyBtn.disabled = this.busy || this.aiAnalyzing;
+      saveLocalOnlyBtn.addEventListener('click', async () => {
+        if (d.visibility === 'private' && d.passcode.trim().length < MIN_PASSCODE_LENGTH) {
+          this.statusNotice = {
+            kind: 'error',
+            text: pickLangText(
+              lang,
+              `设为「口令私密」时访问口令至少需要 ${MIN_PASSCODE_LENGTH} 位字符。`,
+              `Private passcode must be at least ${MIN_PASSCODE_LENGTH} characters.`
+            ),
+          };
+          this.rerender();
+          return;
+        }
+        this.busy = true;
+        this.statusNotice = null;
+        this.rerender();
+        try {
+          await this.store.uploadMaterialLocalOnly({
+            title: d.title.trim() || d.parsed.cleanFileName,
+            fileName: d.parsed.cleanFileName,
+            format: d.parsed.format,
+            parseStatus: d.parsed.parseStatus,
+            indexingPolicy: d.parsed.indexingPolicy,
+            mimeType: d.parsed.mimeType,
+            bytes: d.bytes,
+            docType: d.docType,
+            moduleTag: d.moduleTag,
+            visibility: d.visibility,
+            passcode: d.visibility === 'private' ? d.passcode.trim() : undefined,
+            analysis: { ...d.analysis, docType: d.docType },
+            rawText: d.parsed.rawText,
+          });
+          this.draft = null;
+          this.showUploadPanel = false;
+          this.resetRecordTransientState();
+          this.statusNotice = {
+            kind: 'info',
+            text: pickLangText(
+              lang,
+              '已保存至本机 IndexedDB 离线库并加入总览导航（原有云端配置与会话口令已完整保留）。',
+              'Saved to Local IndexedDB and indexed in Hub while preserving your cloud connection.'
+            ),
+          };
+        } catch (err) {
+          this.statusNotice = {
+            kind: 'error',
+            text: err instanceof Error ? err.message : '本机保存失败。',
+          };
+        } finally {
+          this.busy = false;
+          this.rerender();
+        }
+      });
+      actions.appendChild(saveLocalOnlyBtn);
+    }
+
     // Optional Author-only Cloud AI Deep Decomposition button
-    if (matState.mode === 'cloud' && !d.isAgentPack) {
+    if (matState.mode === 'cloud' && !d.isAgentPack && !cloudBlocksNewFmt && d.parsed.parseStatus !== 'legacy_binary') {
       const aiBtn = el('button', {
         className: 'btn btn-sm btn-quant',
         text: this.aiAnalyzing
@@ -1505,76 +1646,80 @@ export class MaterialsView {
       actions.appendChild(aiBtn);
     }
 
-    const publishBtn = el('button', {
-      className: 'btn btn-primary',
-      text: this.busy
-        ? pickLangText(lang, '正在发布...', 'Publishing...')
-        : matState.mode === 'cloud'
-          ? pickLangText(lang, '确认发布到云端', 'Publish to Cloud')
-          : pickLangText(lang, '保存到本地工作台', 'Save to Local Workbench'),
-      attrs: { type: 'button', 'data-action': 'publish-material' },
-    });
-    publishBtn.disabled = this.busy || this.aiAnalyzing;
-    publishBtn.addEventListener('click', async () => {
-      if (d.visibility === 'private' && d.passcode.trim().length < MIN_PASSCODE_LENGTH) {
-        this.statusNotice = {
-          kind: 'error',
-          text: pickLangText(
-            lang,
-            `设为「口令私密」时访问口令至少需要 ${MIN_PASSCODE_LENGTH} 位字符。`,
-            `Private passcode must be at least ${MIN_PASSCODE_LENGTH} characters.`
-          ),
-        };
-        this.rerender();
-        return;
-      }
+    if (!cloudBlocksNewFmt) {
+      const publishBtn = el('button', {
+        className: 'btn btn-primary',
+        text: this.busy
+          ? pickLangText(lang, '正在发布...', 'Publishing...')
+          : matState.mode === 'cloud'
+            ? pickLangText(lang, '确认发布到云端', 'Publish to Cloud')
+            : pickLangText(lang, '保存到本地工作台', 'Save to Local Workbench'),
+        attrs: { type: 'button', 'data-action': 'publish-material' },
+      });
+      publishBtn.disabled = this.busy || this.aiAnalyzing;
+      publishBtn.addEventListener('click', async () => {
+        if (d.visibility === 'private' && d.passcode.trim().length < MIN_PASSCODE_LENGTH) {
+          this.statusNotice = {
+            kind: 'error',
+            text: pickLangText(
+              lang,
+              `设为「口令私密」时访问口令至少需要 ${MIN_PASSCODE_LENGTH} 位字符。`,
+              `Private passcode must be at least ${MIN_PASSCODE_LENGTH} characters.`
+            ),
+          };
+          this.rerender();
+          return;
+        }
 
-      this.busy = true;
-      this.statusNotice = null;
-      this.rerender();
-      try {
-        await this.store.uploadMaterial(
-          {
-            title: d.title.trim() || d.parsed.cleanFileName,
-            fileName: d.parsed.cleanFileName,
-            format: d.parsed.format,
-            mimeType: d.parsed.mimeType,
-            bytes: d.bytes,
-            docType: d.docType,
-            moduleTag: d.moduleTag,
-            visibility: d.visibility,
-            passcode: d.visibility === 'private' ? d.passcode.trim() : undefined,
-            analysis: { ...d.analysis, docType: d.docType },
-            rawText: d.parsed.rawText,
-          },
-          matState.mode === 'cloud' ? d.adminTokenInput : undefined
-        );
-        this.draft = null;
-        this.showUploadPanel = false;
-        this.resetRecordTransientState();
-        this.statusNotice = {
-          kind: 'info',
-          text: pickLangText(
-            lang,
-            matState.mode === 'cloud'
-              ? '文档已发布到云端，已自动加入总览导航矩阵并支持多端查看。'
-              : '文档已保存到本地 IndexedDB，并已同步加入「总览导航」目录。',
-            matState.mode === 'cloud'
-              ? 'Document published to cloud and indexed in Directory Hub.'
-              : 'Document saved to Local IndexedDB and indexed in Directory Hub.'
-          ),
-        };
-      } catch (err) {
-        this.statusNotice = {
-          kind: 'error',
-          text: err instanceof Error ? err.message : '发布失败。',
-        };
-      } finally {
-        this.busy = false;
+        this.busy = true;
+        this.statusNotice = null;
         this.rerender();
-      }
-    });
-    actions.appendChild(publishBtn);
+        try {
+          await this.store.uploadMaterial(
+            {
+              title: d.title.trim() || d.parsed.cleanFileName,
+              fileName: d.parsed.cleanFileName,
+              format: d.parsed.format,
+              parseStatus: d.parsed.parseStatus,
+              indexingPolicy: d.parsed.indexingPolicy,
+              mimeType: d.parsed.mimeType,
+              bytes: d.bytes,
+              docType: d.docType,
+              moduleTag: d.moduleTag,
+              visibility: d.visibility,
+              passcode: d.visibility === 'private' ? d.passcode.trim() : undefined,
+              analysis: { ...d.analysis, docType: d.docType },
+              rawText: d.parsed.rawText,
+            },
+            matState.mode === 'cloud' ? d.adminTokenInput : undefined
+          );
+          this.draft = null;
+          this.showUploadPanel = false;
+          this.resetRecordTransientState();
+          this.statusNotice = {
+            kind: 'info',
+            text: pickLangText(
+              lang,
+              matState.mode === 'cloud'
+                ? '文档已发布到云端，已自动加入总览导航矩阵并支持多端查看。'
+                : '文档已保存到本地 IndexedDB，并已同步加入「总览导航」目录。',
+              matState.mode === 'cloud'
+                ? 'Document published to cloud and indexed in Directory Hub.'
+                : 'Document saved to Local IndexedDB and indexed in Directory Hub.'
+            ),
+          };
+        } catch (err) {
+          this.statusNotice = {
+            kind: 'error',
+            text: err instanceof Error ? err.message : '发布失败。',
+          };
+        } finally {
+          this.busy = false;
+          this.rerender();
+        }
+      });
+      actions.appendChild(publishBtn);
+    }
 
     const cancelBtn = el('button', {
       className: 'btn btn-sm',
@@ -1582,6 +1727,7 @@ export class MaterialsView {
       attrs: { type: 'button' },
     });
     cancelBtn.addEventListener('click', () => {
+      this.fileParseSeq += 1;
       this.draft = null;
       this.statusNotice = null;
       this.rerender();
@@ -2075,7 +2221,10 @@ export class MaterialsView {
       );
       const list = el('ul', { className: 'outline-list' });
       const supportsDomAnchor =
-        record.format === 'md' || record.format === 'docx' || record.format === 'json';
+        record.format === 'md' ||
+        record.format === 'docx' ||
+        record.format === 'pptx' ||
+        record.format === 'json';
 
       for (const h of a.outline) {
         const li = el('li', { className: `outline-lv-${h.level}` });
@@ -2242,14 +2391,42 @@ export class MaterialsView {
   private renderFullscreenOriginalModal(lang: LangMode, record: MaterialRecord): HTMLElement {
     const backdrop = el('div', {
       className: 'orig-modal-backdrop',
-      attrs: { 'data-modal': 'fullscreen-original', role: 'dialog', 'aria-modal': 'true' },
+      attrs: {
+        'data-modal': 'fullscreen-original',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': `${pickUiText(lang, '全屏原文件阅读器', 'Fullscreen Original Reader')} · ${record.title}`,
+        tabindex: '-1',
+      },
     });
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) {
+        this.clearHtmlDebounce();
         this.fullscreenOriginal = false;
+        this.focusModalOnOpen = false;
         this.restoreFocusAfterModal = true;
         this.detachFullscreenEsc();
         this.rerender();
+      }
+    });
+    backdrop.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab') return;
+      const focusables = Array.from(
+        backdrop.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], summary, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((elNode) => !elNode.hidden && elNode.offsetParent !== null);
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !backdrop.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !backdrop.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
       }
     });
 
@@ -2325,6 +2502,7 @@ export class MaterialsView {
         attrs: { type: 'button', 'data-orig-view': vc.key },
       });
       b.addEventListener('click', () => {
+        this.clearHtmlDebounce();
         this.originalViewMode = vc.key;
         this.originalViewUserChosen = true;
         this.originalSearchActiveIdx = 0;
@@ -2380,8 +2558,12 @@ export class MaterialsView {
       attrs: { type: 'button', 'data-action': 'toggle-fullscreen-original' },
     });
     fsBtn.addEventListener('click', () => {
+      this.clearHtmlDebounce();
       if (this.fullscreenOriginal) {
         this.restoreFocusAfterModal = true;
+        this.focusModalOnOpen = false;
+      } else {
+        this.focusModalOnOpen = true;
       }
       this.fullscreenOriginal = !this.fullscreenOriginal;
       this.rerender();
@@ -2824,10 +3006,135 @@ export class MaterialsView {
       return;
     }
 
-    // Mode C: Native / Original Format View
+    // Mode C: Native / Original / Slide Deck Content View
+    // C0. Legacy Binary (.doc / .ppt OLE2) Archive-Only Card (never render binary inline)
+    if (
+      record.format === 'doc' ||
+      record.format === 'ppt' ||
+      record.parseStatus === 'legacy_binary'
+    ) {
+      const box = el('div', {
+        className: 'legacy-archive-card',
+        attrs: { 'data-legacy-archive': 'true' },
+      });
+      box.appendChild(
+        el('strong', {
+          text: pickUiText(
+            lang,
+            `旧版 Office 二进制原件归档（.${record.format.toUpperCase()} / OLE2）`,
+            `Legacy Office Binary Archive (.${record.format.toUpperCase()} / OLE2)`
+          ),
+        })
+      );
+      box.appendChild(
+        el('p', {
+          className: 'view-subtitle',
+          text: pickUiText(
+            lang,
+            '为保证纯前端零依赖与安全隔离，系统不对旧版私有二进制做在线渲染或自动入索引。建议在 WPS / Microsoft Office / LibreOffice 中另存为 .docx / .pptx / .pdf 后重新导入以解锁正文拆解与文内检索；当前原件已安全保存，随时可下载查看。',
+            'Legacy OLE2 binaries are stored as download-only archives without inline rendering or indexing. Convert to .docx / .pptx / .pdf in Office, WPS, or LibreOffice to unlock decomposition and search.'
+          ),
+        })
+      );
+      const dlBtn = el('button', {
+        className: 'btn btn-primary btn-sm',
+        text: pickUiText(lang, `下载原件 (${record.fileName})`, `Download Original (${record.fileName})`),
+        attrs: { type: 'button', 'data-action': 'download-legacy-archive' },
+      });
+      dlBtn.addEventListener('click', () => void this.triggerDownload(record));
+      box.appendChild(dlBtn);
+      host.appendChild(box);
+      this.originalSearchHitCount = 0;
+      this.updateOrigSearchControls(lang);
+      return;
+    }
+
+    // C1b. PPTX Slide Deck Content Reconstruction Reader
+    if (record.format === 'pptx') {
+      if (this.failedPreviewForId === record.id) {
+        this.renderBinaryPreviewError(lang, host);
+        if (record.rawText) {
+          const sheet = el('div', { className: 'pptx-paper-sheet material-rendered-body' });
+          const mdHtml = renderSafeMarkdown(record.rawText).html;
+          const hl = highlightSafeHtml(mdHtml, q);
+          sheet.innerHTML = hl.html;
+          host.appendChild(sheet);
+          this.originalSearchHitCount = hl.count;
+          this.updateOrigSearchControls(lang);
+          this.applyActiveOrigSearchMark(scrollToHit);
+        } else {
+          this.originalSearchHitCount = 0;
+          this.updateOrigSearchControls(lang);
+        }
+        return;
+      }
+
+      if (this.loadedPreviewForId !== record.id && record.hasFileBlob) {
+        if (this.loadingPreviewForId !== record.id) {
+          void this.loadBinaryPreview(record);
+        }
+      }
+
+      if (this.loadedPreviewForId === record.id && this.loadedPptxHtml) {
+        const deck = el('div', {
+          className: 'pptx-paper-sheet material-rendered-body',
+          attrs: { 'data-pptx-sheet': 'true' },
+        });
+        const hl = highlightSafeHtml(this.loadedPptxHtml, q);
+        deck.innerHTML = hl.html;
+        host.appendChild(deck);
+        this.originalSearchHitCount = hl.count;
+        this.updateOrigSearchControls(lang);
+        this.applyActiveOrigSearchMark(scrollToHit);
+        return;
+      }
+
+      if (record.rawText) {
+        const sheet = el('div', { className: 'pptx-paper-sheet material-rendered-body' });
+        const mdHtml = renderSafeMarkdown(record.rawText).html;
+        const hl = highlightSafeHtml(mdHtml, q);
+        sheet.innerHTML = hl.html;
+        host.appendChild(sheet);
+        this.originalSearchHitCount = hl.count;
+        this.updateOrigSearchControls(lang);
+        this.applyActiveOrigSearchMark(scrollToHit);
+        return;
+      }
+
+      host.appendChild(
+        el('div', {
+          className: 'info-banner',
+          text: record.hasFileBlob
+            ? pickUiText(lang, '正在构建 PPTX 幻灯片内容视图……', 'Building PPTX slide deck reader...')
+            : pickUiText(lang, '原文件二进制数据不可用且无提取文本。', 'Original PPTX binary and extracted text unavailable.'),
+        })
+      );
+      this.originalSearchHitCount = 0;
+      this.updateOrigSearchControls(lang);
+      return;
+    }
+
     // C1. DOCX High-Fidelity Word A4 Paper Sheet
     if (record.format === 'docx') {
-      if (this.loadedPreviewForId !== record.id && record.hasFileBlob && this.failedPreviewForId !== record.id) {
+      if (this.failedPreviewForId === record.id) {
+        this.renderBinaryPreviewError(lang, host);
+        if (record.rawText) {
+          const sheet = el('div', { className: 'docx-paper-sheet material-rendered-body' });
+          const mdHtml = renderSafeMarkdown(record.rawText).html;
+          const hl = highlightSafeHtml(mdHtml, q);
+          sheet.innerHTML = hl.html;
+          host.appendChild(sheet);
+          this.originalSearchHitCount = hl.count;
+          this.updateOrigSearchControls(lang);
+          this.applyActiveOrigSearchMark(scrollToHit);
+        } else {
+          this.originalSearchHitCount = 0;
+          this.updateOrigSearchControls(lang);
+        }
+        return;
+      }
+
+      if (this.loadedPreviewForId !== record.id && record.hasFileBlob) {
         if (this.loadingPreviewForId !== record.id) {
           void this.loadBinaryPreview(record);
         }
@@ -2863,7 +3170,9 @@ export class MaterialsView {
       host.appendChild(
         el('div', {
           className: 'info-banner',
-          text: pickUiText(lang, '正在解析 DOCX 原格式版式……', 'Rendering DOCX original sheet...'),
+          text: record.hasFileBlob
+            ? pickUiText(lang, '正在解析 DOCX 原格式版式……', 'Rendering DOCX original sheet...')
+            : pickUiText(lang, '原文件二进制数据不可用且无提取文本。', 'Original DOCX binary and extracted text unavailable.'),
         })
       );
       this.originalSearchHitCount = 0;
@@ -3116,10 +3425,17 @@ export class MaterialsView {
    * - TXT / JSON: native browser text/plain or application/json tab
    */
   private async openOriginalInNativeFormat(lang: LangMode, record: MaterialRecord): Promise<void> {
+    if (record.format === 'doc' || record.format === 'ppt' || record.parseStatus === 'legacy_binary') {
+      await this.triggerDownload(record);
+      return;
+    }
+
     if (record.format === 'html') {
+      this.clearHtmlDebounce();
       this.originalViewMode = 'original';
       this.originalViewUserChosen = true;
       this.fullscreenOriginal = true;
+      this.focusModalOnOpen = true;
       this.rerender();
       return;
     }
@@ -3164,6 +3480,26 @@ export class MaterialsView {
         const payload = record.hasFileBlob ? await this.store.getMaterialFileBytes(record.id) : null;
         const text = payload ? formatPrettyJson(decodeUtf8Bytes(payload.bytes)) : formatPrettyJson(record.rawText);
         this.deliverBlobToTab(lang, new Blob([text], { type: 'application/json;charset=utf-8' }), preWin);
+        return;
+      }
+
+      if (record.format === 'pptx') {
+        let pptxHtml = this.loadedPreviewForId === record.id ? this.loadedPptxHtml : null;
+        if (!pptxHtml && record.hasFileBlob) {
+          const payload = await this.store.getMaterialFileBytes(record.id);
+          if (payload) {
+            const rendered = await renderRichPptxHtml(payload.bytes, browserInflate);
+            if (rendered.html) pptxHtml = rendered.html;
+          }
+        }
+        const bodyHtml = pptxHtml || renderSafeMarkdown(record.rawText || '').html;
+        const standalone = buildStandaloneOriginalHtml({
+          title: record.title,
+          fileName: record.fileName,
+          formatLabel: 'PPTX · SLIDE DECK',
+          bodyHtml,
+        });
+        this.deliverBlobToTab(lang, new Blob([standalone], { type: 'text/html;charset=utf-8' }), preWin);
         return;
       }
 
@@ -3249,6 +3585,11 @@ export class MaterialsView {
         const rendered = await renderRichDocxHtml(payload.bytes, browserInflate);
         if (seq !== this.previewSeq || this.lastRenderedRecordId !== record.id) return;
         this.loadedDocxHtml = rendered.html || null;
+        this.loadedPreviewForId = record.id;
+      } else if (record.format === 'pptx') {
+        const rendered = await renderRichPptxHtml(payload.bytes, browserInflate);
+        if (seq !== this.previewSeq || this.lastRenderedRecordId !== record.id) return;
+        this.loadedPptxHtml = rendered.html || null;
         this.loadedPreviewForId = record.id;
       } else if (record.format === 'json') {
         this.loadedJsonSource = decodeUtf8Bytes(payload.bytes);

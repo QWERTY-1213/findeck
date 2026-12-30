@@ -22,7 +22,32 @@ import type { LangMode } from '../../data/types';
 import { appendHighlightedText, clearEl, el, pickUiText, svgEl } from '../dom';
 import type { AppStore, HubDomainFilter } from '../store';
 
+type HubViewMode = 'cards' | 'tree';
 type TreeScopeFilter = 'all' | 'course' | 'policy' | 'imported';
+
+const HUB_VIEW_MODE_KEY = 'findeck_hub_view_mode_v1';
+
+function loadHubViewMode(): HubViewMode {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(HUB_VIEW_MODE_KEY);
+      if (saved === 'cards' || saved === 'tree') return saved;
+    }
+  } catch {
+    // ignore private-mode storage errors
+  }
+  return 'cards';
+}
+
+function saveHubViewMode(mode: HubViewMode): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(HUB_VIEW_MODE_KEY, mode);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function getDocTypeLabel(docType: DocumentType, lang: LangMode): string {
   if (docType === 'course') return pickUiText(lang, '学科课件', 'Course');
@@ -31,9 +56,19 @@ function getDocTypeLabel(docType: DocumentType, lang: LangMode): string {
 }
 
 function getSourceLabel(source: MaterialRecord['source'], lang: LangMode): string {
-  if (source === 'builtin') return pickUiText(lang, '内置示范', 'Built-In');
-  if (source === 'cloud') return pickUiText(lang, '云端同步', 'Cloud');
-  return pickUiText(lang, '本地离线', 'Local');
+  if (source === 'builtin') return pickUiText(lang, '内置示例', 'Sample');
+  if (source === 'cloud') return pickUiText(lang, '云端', 'Cloud');
+  return pickUiText(lang, '本地', 'Local');
+}
+
+function getPolicyPrimaryAnchor(mat: MaterialRecord): string {
+  const pol = mat.analysis.policy;
+  if (!pol) return 'analysis-summary';
+  if (pol.redLines.length > 0) return 'policy-redlines';
+  if (pol.decisionRules.length > 0) return 'policy-decisions';
+  if (pol.procedures.length > 0 || pol.checklist.length > 0) return 'policy-procedures';
+  if (pol.faqs.length > 0) return 'policy-faq';
+  return 'policy-scope';
 }
 
 function createSearchIconSvg(): SVGSVGElement {
@@ -69,7 +104,7 @@ function downloadSamplePack(): void {
 }
 
 export class HubView {
-  private showFullTree = true;
+  private viewMode: HubViewMode = loadHubViewMode();
   private directoryQuery = '';
   private treeScope: TreeScopeFilter = 'all';
   private collapsedTreeGroups = new Set<string>();
@@ -78,6 +113,9 @@ export class HubView {
   // Live DOM refs so typing in the Hub directory search never destroys input focus
   private dirMatchBadgeEl: HTMLElement | null = null;
   private dirClearBtnEl: HTMLButtonElement | null = null;
+  private dirKbdHintEl: HTMLElement | null = null;
+  private viewCardsCountEl: HTMLElement | null = null;
+  private viewTreeCountEl: HTMLElement | null = null;
   private matrixBodyEl: HTMLElement | null = null;
   private treeBodyEl: HTMLElement | null = null;
   private treeCountBadgeEl: HTMLElement | null = null;
@@ -128,14 +166,124 @@ export class HubView {
     };
   }
 
-  private runDirectorySearch(allMaterials: readonly MaterialRecord[]): HubDirectorySearchResult {
-    return filterHubDirectory(this.directoryQuery, {
-      modules: MODULES,
-      knowledgePoints: KNOWLEDGE_POINTS,
-      flashcards: FLASHCARDS,
-      quizzes: QUIZZES,
-      materials: allMaterials,
-    });
+  private runDirectorySearch(
+    allMaterials: readonly MaterialRecord[],
+    lang: LangMode
+  ): HubDirectorySearchResult {
+    return filterHubDirectory(
+      this.directoryQuery,
+      {
+        modules: MODULES,
+        knowledgePoints: KNOWLEDGE_POINTS,
+        flashcards: FLASHCARDS,
+        quizzes: QUIZZES,
+        materials: allMaterials,
+      },
+      lang
+    );
+  }
+
+  private matchesDomainFilter(mat: MaterialRecord, domainFilter: HubDomainFilter): boolean {
+    if (domainFilter === 'all') return true;
+    if (domainFilter === 'private') return mat.visibility === 'private';
+    return mat.docType === domainFilter;
+  }
+
+  private computeTreeModel(
+    domainFilter: HubDomainFilter,
+    allMaterials: readonly MaterialRecord[],
+    searchRes: HubDirectorySearchResult,
+    scope: TreeScopeFilter
+  ): {
+    courseAllowed: boolean;
+    visibleCourseKps: typeof KNOWLEDGE_POINTS;
+    policyDocs: MaterialRecord[];
+    visiblePolicies: MaterialRecord[];
+    userDocs: MaterialRecord[];
+    visibleUserDocs: MaterialRecord[];
+    courseNodeCount: number;
+    policyNodeCount: number;
+    importedNodeCount: number;
+    visibleDocCount: number;
+    activeNodeTotal: number;
+  } {
+    const courseAllowed = domainFilter === 'all' || domainFilter === 'course';
+    const domainMaterials = allMaterials.filter((m) => this.matchesDomainFilter(m, domainFilter));
+
+    const visibleCourseKps = !courseAllowed
+      ? []
+      : searchRes.active
+        ? KNOWLEDGE_POINTS.filter((k) => searchRes.course.kpIds.includes(k.id))
+        : KNOWLEDGE_POINTS;
+
+    const courseMatchedOther =
+      courseAllowed &&
+      searchRes.active &&
+      visibleCourseKps.length === 0 &&
+      searchRes.course.matched;
+    const courseNodeCount =
+      courseAllowed && (scope === 'all' || scope === 'course')
+        ? visibleCourseKps.length + (courseMatchedOther ? 1 : 0)
+        : 0;
+
+    const policyDocs = domainMaterials.filter((m) => m.docType === 'policy');
+    const visiblePolicies = searchRes.active
+      ? policyDocs.filter((p) => searchRes.materials[p.id]?.matched)
+      : policyDocs;
+
+    let policyNodeCount = 0;
+    if (scope === 'all' || scope === 'policy') {
+      for (const pDoc of visiblePolicies) {
+        const clauses = pDoc.analysis.policy?.clauses ?? [];
+        if (searchRes.active) {
+          const mm = searchRes.materials[pDoc.id];
+          policyNodeCount += mm && mm.matchedClauseIds.length > 0 ? mm.matchedClauseIds.length : 1;
+        } else {
+          policyNodeCount += Math.max(1, clauses.length);
+        }
+      }
+    }
+
+    const allUserDocs = domainMaterials.filter((m) => m.id !== BUILTIN_POLICY_GUIDE_ID);
+    const userDocs =
+      scope === 'imported'
+        ? allUserDocs
+        : allUserDocs.filter((m) => m.docType !== 'policy');
+    const visibleUserDocs = searchRes.active
+      ? userDocs.filter((u) => searchRes.materials[u.id]?.matched)
+      : userDocs;
+
+    let importedNodeCount = 0;
+    if (scope === 'all' || scope === 'imported') {
+      for (const uDoc of visibleUserDocs) {
+        if (searchRes.active) {
+          const mm = searchRes.materials[uDoc.id];
+          importedNodeCount +=
+            mm && mm.matchedOutlineAnchors.length > 0 ? mm.matchedOutlineAnchors.length : 1;
+        } else {
+          importedNodeCount += Math.max(1, uDoc.analysis.outline.length);
+        }
+      }
+    }
+
+    const visibleDocCount =
+      (courseNodeCount > 0 ? 1 : 0) +
+      (scope === 'all' || scope === 'policy' ? visiblePolicies.length : 0) +
+      (scope === 'all' || scope === 'imported' ? visibleUserDocs.length : 0);
+
+    return {
+      courseAllowed,
+      visibleCourseKps,
+      policyDocs,
+      visiblePolicies,
+      userDocs,
+      visibleUserDocs,
+      courseNodeCount,
+      policyNodeCount,
+      importedNodeCount,
+      visibleDocCount,
+      activeNodeTotal: courseNodeCount + policyNodeCount + importedNodeCount,
+    };
   }
 
   private updateSearchableRegions(): void {
@@ -143,60 +291,91 @@ export class HubView {
     const ui = this.store.getUi();
     const allMaterials = this.store.getMaterialsState().items;
     const metrics = this.getCourseMetrics();
-    const searchRes = this.runDirectorySearch(allMaterials);
+    const searchRes = this.runDirectorySearch(allMaterials, lang);
 
+    const hasRawQuery = this.directoryQuery.length > 0;
     if (this.dirClearBtnEl) {
-      this.dirClearBtnEl.hidden = this.directoryQuery.trim().length === 0;
+      this.dirClearBtnEl.hidden = !hasRawQuery;
     }
+    if (this.dirKbdHintEl) {
+      this.dirKbdHintEl.hidden = hasRawQuery;
+    }
+    const visibleCourse =
+      (ui.hubDomainFilter === 'all' || ui.hubDomainFilter === 'course') &&
+      (!searchRes.active || searchRes.course.matched)
+        ? 1
+        : 0;
+    const visibleMatCount = allMaterials.filter((m) => {
+      if (!this.matchesDomainFilter(m, ui.hubDomainFilter)) return false;
+      return !searchRes.active || Boolean(searchRes.materials[m.id]?.matched);
+    }).length;
+    const visibleDocs = visibleCourse + visibleMatCount;
+    const totalAllDocs = 1 + allMaterials.length;
+
+    if (this.viewCardsCountEl) {
+      this.viewCardsCountEl.textContent = String(visibleDocs);
+    }
+
+    const effectiveScope: TreeScopeFilter = this.viewMode === 'tree' ? this.treeScope : 'all';
+    const treeModel = this.computeTreeModel(
+      ui.hubDomainFilter,
+      allMaterials,
+      searchRes,
+      effectiveScope
+    );
+    if (this.viewTreeCountEl) {
+      this.viewTreeCountEl.textContent = String(treeModel.activeNodeTotal);
+    }
+
     if (this.dirMatchBadgeEl) {
       if (searchRes.active) {
-        const visibleCourse =
-          (ui.hubDomainFilter === 'all' || ui.hubDomainFilter === 'course') &&
-          searchRes.course.matched
-            ? 1
-            : 0;
-        const visibleMatCount = allMaterials.filter((m) => {
-          if (ui.hubDomainFilter === 'private' && m.visibility !== 'private') return false;
-          if (
-            ui.hubDomainFilter !== 'all' &&
-            ui.hubDomainFilter !== 'private' &&
-            m.docType !== ui.hubDomainFilter
-          ) {
-            return false;
-          }
-          return Boolean(searchRes.materials[m.id]?.matched);
-        }).length;
-        const visibleDocs = visibleCourse + visibleMatCount;
-
-        if (ui.hubDomainFilter !== 'all' && visibleDocs !== searchRes.totalMatchedDocs) {
+        const scopedDocs =
+          this.viewMode === 'tree' && this.treeScope !== 'all'
+            ? treeModel.visibleDocCount
+            : visibleDocs;
+        const scopedHits = treeModel.activeNodeTotal;
+        const isFilteredSubset =
+          (ui.hubDomainFilter !== 'all' || (this.viewMode === 'tree' && this.treeScope !== 'all')) &&
+          scopedDocs !== searchRes.totalMatchedDocs;
+        if (isFilteredSubset) {
           this.dirMatchBadgeEl.textContent = pickUiText(
             lang,
-            `当前区 ${visibleDocs} 份（全库 ${searchRes.totalMatchedDocs} 份 · ${searchRes.totalMatchedNodes} 节点）`,
-            `${visibleDocs} in tab (${searchRes.totalMatchedDocs} total · ${searchRes.totalMatchedNodes} nodes)`
+            `当前 ${scopedDocs} 份（全库 ${searchRes.totalMatchedDocs} 份）`,
+            `${scopedDocs} here (${searchRes.totalMatchedDocs} total)`
           );
         } else {
           this.dirMatchBadgeEl.textContent = pickUiText(
             lang,
-            `命中 ${visibleDocs} 份文档 · ${searchRes.totalMatchedNodes} 个节点`,
-            `${visibleDocs} docs · ${searchRes.totalMatchedNodes} nodes`
+            `找到 ${scopedDocs} 份 · ${scopedHits} 处`,
+            `${scopedDocs} docs · ${scopedHits} hits`
           );
         }
-        this.dirMatchBadgeEl.className = `hub-search-stat${visibleDocs === 0 ? ' is-empty' : ' is-hit'}`;
+        this.dirMatchBadgeEl.className = `hub-search-stat${scopedDocs === 0 ? ' is-empty' : ' is-hit'}`;
+      } else if (ui.hubDomainFilter !== 'all' || (this.viewMode === 'tree' && this.treeScope !== 'all')) {
+        const shownDocs =
+          this.viewMode === 'tree' && this.treeScope !== 'all'
+            ? treeModel.visibleDocCount
+            : visibleDocs;
+        this.dirMatchBadgeEl.textContent = pickUiText(
+          lang,
+          `${shownDocs} / ${totalAllDocs} 份`,
+          `${shownDocs} of ${totalAllDocs}`
+        );
+        this.dirMatchBadgeEl.className = 'hub-search-stat';
       } else {
         this.dirMatchBadgeEl.textContent = pickUiText(
           lang,
-          `共 ${1 + allMaterials.length} 份文档 · ${KNOWLEDGE_POINTS.length} 考点`,
-          `${1 + allMaterials.length} docs · ${KNOWLEDGE_POINTS.length} KPs`
+          `${totalAllDocs} 份资料`,
+          `${totalAllDocs} items`
         );
         this.dirMatchBadgeEl.className = 'hub-search-stat';
       }
     }
 
-    if (this.matrixBodyEl) {
+    if (this.viewMode === 'cards' && this.matrixBodyEl) {
       this.renderMatrixBody(this.matrixBodyEl, lang, ui.hubDomainFilter, allMaterials, metrics, searchRes);
-    }
-    if (this.treeBodyEl) {
-      this.renderTreeBody(this.treeBodyEl, lang, allMaterials, searchRes);
+    } else if (this.viewMode === 'tree' && this.treeBodyEl) {
+      this.renderTreeBody(this.treeBodyEl, lang, ui.hubDomainFilter, allMaterials, searchRes, treeModel);
     }
   }
 
@@ -208,8 +387,6 @@ export class HubView {
     const ui = this.store.getUi();
     const matState = this.store.getMaterialsState();
     const allMaterials = matState.items;
-    const metrics = this.getCourseMetrics();
-    const searchRes = this.runDirectorySearch(allMaterials);
 
     const policyDocs = allMaterials.filter((m) => m.docType === 'policy');
     const extraCourseDocs = allMaterials.filter((m) => m.docType === 'course');
@@ -217,45 +394,16 @@ export class HubView {
     const privateDocs = allMaterials.filter((m) => m.visibility === 'private');
     const totalDocsCount = 1 + allMaterials.length;
 
-    let totalPolicyChecklistItems = 0;
-    let donePolicyChecklistItems = 0;
-    for (const pDoc of policyDocs) {
-      const items = pDoc.analysis.policy?.checklist ?? [];
-      if (items.length > 0) {
-        const ckProg = this.store.getChecklistProgress(
-          pDoc.id,
-          items.length,
-          items.map((c) => c.id)
-        );
-        totalPolicyChecklistItems += ckProg.total;
-        donePolicyChecklistItems += ckProg.done;
-      }
-    }
-
-    // 1. Compact Editorial Masthead
+    // 1. Quiet Editorial Masthead (no AI uppercase kicker, single clear focal action)
     const hero = el('section', {
       className: 'hub-masthead',
       attrs: { 'data-hub-section': 'hero' },
     });
     const heroCopy = el('div', { className: 'hub-masthead-copy' });
     heroCopy.appendChild(
-      el('div', {
-        className: 'hub-kicker mono',
-        text: pickUiText(
-          lang,
-          'FINDECK v3.1 · 知识目录与文档工作台',
-          'FINDECK v3.1 · KNOWLEDGE DIRECTORY'
-        ),
-      })
-    );
-    heroCopy.appendChild(
       el('h2', {
         className: 'hub-masthead-title',
-        text: pickUiText(
-          lang,
-          '学科课件、规章制度与通用资料总目录',
-          'Courses, Policy Handbooks & Document Directory'
-        ),
+        text: pickUiText(lang, '资料架', 'Library'),
       })
     );
     heroCopy.appendChild(
@@ -263,8 +411,8 @@ export class HubView {
         className: 'hub-masthead-sub',
         text: pickUiText(
           lang,
-          '支持目录即时检索、结构化拆解直达，以及原文件按原格式直接打开与文内搜索；离线零密钥即用。',
-          'Instant directory search, structured sub-section jumps, and direct original-format viewing with in-document search.'
+          '课程笔记、规章条款与个人文档。',
+          'Course notes, policy handbooks, and personal documents.'
         ),
       })
     );
@@ -273,16 +421,16 @@ export class HubView {
     const heroActions = el('div', { className: 'hub-masthead-actions' });
     const uploadCta = el('button', {
       className: 'btn btn-primary btn-sm',
-      text: pickUiText(lang, '+ 导入文档 / 知识包', '+ Import Doc / Pack'),
+      text: pickUiText(lang, '+ 导入文档', '+ Import'),
       attrs: { type: 'button', 'data-action': 'hub-open-upload' },
     });
     uploadCta.addEventListener('click', () => this.store.openMaterialUploader());
     heroActions.appendChild(uploadCta);
 
     const passcodeCta = el('button', {
-      className: `btn btn-sm${matState.activePasscode ? ' btn-quant' : ''}`,
+      className: `btn btn-sm hub-ghost-btn${matState.activePasscode ? ' is-unlocked' : ''}`,
       text: matState.activePasscode
-        ? pickUiText(lang, '私密区已解锁', 'Private Unlocked')
+        ? pickUiText(lang, '私密已解锁', 'Unlocked')
         : pickUiText(lang, '口令解锁', 'Passcode'),
       attrs: { type: 'button', 'data-action': 'hub-open-passcode' },
     });
@@ -290,8 +438,8 @@ export class HubView {
     heroActions.appendChild(passcodeCta);
 
     const sampleBtn = el('button', {
-      className: 'btn btn-sm',
-      text: pickUiText(lang, '示范知识包', 'Sample Pack'),
+      className: 'btn btn-sm hub-ghost-btn',
+      text: pickUiText(lang, '示例包', 'Sample Pack'),
       attrs: { type: 'button', 'data-action': 'hub-download-sample' },
     });
     sampleBtn.addEventListener('click', () => downloadSamplePack());
@@ -300,9 +448,9 @@ export class HubView {
     hero.appendChild(heroActions);
     container.appendChild(hero);
 
-    // 2. Integrated Directory Search + Refined Editorial Domain Strip
+    // 2. Borderless Search + Single-Line Editorial Underline Filter & View Bar
     const dirBar = el('section', {
-      className: 'card hub-directory-bar',
+      className: 'hub-directory-bar',
       attrs: { 'data-hub-section': 'directory-search' },
     });
 
@@ -318,12 +466,16 @@ export class HubView {
         'data-search': 'hub-directory',
         placeholder: pickUiText(
           lang,
-          '搜索首页目录：输入课程模块、考点、规章红线、条款号、FAQ 或文档标题...',
-          'Filter homepage directory: course KPs, policy red lines, clauses, FAQs, or file names...'
+          '搜文档、考点、条款号或关键词…',
+          'Search documents, clauses, or topics…'
         ),
-        'aria-label': pickUiText(lang, '首页目录搜索', 'Search homepage directory'),
+        'aria-label': pickUiText(lang, '检索资料架', 'Search library'),
       },
     }) as HTMLInputElement;
+
+    const kbdHint = el('span', { className: 'hub-dir-kbd mono', text: '/' });
+    kbdHint.hidden = this.directoryQuery.length > 0;
+    this.dirKbdHintEl = kbdHint;
 
     const clearBtn = el('button', {
       className: 'hub-dir-clear-btn',
@@ -331,10 +483,10 @@ export class HubView {
       attrs: {
         type: 'button',
         'data-action': 'clear-hub-search',
-        'aria-label': pickUiText(lang, '清空目录搜索', 'Clear directory search'),
+        'aria-label': pickUiText(lang, '清空搜索', 'Clear search'),
       },
     }) as HTMLButtonElement;
-    clearBtn.hidden = this.directoryQuery.trim().length === 0;
+    clearBtn.hidden = this.directoryQuery.length === 0;
     clearBtn.addEventListener('click', () => {
       this.directoryQuery = '';
       dirInput.value = '';
@@ -348,76 +500,45 @@ export class HubView {
       this.updateSearchableRegions();
     });
     dirInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.directoryQuery) {
+      if (e.key === 'Escape') {
         e.preventDefault();
-        this.directoryQuery = '';
-        dirInput.value = '';
-        this.updateSearchableRegions();
+        if (this.directoryQuery) {
+          this.directoryQuery = '';
+          dirInput.value = '';
+          this.updateSearchableRegions();
+        } else {
+          dirInput.blur();
+        }
       }
     });
 
     searchField.appendChild(dirInput);
+    searchField.appendChild(kbdHint);
     searchField.appendChild(clearBtn);
     searchRow.appendChild(searchField);
-
-    const matchBadge = el('span', {
-      className: 'hub-search-stat',
-      attrs: { 'data-hub-search-stat': 'true' },
-    });
-    this.dirMatchBadgeEl = matchBadge;
-    searchRow.appendChild(matchBadge);
     dirBar.appendChild(searchRow);
 
-    // Compact editorial domain filter tabs
+    // Unified Editorial Toolbar Row: Underline Domain Tabs (left) + Status & View Switch (right)
+    const toolbarRow = el('div', { className: 'hub-toolbar-row' });
+
     const tabRow = el('div', {
       className: 'hub-domain-tabs',
-      attrs: { role: 'tablist', 'aria-label': 'Domain Partitions' },
+      attrs: {
+        role: 'group',
+        'aria-label': pickUiText(lang, '资料分类', 'Library categories'),
+      },
     });
 
     const partitions: Array<{
       key: HubDomainFilter;
       label: string;
       count: number;
-      meta: string;
-      dotClass: string;
     }> = [
-      {
-        key: 'all',
-        label: pickUiText(lang, '全部资料', 'All'),
-        count: totalDocsCount,
-        meta: matState.mode === 'cloud' ? pickUiText(lang, '云端+内置', 'Cloud') : pickUiText(lang, '本地+内置', 'Offline'),
-        dotClass: 'dot-all',
-      },
-      {
-        key: 'course',
-        label: pickUiText(lang, '学科复习', 'Courses'),
-        count: 1 + extraCourseDocs.length,
-        meta: pickUiText(lang, `掌握 ${metrics.courseMasteryPct}%`, `${metrics.courseMasteryPct}%`),
-        dotClass: 'dot-course',
-      },
-      {
-        key: 'policy',
-        label: pickUiText(lang, '规章制度', 'Policies'),
-        count: policyDocs.length,
-        meta: pickUiText(lang, `清单 ${donePolicyChecklistItems}/${totalPolicyChecklistItems}`, `${donePolicyChecklistItems}/${totalPolicyChecklistItems}`),
-        dotClass: 'dot-policy',
-      },
-      {
-        key: 'general',
-        label: pickUiText(lang, '通用资料', 'General'),
-        count: generalDocs.length,
-        meta: pickUiText(lang, '研报与讲义', 'Notes'),
-        dotClass: 'dot-general',
-      },
-      {
-        key: 'private',
-        label: pickUiText(lang, '私密专区', 'Private'),
-        count: privateDocs.length,
-        meta: matState.activePasscode
-          ? pickUiText(lang, '已解锁', 'Unlocked')
-          : pickUiText(lang, `≥${MIN_PASSCODE_LENGTH}位口令`, 'Locked'),
-        dotClass: 'dot-private',
-      },
+      { key: 'all', label: pickUiText(lang, '全部', 'All'), count: totalDocsCount },
+      { key: 'course', label: pickUiText(lang, '学科', 'Courses'), count: 1 + extraCourseDocs.length },
+      { key: 'policy', label: pickUiText(lang, '规章', 'Policies'), count: policyDocs.length },
+      { key: 'general', label: pickUiText(lang, '通用', 'General'), count: generalDocs.length },
+      { key: 'private', label: pickUiText(lang, '私密', 'Private'), count: privateDocs.length },
     ];
 
     for (const part of partitions) {
@@ -426,137 +547,169 @@ export class HubView {
         className: `hub-domain-tab${isActive ? ' active' : ''}`,
         attrs: {
           type: 'button',
-          role: 'tab',
           'data-hub-filter': part.key,
           'aria-pressed': String(isActive),
-          'aria-selected': String(isActive),
         },
       });
-      btn.appendChild(el('span', { className: `hub-dot ${part.dotClass}` }));
       btn.appendChild(el('span', { className: 'hub-domain-tab-label', text: part.label }));
       btn.appendChild(el('span', { className: 'hub-domain-tab-count mono', text: String(part.count) }));
-      btn.appendChild(el('span', { className: 'hub-domain-tab-meta mono', text: part.meta }));
       btn.addEventListener('click', () => {
         this.store.setHubDomainFilter(part.key);
       });
       tabRow.appendChild(btn);
     }
 
-    dirBar.appendChild(tabRow);
-    container.appendChild(dirBar);
+    toolbarRow.appendChild(tabRow);
 
-    // 3. Documents x Sub-Section Direct-Jump Matrix
-    const matrixSec = el('section', {
-      className: 'hub-block',
-      attrs: { 'data-hub-section': 'matrix' },
+    const viewSwitchRow = el('div', { className: 'hub-view-switch-row' });
+    const matchBadge = el('span', {
+      className: 'hub-search-stat',
+      attrs: { 'data-hub-search-stat': 'true' },
     });
-    const matrixHead = el('div', { className: 'hub-sec-bar' });
-    matrixHead.appendChild(
-      el('h3', {
-        className: 'hub-sec-title',
-        text: pickUiText(lang, '文档工作台 · 板块直达', 'Documents & Direct Sub-Section Access'),
-      })
-    );
-    matrixHead.appendChild(
-      el('span', {
-        className: 'hub-sec-hint',
-        text: pickUiText(
-          lang,
-          '点击下方任意板块入口直达解析视图，或一键直开原格式原件',
-          'Jump straight into structured panels or open any document in its original format'
-        ),
-      })
-    );
-    matrixSec.appendChild(matrixHead);
+    this.dirMatchBadgeEl = matchBadge;
+    viewSwitchRow.appendChild(matchBadge);
 
-    const matrixBody = el('div', { className: 'hub-matrix-body' });
-    this.matrixBodyEl = matrixBody;
-    matrixSec.appendChild(matrixBody);
-    container.appendChild(matrixSec);
-
-    // 4. Beautified & Searchable Unified Cross-Library Directory Tree
-    const treeSec = el('section', {
-      className: 'card hub-block hub-tree-card',
-      attrs: { 'data-hub-section': 'directory-tree' },
+    const viewSeg = el('div', {
+      className: 'segmented hub-view-seg',
+      attrs: { role: 'group', 'aria-label': pickUiText(lang, '视图切换', 'View mode') },
     });
-    const treeHead = el('div', { className: 'hub-tree-header' });
-    const thLeft = el('div', { className: 'hub-tree-title-group' });
-    thLeft.appendChild(
-      el('h3', {
-        className: 'hub-sec-title',
-        text: pickUiText(lang, '跨全库统一目录树', 'Unified Cross-Library Directory'),
-      })
-    );
-    const treeCount = el('span', { className: 'hub-tree-count-pill mono' });
-    this.treeCountBadgeEl = treeCount;
-    thLeft.appendChild(treeCount);
-    treeHead.appendChild(thLeft);
 
-    const thRight = el('div', { className: 'hub-tree-controls' });
-    const scopeSeg = el('div', { className: 'segmented', attrs: { role: 'group', 'aria-label': 'Directory Tree Scope' } });
-    const scopes: Array<{ key: TreeScopeFilter; label: string }> = [
-      { key: 'all', label: pickUiText(lang, '全部', 'All') },
-      { key: 'course', label: pickUiText(lang, '课程考点', 'Course') },
-      { key: 'policy', label: pickUiText(lang, '规章条款', 'Policy') },
-      { key: 'imported', label: pickUiText(lang, '已导入', 'Imported') },
-    ];
-    for (const sc of scopes) {
-      const b = el('button', {
-        className: `seg-btn${this.treeScope === sc.key ? ' active' : ''}`,
-        text: sc.label,
-        attrs: { type: 'button', 'data-tree-scope': sc.key },
-      });
-      b.addEventListener('click', () => {
-        this.treeScope = sc.key;
-        this.rerender();
-      });
-      scopeSeg.appendChild(b);
-    }
-    thRight.appendChild(scopeSeg);
-
-    const toggleBtn = el('button', {
-      className: 'btn btn-sm',
-      text: this.showFullTree
-        ? pickUiText(lang, '收起目录', 'Collapse')
-        : pickUiText(lang, '展开目录', 'Expand'),
-      attrs: { type: 'button', 'data-action': 'toggle-hub-tree' },
+    const cardsModeBtn = el('button', {
+      className: `seg-btn${this.viewMode === 'cards' ? ' active' : ''}`,
+      attrs: {
+        type: 'button',
+        'data-hub-view-mode': 'cards',
+        'aria-pressed': String(this.viewMode === 'cards'),
+      },
     });
-    toggleBtn.addEventListener('click', () => {
-      this.showFullTree = !this.showFullTree;
+    cardsModeBtn.appendChild(el('span', { text: pickUiText(lang, '卡片', 'Cards') }));
+    const cardsCnt = el('span', { className: 'hub-seg-count mono', text: String(totalDocsCount) });
+    this.viewCardsCountEl = cardsCnt;
+    cardsModeBtn.appendChild(cardsCnt);
+    cardsModeBtn.addEventListener('click', () => {
+      if (this.viewMode === 'cards') return;
+      this.viewMode = 'cards';
+      this.treeScope = 'all';
+      saveHubViewMode('cards');
       this.rerender();
     });
-    thRight.appendChild(toggleBtn);
-    treeHead.appendChild(thRight);
-    treeSec.appendChild(treeHead);
 
-    const treeBody = el('div', { className: 'hub-tree-body' });
-    this.treeBodyEl = treeBody;
-    treeSec.appendChild(treeBody);
-    container.appendChild(treeSec);
+    const treeModeBtn = el('button', {
+      className: `seg-btn${this.viewMode === 'tree' ? ' active' : ''}`,
+      attrs: {
+        type: 'button',
+        'data-hub-view-mode': 'tree',
+        'aria-pressed': String(this.viewMode === 'tree'),
+      },
+    });
+    treeModeBtn.appendChild(el('span', { text: pickUiText(lang, '目录树', 'Tree') }));
+    const treeCnt = el('span', { className: 'hub-seg-count mono', text: '0' });
+    this.viewTreeCountEl = treeCnt;
+    treeModeBtn.appendChild(treeCnt);
+    treeModeBtn.addEventListener('click', () => {
+      if (this.viewMode === 'tree') return;
+      this.viewMode = 'tree';
+      saveHubViewMode('tree');
+      this.rerender();
+    });
+
+    viewSeg.appendChild(cardsModeBtn);
+    viewSeg.appendChild(treeModeBtn);
+    viewSwitchRow.appendChild(viewSeg);
+
+    toolbarRow.appendChild(viewSwitchRow);
+    dirBar.appendChild(toolbarRow);
+    container.appendChild(dirBar);
+
+    this.matrixBodyEl = null;
+    this.treeBodyEl = null;
+    this.treeCountBadgeEl = null;
+
+    if (this.viewMode === 'cards') {
+      // 3. Compact Document Cards Matrix (mutually exclusive with Tree)
+      const matrixSec = el('section', {
+        className: 'hub-block',
+        attrs: { 'data-hub-section': 'matrix' },
+      });
+      const matrixBody = el('div', { className: 'hub-matrix-body' });
+      this.matrixBodyEl = matrixBody;
+      matrixSec.appendChild(matrixBody);
+      container.appendChild(matrixSec);
+    } else {
+      // 4. Unified Cross-Library Directory Tree (mutually exclusive with Cards Matrix)
+      const treeSec = el('section', {
+        className: 'card hub-block hub-tree-card',
+        attrs: { 'data-hub-section': 'directory-tree' },
+      });
+      const treeHead = el('div', { className: 'hub-tree-header' });
+      const thLeft = el('div', { className: 'hub-tree-title-group' });
+      thLeft.appendChild(
+        el('h3', {
+          className: 'hub-sec-title',
+          text: pickUiText(lang, '目录索引', 'Directory Index'),
+        })
+      );
+      const treeCount = el('span', { className: 'hub-tree-count-pill mono' });
+      this.treeCountBadgeEl = treeCount;
+      thLeft.appendChild(treeCount);
+      treeHead.appendChild(thLeft);
+
+      const thRight = el('div', { className: 'hub-tree-controls' });
+      const scopeSeg = el('div', {
+        className: 'segmented',
+        attrs: {
+          role: 'group',
+          'aria-label': pickUiText(lang, '目录范围', 'Directory scope'),
+        },
+      });
+      const scopes: Array<{ key: TreeScopeFilter; label: string }> = [
+        { key: 'all', label: pickUiText(lang, '全部', 'All') },
+        { key: 'course', label: pickUiText(lang, '课程考点', 'Course') },
+        { key: 'policy', label: pickUiText(lang, '规章条款', 'Policy') },
+        { key: 'imported', label: pickUiText(lang, '已导入', 'Imported') },
+      ];
+      for (const sc of scopes) {
+        const isActive = this.treeScope === sc.key;
+        const b = el('button', {
+          className: `seg-btn${isActive ? ' active' : ''}`,
+          text: sc.label,
+          attrs: {
+            type: 'button',
+            'data-tree-scope': sc.key,
+            'aria-pressed': String(isActive),
+          },
+        });
+        b.addEventListener('click', () => {
+          this.treeScope = sc.key;
+          this.rerender();
+        });
+        scopeSeg.appendChild(b);
+      }
+      thRight.appendChild(scopeSeg);
+      treeHead.appendChild(thRight);
+      treeSec.appendChild(treeHead);
+
+      const treeBody = el('div', { className: 'hub-tree-body' });
+      this.treeBodyEl = treeBody;
+      treeSec.appendChild(treeBody);
+      container.appendChild(treeSec);
+    }
 
     // Populate dynamic search-bound regions
     this.updateSearchableRegions();
 
-    // 5. Minimal Open-Source Boundary Footer
-    const footer = el('footer', { className: 'compliance-footer' });
-    footer.appendChild(
-      el('strong', {
-        text: pickUiText(lang, '开源协议与使用边界', 'Open-Source License & Scope'),
-      })
-    );
+    // 5. Quiet Editorial Colophon (borderless hairline footer)
+    const footer = el('footer', { className: 'compliance-footer hub-colophon' });
     footer.appendChild(
       el('span', {
         text: pickUiText(
           lang,
-          '本公开仓库采用 MIT 协议开源，个人学习与查规章永久免费自用；机构私有定制与专属部署在公开仓库之外另行对接。所有内置示范均为通用脱敏模板，不含任何特定高校名称或隐私数据。',
-          'Open-source under the MIT License and free for individual learners. Institutional custom deployments are handled separately outside this public repository. All built-in demos are 100% generic and de-identified.'
+          'MIT 开源 · 文档默认保存在本机浏览器，内置示例均已脱敏。',
+          'MIT License · Files stay in your local browser by default; built-in samples are generic.'
         ),
       })
     );
     container.appendChild(footer);
-
-    // Keep unused variable lint quiet if needed
-    void searchRes;
   }
 
   private renderMatrixBody(
@@ -622,8 +775,8 @@ export class HubView {
                 )
               : pickUiText(
                   lang,
-                  '点击右上角「+ 导入文档 / 知识包」即可添加 .findeck.json 或 .pdf/.docx/.md/.html 文件。',
-                  'Import a .findeck.json pack or raw .pdf/.docx/.md/.html file to populate this view.'
+                  '点击右上角「+ 导入文档」即可添加 .findeck.json 或 .pdf/.docx/.pptx/.md/.html 文件。',
+                  'Click "+ Import" above to add a .findeck.json pack or a .pdf/.docx/.pptx/.md/.html file.'
                 ),
         })
       );
@@ -631,14 +784,24 @@ export class HubView {
       if (searchRes.active) {
         const resetBtn = el('button', {
           className: 'btn btn-primary btn-sm',
-          text: pickUiText(lang, '清空目录搜索', 'Clear Search'),
+          text: pickUiText(lang, '清空搜索', 'Clear Search'),
           attrs: { type: 'button' },
         });
         resetBtn.addEventListener('click', () => {
           this.directoryQuery = '';
           this.rerender();
+          this.lastContainer?.querySelector<HTMLInputElement>('input[data-search="hub-directory"]')?.focus();
         });
         actionRow.appendChild(resetBtn);
+        if (domainFilter !== 'all') {
+          const showAllBtn = el('button', {
+            className: 'btn btn-sm',
+            text: pickUiText(lang, '切回全部分类', 'Show All Categories'),
+            attrs: { type: 'button' },
+          });
+          showAllBtn.addEventListener('click', () => this.store.setHubDomainFilter('all'));
+          actionRow.appendChild(showAllBtn);
+        }
       } else if (domainFilter === 'private') {
         const unlockBtn = el('button', {
           className: 'btn btn-primary btn-sm',
@@ -649,8 +812,8 @@ export class HubView {
         actionRow.appendChild(unlockBtn);
       } else {
         const addBtn = el('button', {
-          className: 'btn btn-sm btn-quant',
-          text: pickUiText(lang, '导入新文档', 'Import Document'),
+          className: 'btn btn-sm',
+          text: pickUiText(lang, '+ 导入文档', '+ Import'),
           attrs: { type: 'button' },
         });
         addBtn.addEventListener('click', () => this.store.openMaterialUploader());
@@ -692,15 +855,19 @@ export class HubView {
 
     const metaRow = el('div', { className: 'hub-doc-meta-row' });
     const leftMeta = el('div', { className: 'hub-doc-meta-left' });
-    leftMeta.appendChild(el('span', { className: 'hub-dot dot-course' }));
-    leftMeta.appendChild(el('span', { className: 'hub-meta-type', text: getDocTypeLabel('course', lang) }));
+    leftMeta.appendChild(el('span', { className: 'hub-meta-type is-course', text: getDocTypeLabel('course', lang) }));
     leftMeta.appendChild(el('span', { className: 'hub-meta-sep', text: '·' }));
-    leftMeta.appendChild(el('span', { className: 'hub-meta-fmt mono', text: 'WORKBENCH' }));
+    leftMeta.appendChild(
+      el('span', {
+        className: 'hub-meta-fmt mono',
+        text: pickUiText(lang, `${MODULES.length} 个模块`, `${MODULES.length} MODULES`),
+      })
+    );
     metaRow.appendChild(leftMeta);
 
     const rightMeta = el('div', { className: 'hub-doc-meta-right' });
     rightMeta.appendChild(
-      el('span', { className: 'hub-subtle-pill', text: pickUiText(lang, '内置示范', 'Flagship') })
+      el('span', { className: 'hub-subtle-pill', text: pickUiText(lang, '内置示例', 'Sample') })
     );
     metaRow.appendChild(rightMeta);
     card.appendChild(metaRow);
@@ -708,21 +875,18 @@ export class HubView {
     const titleEl = el('h4', { className: 'hub-doc-title' });
     appendHighlightedText(
       titleEl,
-      pickUiText(lang, '金融市场与金融产品 · 双语衍生品工作台', 'Financial Markets & Derivatives Workbench'),
+      pickUiText(lang, '金融市场与衍生品', 'Financial Markets & Derivatives'),
       q
     );
     card.appendChild(titleEl);
 
-    const sumEl = el('p', { className: 'hub-doc-summary' });
-    appendHighlightedText(
-      sumEl,
-      pickUiText(
-        lang,
-        '4 阶宏观主线 × 6 大模块 12 考点与交互 SVG 图解、24 张 SM-2 记忆卡、24 道诊断测验与 5 套量化公式沙盒。',
-        '4-stage macro spine, 6 modules / 12 bilingual KPs with interactive SVGs, 24 SM-2 cards, 24 MCQs, and 5 quant sandboxes.'
-      ),
-      q
+    const courseSummaryText = pickUiText(
+      lang,
+      '期货、远期、期权定价与风险对冲，含交互图解、记忆卡与公式演算。',
+      'Futures, forwards, option pricing & hedging with diagrams, flashcards, and calculators.'
     );
+    const sumEl = el('p', { className: 'hub-doc-summary', attrs: { title: courseSummaryText } });
+    appendHighlightedText(sumEl, courseSummaryText, q);
     card.appendChild(sumEl);
 
     // Search match snippets inside card
@@ -758,18 +922,18 @@ export class HubView {
     );
     card.appendChild(statLine);
 
-    const track = el('div', { className: 'hub-progress-track' });
-    const fill = el('div', { className: 'hub-progress-fill fill-course' });
-    fill.style.width = `${metrics.courseMasteryPct}%`;
-    track.appendChild(fill);
-    card.appendChild(track);
+    if (metrics.courseMasteryPct > 0) {
+      const track = el('div', { className: 'hub-progress-track' });
+      const fill = el('div', { className: 'hub-progress-fill fill-course' });
+      fill.style.width = `${metrics.courseMasteryPct}%`;
+      track.appendChild(fill);
+      card.appendChild(track);
+    }
 
     const jumps = el('div', { className: 'hub-jump-strip' });
-    const targets: Array<{ label: string; tab: 'notes' | 'cards' | 'quiz' | 'tools'; primary?: boolean }> = [
-      { label: pickUiText(lang, '知识精讲 (12)', 'Notes (12)'), tab: 'notes', primary: true },
-      { label: pickUiText(lang, `SM-2 闪卡 (${metrics.dueCards})`, `SM-2 (${metrics.dueCards})`), tab: 'cards' },
-      { label: pickUiText(lang, '诊断测验', 'Quiz'), tab: 'quiz' },
-      { label: pickUiText(lang, '量化沙盒', 'Sandboxes'), tab: 'tools' },
+    const targets: Array<{ label: string; tab: 'notes' | 'cards'; primary?: boolean }> = [
+      { label: pickUiText(lang, '阅读笔记', 'Read Notes'), tab: 'notes', primary: true },
+      { label: pickUiText(lang, `记忆卡 (${metrics.dueCards})`, `Flashcards (${metrics.dueCards})`), tab: 'cards' },
     ];
     for (const t of targets) {
       const btn = el('button', {
@@ -798,8 +962,7 @@ export class HubView {
 
     const metaRow = el('div', { className: 'hub-doc-meta-row' });
     const leftMeta = el('div', { className: 'hub-doc-meta-left' });
-    leftMeta.appendChild(el('span', { className: `hub-dot dot-${mat.docType}` }));
-    leftMeta.appendChild(el('span', { className: 'hub-meta-type', text: getDocTypeLabel(mat.docType, lang) }));
+    leftMeta.appendChild(el('span', { className: `hub-meta-type is-${mat.docType}`, text: getDocTypeLabel(mat.docType, lang) }));
     leftMeta.appendChild(el('span', { className: 'hub-meta-sep', text: '·' }));
     leftMeta.appendChild(
       el('span', {
@@ -815,6 +978,10 @@ export class HubView {
       rightMeta.appendChild(
         el('span', { className: 'hub-subtle-pill is-warn', text: pickUiText(lang, '口令私密', 'Private') })
       );
+    } else if (mat.parseStatus === 'legacy_binary') {
+      rightMeta.appendChild(
+        el('span', { className: 'hub-subtle-pill is-warn', text: pickUiText(lang, '旧版归档', 'Archive') })
+      );
     } else if (mat.analysis.aiEnhanced) {
       rightMeta.appendChild(
         el('span', { className: 'hub-subtle-pill is-ok', text: pickUiText(lang, 'Agent 包', 'Agent Pack') })
@@ -827,8 +994,9 @@ export class HubView {
     appendHighlightedText(titleEl, mat.title, q);
     card.appendChild(titleEl);
 
-    const sumEl = el('p', { className: 'hub-doc-summary' });
-    appendHighlightedText(sumEl, mat.analysis.summary || mat.fileName, q);
+    const summaryText = mat.analysis.summary || mat.fileName;
+    const sumEl = el('p', { className: 'hub-doc-summary', attrs: { title: summaryText } });
+    appendHighlightedText(sumEl, summaryText, q);
     card.appendChild(sumEl);
 
     // Search match snippets inside card
@@ -863,11 +1031,11 @@ export class HubView {
       statLine.textContent = pickUiText(
         lang,
         `${p.redLines.length} 红线 · ${p.decisionRules.length} 判定 · ${p.procedures.length} 步流程 · 清单 ${ckProg.done}/${ckProg.total} · ${p.faqs.length} FAQ`,
-        `${p.redLines.length} Red Lines · ${p.decisionRules.length} Rules · ${p.procedures.length} Steps · ${ckProg.done}/${ckProg.total} Checked`
+        `${p.redLines.length} Red Lines · ${p.decisionRules.length} Rules · ${p.procedures.length} Steps · ${ckProg.done}/${ckProg.total} Checked · ${p.faqs.length} FAQs`
       );
       card.appendChild(statLine);
 
-      if (ckProg.total > 0) {
+      if (ckProg.total > 0 && ckProg.done > 0) {
         const pct = Math.round((ckProg.done / ckProg.total) * 100);
         const track = el('div', { className: 'hub-progress-track' });
         const fill = el('div', { className: 'hub-progress-fill fill-policy' });
@@ -877,85 +1045,64 @@ export class HubView {
       }
     } else {
       const quizCount = mat.analysis.courseQuizzes?.length ?? 0;
+      const legacyCue =
+        mat.visibility === 'private' && mat.parseStatus === 'legacy_binary'
+          ? pickUiText(lang, ' · 旧版归档', ' · Legacy Archive')
+          : '';
       statLine.textContent = pickUiText(
         lang,
-        `${mat.analysis.wordCount} 词 · ${mat.analysis.outline.length} 目录 · ${mat.analysis.keyPoints.length} 要点${quizCount > 0 ? ` · ${quizCount} 测验` : ''}`,
-        `${mat.analysis.wordCount} words · ${mat.analysis.outline.length} headings · ${mat.analysis.keyPoints.length} takeaways`
+        `${mat.analysis.wordCount} 词 · ${mat.analysis.outline.length} 目录 · ${mat.analysis.keyPoints.length} 要点${quizCount > 0 ? ` · ${quizCount} 测验` : ''}${legacyCue}`,
+        `${mat.analysis.wordCount} words · ${mat.analysis.outline.length} headings · ${mat.analysis.keyPoints.length} takeaways${legacyCue}`
       );
       card.appendChild(statLine);
     }
 
     const jumps = el('div', { className: 'hub-jump-strip' });
-    if (isPolicy && mat.analysis.policy) {
-      const p = mat.analysis.policy;
-      const pTargets: Array<{
-        label: string;
-        anchor?: string;
-        readerMode: 'split' | 'original';
-        originalViewMode?: 'original' | 'clauses';
-        primary?: boolean;
-        show: boolean;
-        jumpKey: string;
-      }> = [
-        { label: pickUiText(lang, '核心红线', 'Red Lines'), anchor: 'policy-redlines', readerMode: 'split', primary: true, show: p.redLines.length > 0, jumpKey: 'policy-redlines' },
-        { label: pickUiText(lang, '条件判定树', 'Decision Tree'), anchor: 'policy-decisions', readerMode: 'split', show: p.decisionRules.length > 0, jumpKey: 'policy-decisions' },
-        { label: pickUiText(lang, '流程清单', 'Workflow'), anchor: 'policy-procedures', readerMode: 'split', show: p.procedures.length > 0 || p.checklist.length > 0, jumpKey: 'policy-procedures' },
-        { label: pickUiText(lang, 'FAQ', 'FAQ'), anchor: 'policy-faq', readerMode: 'split', show: p.faqs.length > 0, jumpKey: 'policy-faq' },
-        {
-          label: pickUiText(lang, '原格式原件 ↗', 'Original Format ↗'),
-          readerMode: 'original',
-          originalViewMode: 'original',
-          show: true,
-          jumpKey: 'original',
-        },
-      ];
-      for (const t of pTargets.filter((x) => x.show)) {
-        const btn = el('button', {
-          className: `hub-jump-btn${t.primary ? ' is-primary' : t.jumpKey === 'original' ? ' is-original' : ''}`,
-          text: t.label,
-          attrs: { type: 'button', 'data-hub-jump': `${mat.id}:${t.jumpKey}` },
-        });
-        btn.addEventListener('click', () =>
-          this.store.jumpToMaterial(mat.id, {
-            anchor: t.anchor,
-            readerMode: t.readerMode,
-            originalViewMode: t.originalViewMode,
-            originalSearchQuery: q || undefined,
-          })
-        );
-        jumps.appendChild(btn);
-      }
-    } else {
-      const gTargets: Array<{
-        label: string;
-        anchor?: string;
-        readerMode: 'split' | 'original';
-        originalViewMode?: 'original';
-        primary?: boolean;
-        jumpKey: string;
-      }> = [
-        { label: pickUiText(lang, '结构拆解', 'Analysis'), anchor: 'analysis-summary', readerMode: 'split', primary: true, jumpKey: 'analysis-summary' },
-        { label: pickUiText(lang, '核心要点', 'Takeaways'), anchor: 'analysis-keypoints', readerMode: 'split', jumpKey: 'analysis-keypoints' },
-        { label: pickUiText(lang, '闪卡 / 测验', 'Cards / Quiz'), anchor: 'analysis-cards', readerMode: 'split', jumpKey: 'analysis-cards' },
-        { label: pickUiText(lang, '原格式原件 ↗', 'Original Format ↗'), readerMode: 'original', originalViewMode: 'original', jumpKey: 'original' },
-      ];
-      for (const t of gTargets) {
-        const btn = el('button', {
-          className: `hub-jump-btn${t.primary ? ' is-primary' : t.jumpKey === 'original' ? ' is-original' : ''}`,
-          text: t.label,
-          attrs: { type: 'button', 'data-hub-jump': `${mat.id}:${t.jumpKey}` },
-        });
-        btn.addEventListener('click', () =>
-          this.store.jumpToMaterial(mat.id, {
-            anchor: t.anchor,
-            readerMode: t.readerMode,
-            originalViewMode: t.originalViewMode,
-            originalSearchQuery: q || undefined,
-          })
-        );
-        jumps.appendChild(btn);
-      }
-    }
+    const policyAnchor = isPolicy ? getPolicyPrimaryAnchor(mat) : 'analysis-summary';
+    const primaryTarget = isPolicy
+      ? {
+          label: pickUiText(lang, '要点拆解', 'Key Rules'),
+          anchor: policyAnchor,
+          jumpKey: policyAnchor,
+        }
+      : {
+          label: pickUiText(lang, '要点拆解', 'Overview'),
+          anchor: 'analysis-summary',
+          jumpKey: 'analysis-summary',
+        };
+
+    const primaryBtn = el('button', {
+      className: 'hub-jump-btn is-primary',
+      text: primaryTarget.label,
+      attrs: { type: 'button', 'data-hub-jump': `${mat.id}:${primaryTarget.jumpKey}` },
+    });
+    primaryBtn.addEventListener('click', () =>
+      this.store.jumpToMaterial(mat.id, {
+        anchor: primaryTarget.anchor,
+        readerMode: 'split',
+        originalSearchQuery: q || undefined,
+      })
+    );
+    jumps.appendChild(primaryBtn);
+
+    const origBtn = el('button', {
+      className: 'hub-jump-btn is-original',
+      text:
+        mat.parseStatus === 'legacy_binary'
+          ? pickUiText(lang, '原件归档 ↗', 'Archive ↗')
+          : mat.format === 'pptx'
+            ? pickUiText(lang, '幻灯片 ↗', 'Slides ↗')
+            : pickUiText(lang, '查看原文 ↗', 'Original ↗'),
+      attrs: { type: 'button', 'data-hub-jump': `${mat.id}:original` },
+    });
+    origBtn.addEventListener('click', () =>
+      this.store.jumpToMaterial(mat.id, {
+        readerMode: 'original',
+        originalViewMode: 'original',
+        originalSearchQuery: q || undefined,
+      })
+    );
+    jumps.appendChild(origBtn);
 
     card.appendChild(jumps);
     return card;
@@ -964,42 +1111,23 @@ export class HubView {
   private renderTreeBody(
     host: HTMLElement,
     lang: LangMode,
+    domainFilter: HubDomainFilter,
     allMaterials: readonly MaterialRecord[],
-    searchRes: HubDirectorySearchResult
+    searchRes: HubDirectorySearchResult,
+    treeModel: ReturnType<HubView['computeTreeModel']>
   ): void {
     clearEl(host);
     const q = this.directoryQuery.trim();
-
-    // Calculate visible node count
-    const visibleCourseKps = searchRes.active
-      ? KNOWLEDGE_POINTS.filter((k) => searchRes.course.kpIds.includes(k.id))
-      : KNOWLEDGE_POINTS;
-
-    const policyDocs = allMaterials.filter((m) => m.docType === 'policy');
-    const userDocs = allMaterials.filter((m) => m.id !== BUILTIN_POLICY_GUIDE_ID);
-
-    let totalPolicyNodes = 0;
-    for (const pDoc of policyDocs) {
-      const clauses = pDoc.analysis.policy?.clauses ?? [];
-      if (searchRes.active) {
-        const mm = searchRes.materials[pDoc.id];
-        if (!mm?.matched) continue;
-        totalPolicyNodes += mm.matchedClauseIds.length > 0 ? mm.matchedClauseIds.length : 1;
-      } else {
-        totalPolicyNodes += clauses.length;
-      }
-    }
-
-    let totalImportedNodes = 0;
-    for (const uDoc of userDocs) {
-      if (searchRes.active && !searchRes.materials[uDoc.id]?.matched) continue;
-      totalImportedNodes += Math.max(1, uDoc.analysis.outline.length);
-    }
-
-    const activeNodeTotal =
-      (this.treeScope === 'all' || this.treeScope === 'course' ? visibleCourseKps.length : 0) +
-      (this.treeScope === 'all' || this.treeScope === 'policy' ? totalPolicyNodes : 0) +
-      (this.treeScope === 'all' || this.treeScope === 'imported' ? totalImportedNodes : 0);
+    const {
+      courseAllowed,
+      policyDocs,
+      visiblePolicies,
+      visibleUserDocs,
+      courseNodeCount,
+      policyNodeCount,
+      importedNodeCount,
+      activeNodeTotal,
+    } = treeModel;
 
     if (this.treeCountBadgeEl) {
       this.treeCountBadgeEl.textContent = searchRes.active
@@ -1007,14 +1135,10 @@ export class HubView {
         : pickUiText(lang, `${activeNodeTotal} 目录节点`, `${activeNodeTotal} nodes`);
     }
 
-    if (!this.showFullTree) {
-      return;
-    }
-
     const columns: HTMLElement[] = [];
 
     // Branch 1: Built-in Course Modules & KPs
-    if (this.treeScope === 'all' || this.treeScope === 'course') {
+    if (courseAllowed && (this.treeScope === 'all' || this.treeScope === 'course')) {
       const matchedMods = searchRes.active
         ? MODULES.filter((m) => searchRes.course.moduleIds.includes(m.id))
         : MODULES;
@@ -1022,17 +1146,16 @@ export class HubView {
       if (!searchRes.active || matchedMods.length > 0 || searchRes.course.matched) {
         const courseCol = el('div', { className: 'hub-tree-panel' });
         const colHead = el('div', { className: 'hub-tree-panel-head' });
-        colHead.appendChild(el('span', { className: 'hub-dot dot-course' }));
         colHead.appendChild(
           el('h4', {
             className: 'hub-tree-panel-title',
-            text: pickUiText(lang, '学科复习 · 金融衍生品', 'Course · Derivatives'),
+            text: pickUiText(lang, '金融市场与衍生品', 'Financial Markets & Derivatives'),
           })
         );
         colHead.appendChild(
           el('span', {
             className: 'hub-tree-panel-badge mono',
-            text: `${visibleCourseKps.length}`,
+            text: `${courseNodeCount}`,
           })
         );
         courseCol.appendChild(colHead);
@@ -1056,7 +1179,13 @@ export class HubView {
           const caretBtn = el('button', {
             className: 'hub-tree-caret',
             text: isCollapsed ? '▸' : '▾',
-            attrs: { type: 'button', 'aria-label': isCollapsed ? 'Expand' : 'Collapse' },
+            attrs: {
+              type: 'button',
+              'aria-expanded': String(!isCollapsed),
+              'aria-label': isCollapsed
+                ? pickUiText(lang, '展开分组', 'Expand section')
+                : pickUiText(lang, '收起分组', 'Collapse section'),
+            },
           });
           caretBtn.addEventListener('click', () => {
             if (this.collapsedTreeGroups.has(groupKey)) this.collapsedTreeGroups.delete(groupKey);
@@ -1129,25 +1258,23 @@ export class HubView {
     }
 
     // Branch 2: Policy Clauses & Key Sections
-    if (this.treeScope === 'all' || this.treeScope === 'policy') {
-      const visiblePolicies = searchRes.active
-        ? policyDocs.filter((p) => searchRes.materials[p.id]?.matched)
-        : policyDocs;
-
-      if (!searchRes.active || visiblePolicies.length > 0) {
+    if (
+      (this.treeScope === 'all' || this.treeScope === 'policy') &&
+      (domainFilter === 'all' || domainFilter === 'policy' || policyDocs.length > 0)
+    ) {
+      if (visiblePolicies.length > 0) {
         const policyCol = el('div', { className: 'hub-tree-panel' });
         const colHead = el('div', { className: 'hub-tree-panel-head' });
-        colHead.appendChild(el('span', { className: 'hub-dot dot-policy' }));
         colHead.appendChild(
           el('h4', {
             className: 'hub-tree-panel-title',
-            text: pickUiText(lang, '规章制度 · 关键条款', 'Policies · Key Clauses'),
+            text: pickUiText(lang, '规章条款', 'Policy Clauses'),
           })
         );
         colHead.appendChild(
           el('span', {
             className: 'hub-tree-panel-badge mono',
-            text: `${totalPolicyNodes}`,
+            text: `${policyNodeCount}`,
           })
         );
         policyCol.appendChild(colHead);
@@ -1168,7 +1295,13 @@ export class HubView {
           const caretBtn = el('button', {
             className: 'hub-tree-caret',
             text: isCollapsed ? '▸' : '▾',
-            attrs: { type: 'button', 'aria-label': isCollapsed ? 'Expand' : 'Collapse' },
+            attrs: {
+              type: 'button',
+              'aria-expanded': String(!isCollapsed),
+              'aria-label': isCollapsed
+                ? pickUiText(lang, '展开条款', 'Expand clauses')
+                : pickUiText(lang, '收起条款', 'Collapse clauses'),
+            },
           });
           caretBtn.addEventListener('click', () => {
             if (this.collapsedTreeGroups.has(groupKey)) this.collapsedTreeGroups.delete(groupKey);
@@ -1186,7 +1319,7 @@ export class HubView {
           pBtn.appendChild(pName);
           pBtn.addEventListener('click', () =>
             this.store.jumpToMaterial(pDoc.id, {
-              anchor: 'policy-redlines',
+              anchor: getPolicyPrimaryAnchor(pDoc),
               readerMode: 'split',
               originalSearchQuery: q || undefined,
             })
@@ -1287,24 +1420,22 @@ export class HubView {
 
     // Branch 3: Imported / Cloud Documents & Outline Nodes
     if (this.treeScope === 'all' || this.treeScope === 'imported') {
-      const visibleUserDocs = searchRes.active
-        ? userDocs.filter((u) => searchRes.materials[u.id]?.matched)
-        : userDocs;
-
-      if (!searchRes.active || visibleUserDocs.length > 0) {
+      if (
+        (!searchRes.active && (domainFilter === 'all' || visibleUserDocs.length > 0)) ||
+        (searchRes.active && visibleUserDocs.length > 0)
+      ) {
         const userCol = el('div', { className: 'hub-tree-panel' });
         const colHead = el('div', { className: 'hub-tree-panel-head' });
-        colHead.appendChild(el('span', { className: 'hub-dot dot-general' }));
         colHead.appendChild(
           el('h4', {
             className: 'hub-tree-panel-title',
-            text: pickUiText(lang, '已导入与扩展文档', 'Imported & Cloud Library'),
+            text: pickUiText(lang, '导入资料', 'Imported'),
           })
         );
         colHead.appendChild(
           el('span', {
             className: 'hub-tree-panel-badge mono',
-            text: `${visibleUserDocs.length}`,
+            text: `${importedNodeCount}`,
           })
         );
         userCol.appendChild(colHead);
@@ -1316,18 +1447,36 @@ export class HubView {
               className: 'search-hit-meta',
               text: pickUiText(
                 lang,
-                '尚未导入自定义课件或规章。支持 .findeck.json 知识包及 .pdf / .docx / .md / .html 原件，导入后自动编入目录树并支持原格式打开。',
-                'No custom documents yet. Import .findeck.json packs or .pdf / .docx / .md / .html files to index them here.'
+                '还没有导入文件。支持 Word / PPT / PDF / Markdown 与 .findeck.json，导入后会自动编入目录。',
+                'No imported files yet. Supports Word, PPT, PDF, Markdown, and .findeck.json packs.'
               ),
             })
           );
+          const emptyActions = el('div', { className: 'kp-actions' });
           const quickImport = el('button', {
-            className: 'btn btn-sm btn-quant',
-            text: pickUiText(lang, '+ 立即导入文档', '+ Import Document'),
+            className: 'btn btn-sm',
+            text: pickUiText(lang, '+ 导入文档', '+ Import'),
             attrs: { type: 'button' },
           });
           quickImport.addEventListener('click', () => this.store.openMaterialUploader());
-          emptyBox.appendChild(quickImport);
+          emptyActions.appendChild(quickImport);
+          if (this.treeScope === 'imported' || domainFilter !== 'all') {
+            const resetBtn = el('button', {
+              className: 'btn btn-sm',
+              text: pickUiText(lang, '重置全部筛选', 'Reset Filters'),
+              attrs: { type: 'button' },
+            });
+            resetBtn.addEventListener('click', () => {
+              this.treeScope = 'all';
+              if (domainFilter !== 'all') {
+                this.store.setHubDomainFilter('all');
+              } else {
+                this.rerender();
+              }
+            });
+            emptyActions.appendChild(resetBtn);
+          }
+          emptyBox.appendChild(emptyActions);
           userCol.appendChild(emptyBox);
         } else {
           const branchList = el('div', { className: 'hub-tree-groups' });
@@ -1376,7 +1525,10 @@ export class HubView {
 
             if (outlineItems.length > 0) {
               const supportsAnchor =
-                uDoc.format === 'md' || uDoc.format === 'docx' || uDoc.format === 'json';
+                uDoc.format === 'md' ||
+                uDoc.format === 'docx' ||
+                uDoc.format === 'pptx' ||
+                uDoc.format === 'json';
               const subList = el('ul', { className: 'hub-tree-children' });
               for (const h of outlineItems) {
                 const li = el('li');
@@ -1397,6 +1549,23 @@ export class HubView {
                 li.appendChild(hBtn);
                 subList.appendChild(li);
               }
+              if (!searchRes.active && uDoc.analysis.outline.length > 5) {
+                const moreLi = el('li');
+                const moreBtn = el('button', {
+                  className: 'hub-tree-more-btn',
+                  text: pickUiText(
+                    lang,
+                    `查看全部 ${uDoc.analysis.outline.length} 节目录 →`,
+                    `View all ${uDoc.analysis.outline.length} sections →`
+                  ),
+                  attrs: { type: 'button' },
+                });
+                moreBtn.addEventListener('click', () =>
+                  this.store.jumpToMaterial(uDoc.id, { readerMode: 'split' })
+                );
+                moreLi.appendChild(moreBtn);
+                subList.appendChild(moreLi);
+              }
               groupEl.appendChild(subList);
             }
 
@@ -1409,17 +1578,78 @@ export class HubView {
     }
 
     if (columns.length === 0) {
+      const matState = this.store.getMaterialsState();
+      const hasPrivateDocs = allMaterials.some((m) => m.visibility === 'private');
+      const privateLockedEmpty =
+        domainFilter === 'private' && !matState.activePasscode && !hasPrivateDocs;
+      const hasActiveFilters = domainFilter !== 'all' || this.treeScope !== 'all';
+
       const emptyTree = el('div', { className: 'hub-tree-empty-global' });
       emptyTree.appendChild(
         el('span', {
           className: 'search-hit-meta',
-          text: pickUiText(
-            lang,
-            `当前目录树未匹配到「${q}」相关节点，可点击清空搜索恢复完整目录。`,
-            `No directory tree nodes match "${q}".`
-          ),
+          text: searchRes.active
+            ? pickUiText(
+                lang,
+                `当前目录筛选下未匹配到「${q}」相关节点。`,
+                `No directory nodes match "${q}" under the active filters.`
+              )
+            : privateLockedEmpty
+              ? pickUiText(
+                  lang,
+                  `当前未加载私密资料，如有访问口令可输入 >= ${MIN_PASSCODE_LENGTH} 位口令解锁。`,
+                  `No private items loaded. Enter a passcode (>= ${MIN_PASSCODE_LENGTH} chars) if you have access.`
+                )
+              : pickUiText(
+                  lang,
+                  '当前分类与目录范围组合下暂无节点，可重置筛选查看全部目录。',
+                  'No directory nodes match the active category and scope combination.'
+                ),
         })
       );
+
+      const recoveryRow = el('div', { className: 'hub-tree-empty-actions' });
+      if (searchRes.active) {
+        const clearSearchBtn = el('button', {
+          className: 'btn btn-primary btn-sm',
+          text: pickUiText(lang, '清空搜索', 'Clear Search'),
+          attrs: { type: 'button' },
+        });
+        clearSearchBtn.addEventListener('click', () => {
+          this.directoryQuery = '';
+          this.rerender();
+          this.lastContainer?.querySelector<HTMLInputElement>('input[data-search="hub-directory"]')?.focus();
+        });
+        recoveryRow.appendChild(clearSearchBtn);
+      }
+      if (privateLockedEmpty && !searchRes.active) {
+        const unlockBtn = el('button', {
+          className: 'btn btn-primary btn-sm',
+          text: pickUiText(lang, '输入口令解锁', 'Enter Passcode'),
+          attrs: { type: 'button' },
+        });
+        unlockBtn.addEventListener('click', () => this.store.openMaterialPasscodePanel());
+        recoveryRow.appendChild(unlockBtn);
+      }
+      if (hasActiveFilters) {
+        const resetFiltersBtn = el('button', {
+          className: 'btn btn-sm',
+          text: pickUiText(lang, '重置全部筛选', 'Reset Filters'),
+          attrs: { type: 'button' },
+        });
+        resetFiltersBtn.addEventListener('click', () => {
+          this.treeScope = 'all';
+          if (domainFilter !== 'all') {
+            this.store.setHubDomainFilter('all');
+          } else {
+            this.rerender();
+          }
+        });
+        recoveryRow.appendChild(resetFiltersBtn);
+      }
+      if (recoveryRow.childElementCount > 0) {
+        emptyTree.appendChild(recoveryRow);
+      }
       host.appendChild(emptyTree);
       return;
     }

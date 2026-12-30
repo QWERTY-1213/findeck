@@ -468,9 +468,9 @@ describe('FinDeck Black-Box Acceptance & Integration Suite', () => {
   });
 
   describe('3. Mini-Program Portability Invariant', () => {
-    const FORBIDDEN_BROWSER_GLOBALS_RE = /\b(?:window|document|HTMLElement|localStorage)\b/g;
+    const FORBIDDEN_BROWSER_GLOBALS_RE = /\b(?:window|document|HTMLElement|localStorage|DOMParser)\b/g;
 
-    it('contains zero references to window, document, HTMLElement, or localStorage and avoids ES2018 lookbehind/Unicode-property regexes in src/core/**, src/data/**, and src/adapters/sync.ts', () => {
+    it('contains zero references to window, document, HTMLElement, localStorage, or DOMParser and avoids ES2018 lookbehind/Unicode-property regexes in src/core/**, src/data/**, and src/adapters/sync.ts', () => {
       const targetFiles = [
         ...collectTsFiles(path.join(FINDECK_ROOT, 'src', 'core')),
         ...collectTsFiles(path.join(FINDECK_ROOT, 'src', 'data')),

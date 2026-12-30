@@ -1,13 +1,39 @@
-import type { MaterialHeading } from '../data/materialsTypes';
+import type { MaterialHeading, PptxDeckMeta, PptxSlideRecord } from '../data/materialsTypes';
 import { buildClauseAnchorId } from './documentPack';
 import {
   decodeXmlEntities,
-  extractDocxMainXml,
   type InflateFn,
   injectSandboxCspIntoHtml,
+  parsePptxBytes,
   SANDBOX_HTML_CSP,
 } from './fileParsers';
 import { escapeSafeHtml, slugifyHeading } from './markdown';
+import {
+  getChildElements,
+  getXmlAttr,
+  getXmlTextContent,
+  parseSafeZipArchive,
+  resolveVerifiedOoxmlMainPart,
+  WORD_NS_STD,
+  WORD_NS_STRICT,
+  type XmlNode,
+} from './ooxmlSecurity';
+
+/**
+ * Strict static-sheet CSP for zero-script, zero-image standalone blob previews (DOCX / PPTX / MD).
+ * Note: HTTP `frame-ancestors 'none'` is enforced strictly on Edge/Worker HTTP responses rather than <meta>.
+ */
+export const STANDALONE_STATIC_CSP =
+  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src \'none\'; base-uri \'none\'; form-action \'none\';">';
+
+export interface RichPptxRenderResult {
+  html: string;
+  slides: PptxSlideRecord[];
+  meta: PptxDeckMeta;
+  headings: MaterialHeading[];
+  plainText: string;
+  warning?: string;
+}
 
 export interface TextSearchMatch {
   index: number;
@@ -62,8 +88,32 @@ const SANDBOX_SEARCH_HIGHLIGHT_STYLE =
   '<style>mark.doc-search-hit{background:#fde047 !important;color:#181612 !important;padding:0 2px !important;border-radius:2px !important;box-shadow:0 0 0 1px rgba(154,63,37,.45) !important;}</style>';
 
 function normalizeForMatch(raw: string): string {
-  // Preserve string length 1:1 while matching NBSP (\u00A0) equivalently to ASCII space
   return raw.replace(/\u00a0/g, ' ').toLowerCase();
+}
+
+/**
+ * Case-folds text while building a 1:1 map back to original UTF-16 code unit offsets,
+ * so length-expanding Unicode lowercase mappings (e.g. U+0130 `İ` -> `i\u0307`) never
+ * drift highlight slice boundaries.
+ */
+function buildCaseFoldedWithMap(raw: string): {
+  folded: string;
+  origStart: number[];
+  origEnd: number[];
+} {
+  let folded = '';
+  const origStart: number[] = [];
+  const origEnd: number[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    const mapped = ch === '\u00a0' ? ' ' : ch.toLowerCase();
+    folded += mapped;
+    for (let k = 0; k < mapped.length; k += 1) {
+      origStart.push(i);
+      origEnd.push(i + 1);
+    }
+  }
+  return { folded, origStart, origEnd };
 }
 
 function tokenizeQuery(query: string): string[] {
@@ -92,7 +142,7 @@ function findMergedTokenIntervals(
   if (!text || tokens.length === 0 || maxIntervals <= 0) {
     return { intervals: [], truncated: false };
   }
-  const lower = normalizeForMatch(text);
+  const { folded: lower, origStart, origEnd } = buildCaseFoldedWithMap(text);
   const raw: TextInterval[] = [];
   const rawCap = Math.min(maxIntervals * 3, 3000);
   let hitCap = false;
@@ -103,7 +153,10 @@ function findMergedTokenIntervals(
     while (pos < lower.length) {
       const idx = lower.indexOf(tok, pos);
       if (idx < 0) break;
-      raw.push({ start: idx, end: idx + tok.length });
+      const endFoldIdx = idx + tok.length - 1;
+      if (endFoldIdx < origEnd.length) {
+        raw.push({ start: origStart[idx], end: origEnd[endFoldIdx] });
+      }
       if (raw.length >= rawCap) {
         hitCap = true;
         break;
@@ -530,23 +583,41 @@ export function prepareSandboxedHtmlPreview(
 }
 
 // ---------------------------------------------------------------------------
-// Stack-based pure-TS OOXML DOCX block scanner (0 DOM, handles nested tables)
+// Namespace-URI pure-TS OOXML DOCX XmlNode tree renderer (0 DOM, nested tables)
 // ---------------------------------------------------------------------------
 
-function isWordBoolPropEnabled(rPrXml: string, tag: string): boolean {
-  // Exact WordprocessingML tag boundary so `<w:b>` NEVER matches `<w:bCs>`
-  const re = new RegExp(`<w:${tag}(?=[\\s/>])([^>]*)/?>`, 'i');
-  const m = re.exec(rPrXml);
-  if (!m) return false;
-  const attrs = m[1] || '';
-  if (/w:val\s*=\s*["'](?:0|false|off|none)["']/i.test(attrs)) return false;
+const WORD_NAMESPACES = [WORD_NS_STD, WORD_NS_STRICT] as const;
+
+function isWordNs(nsUri: string): boolean {
+  return WORD_NAMESPACES.includes(nsUri as (typeof WORD_NAMESPACES)[number]);
+}
+
+function getWordAttr(node: XmlNode, localName: string): string | undefined {
+  return (
+    getXmlAttr(node, localName, WORD_NS_STD) ??
+    getXmlAttr(node, localName, WORD_NS_STRICT) ??
+    getXmlAttr(node, localName, '')
+  );
+}
+
+function isWordBoolPropNodeEnabled(rPrNode: XmlNode, localName: string): boolean {
+  // Exact WordprocessingML localName match so `b` NEVER matches `bCs`
+  const prop = getChildElements(rPrNode, localName, WORD_NAMESPACES)[0];
+  if (!prop) return false;
+  const val = getWordAttr(prop, 'val');
+  if (val !== undefined && /^(?:0|false|off|none)$/i.test(val.trim())) {
+    return false;
+  }
   return true;
 }
 
-function detectDocxHeadingLevel(pXml: string): 1 | 2 | 3 | 4 | null {
-  const styleMatch = /<w:pStyle(?=\s|\/|>)[^>]*w:val="([^"]+)"/i.exec(pXml);
-  if (!styleMatch) return null;
-  const val = styleMatch[1].trim();
+function detectDocxHeadingLevelNode(pNode: XmlNode): 1 | 2 | 3 | 4 | null {
+  const pPr = getChildElements(pNode, 'pPr', WORD_NAMESPACES)[0];
+  if (!pPr) return null;
+  const pStyle = getChildElements(pPr, 'pStyle', WORD_NAMESPACES)[0];
+  if (!pStyle) return null;
+  const val = (getWordAttr(pStyle, 'val') ?? '').trim();
+  if (!val) return null;
   const numMatch = /^(?:Heading|标题|Title)\s*([1-4])?/i.exec(val);
   if (!numMatch) return null;
   if (/^Title$/i.test(val)) return 1;
@@ -555,140 +626,71 @@ function detectDocxHeadingLevel(pXml: string): 1 | 2 | 3 | 4 | null {
   return null;
 }
 
-function detectDocxAlignClass(pXml: string): string {
-  const m = /<w:jc(?=\s|\/|>)[^>]*w:val="([^"]+)"/i.exec(pXml);
-  if (!m) return '';
-  const v = m[1].toLowerCase();
+function detectDocxAlignClassNode(pNode: XmlNode): string {
+  const pPr = getChildElements(pNode, 'pPr', WORD_NAMESPACES)[0];
+  if (!pPr) return '';
+  const jc = getChildElements(pPr, 'jc', WORD_NAMESPACES)[0];
+  if (!jc) return '';
+  const v = (getWordAttr(jc, 'val') ?? '').trim().toLowerCase();
   if (v === 'center') return ' docx-align-center';
   if (v === 'right' || v === 'end') return ' docx-align-right';
   if (v === 'both' || v === 'distribute') return ' docx-align-justify';
   return '';
 }
 
-function isSelfClosingXmlTag(xml: string, openGt: number): boolean {
-  return openGt > 0 && xml[openGt - 1] === '/';
-}
-
-/**
- * Stack-based linear O(n) finder for top-level balanced XML elements of specific tag names
- * inside a parent slice (correctly handles arbitrary nesting such as `<w:tbl>` inside `<w:tbl>`).
- */
-function scanBalancedXmlChildren(
-  xml: string,
-  targetTags: ReadonlySet<string>
-): Array<{ tag: string; inner: string; full: string }> {
-  const results: Array<{ tag: string; inner: string; full: string }> = [];
-  let i = 0;
-
-  while (i < xml.length) {
-    const lt = xml.indexOf('<', i);
-    if (lt < 0) break;
-
-    if (xml.startsWith('<!--', lt)) {
-      const endC = xml.indexOf('-->', lt + 4);
-      if (endC < 0) break;
-      i = endC + 3;
-      continue;
-    }
-
-    const gt = xml.indexOf('>', lt + 1);
-    if (gt < 0) break;
-
-    const { closing, name } = readTagName(xml, lt);
-    if (closing || !targetTags.has(name)) {
-      i = gt + 1;
-      continue;
-    }
-
-    if (isSelfClosingXmlTag(xml, gt)) {
-      i = gt + 1;
-      continue;
-    }
-
-    // Track nesting depth for `name`
-    const contentStart = gt + 1;
-    let depth = 1;
-    let cursor = contentStart;
-    let closeStart = -1;
-    let closeEnd = -1;
-
-    while (cursor < xml.length && depth > 0) {
-      const nextLt = xml.indexOf('<', cursor);
-      if (nextLt < 0) break;
-      if (xml.startsWith('<!--', nextLt)) {
-        const endC = xml.indexOf('-->', nextLt + 4);
-        if (endC < 0) break;
-        cursor = endC + 3;
+function collectParagraphRunNodes(node: XmlNode, out: XmlNode[], depth = 0): void {
+  if (depth > 16) return;
+  for (const ch of node.children) {
+    if (typeof ch === 'string') continue;
+    if (isWordNs(ch.nsUri)) {
+      if (ch.localName === 'r') {
+        out.push(ch);
         continue;
       }
-      const nextGt = xml.indexOf('>', nextLt + 1);
-      if (nextGt < 0) break;
-      const info = readTagName(xml, nextLt);
-      if (info.name === name) {
-        if (info.closing) {
-          depth -= 1;
-          if (depth === 0) {
-            closeStart = nextLt;
-            closeEnd = nextGt + 1;
-            break;
-          }
-        } else if (!isSelfClosingXmlTag(xml, nextGt)) {
-          depth += 1;
-        }
+      if (
+        ch.localName === 'pPr' ||
+        ch.localName === 'rPr' ||
+        ch.localName === 'del' ||
+        ch.localName === 'delText' ||
+        ch.localName === 'txbxContent'
+      ) {
+        continue;
       }
-      cursor = nextGt + 1;
     }
-
-    if (closeStart > -1 && closeEnd > -1) {
-      results.push({
-        tag: name,
-        inner: xml.slice(contentStart, closeStart),
-        full: xml.slice(lt, closeEnd),
-      });
-      i = closeEnd;
-    } else {
-      i = gt + 1;
-    }
+    collectParagraphRunNodes(ch, out, depth + 1);
   }
-
-  return results;
 }
 
-const RUN_TAG_SET = new Set(['w:r']);
-const BLOCK_TAG_SET = new Set(['w:p', 'w:tbl']);
-const ROW_TAG_SET = new Set(['w:tr']);
-const CELL_TAG_SET = new Set(['w:tc']);
-
-function renderDocxParagraphRuns(pInnerXml: string): { html: string; plain: string } {
-  const runs = scanBalancedXmlChildren(pInnerXml, RUN_TAG_SET);
+function renderDocxParagraphRunsNode(pNode: XmlNode): { html: string; plain: string } {
+  const runs: XmlNode[] = [];
+  collectParagraphRunNodes(pNode, runs);
   const htmlParts: string[] = [];
   const plainParts: string[] = [];
 
   for (let rIdx = 0; rIdx < runs.length; rIdx += 1) {
-    const runXml = runs[rIdx].inner;
-    const rPrMatch = /<w:rPr(?:\s[^>]*)?>([\s\S]*?)<\/w:rPr>/i.exec(runXml);
-    const rPr = rPrMatch ? rPrMatch[1] : '';
+    const runNode = runs[rIdx];
+    const rPr = getChildElements(runNode, 'rPr', WORD_NAMESPACES)[0];
 
-    const bold = rPr ? isWordBoolPropEnabled(rPr, 'b') : false;
-    const italic = rPr ? isWordBoolPropEnabled(rPr, 'i') : false;
-    const underline = rPr ? isWordBoolPropEnabled(rPr, 'u') : false;
-    const strike = rPr ? isWordBoolPropEnabled(rPr, 'strike') : false;
+    const bold = rPr ? isWordBoolPropNodeEnabled(rPr, 'b') : false;
+    const italic = rPr ? isWordBoolPropNodeEnabled(rPr, 'i') : false;
+    const underline = rPr ? isWordBoolPropNodeEnabled(rPr, 'u') : false;
+    const strike = rPr ? isWordBoolPropNodeEnabled(rPr, 'strike') : false;
 
-    const tokenRe =
-      /<w:t\b[^/>]*\/>|<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:(?:br|cr)\b[^>]*\/>/g;
-    let tm: RegExpExecArray | null;
     let runHtml = '';
     let runPlain = '';
 
-    while ((tm = tokenRe.exec(runXml)) !== null) {
-      if (tm[1] !== undefined) {
-        const text = decodeXmlEntities(tm[1]);
-        runPlain += text;
-        runHtml += escapeSafeHtml(text);
-      } else if (tm[0].startsWith('<w:tab')) {
+    for (const ch of runNode.children) {
+      if (typeof ch === 'string' || !isWordNs(ch.nsUri)) continue;
+      if (ch.localName === 't') {
+        const text = getXmlTextContent(ch);
+        if (text) {
+          runPlain += text;
+          runHtml += escapeSafeHtml(text);
+        }
+      } else if (ch.localName === 'tab') {
         runPlain += ' ';
         runHtml += '&emsp;';
-      } else if (tm[0].startsWith('<w:br') || tm[0].startsWith('<w:cr')) {
+      } else if (ch.localName === 'br' || ch.localName === 'cr') {
         runPlain += '\n';
         runHtml += '<br />';
       }
@@ -711,8 +713,35 @@ function renderDocxParagraphRuns(pInnerXml: string): { html: string; plain: stri
   };
 }
 
-function renderDocxBlocksRecursive(
-  xmlSlice: string,
+function extractPlainTextFromWordCell(cellNode: XmlNode): string {
+  const pieces: string[] = [];
+  const walk = (n: XmlNode, depth: number): void => {
+    if (depth > 16) return;
+    for (const ch of n.children) {
+      if (typeof ch === 'string') continue;
+      if (isWordNs(ch.nsUri)) {
+        if (ch.localName === 'pPr' || ch.localName === 'rPr' || ch.localName === 'del' || ch.localName === 'delText') {
+          continue;
+        }
+        if (ch.localName === 't') {
+          const t = getXmlTextContent(ch);
+          if (t) pieces.push(t);
+          continue;
+        }
+        if (ch.localName === 'tab' || ch.localName === 'br' || ch.localName === 'cr') {
+          pieces.push(' ');
+          continue;
+        }
+      }
+      walk(ch, depth + 1);
+    }
+  };
+  walk(cellNode, 0);
+  return pieces.join('').replace(/\s+/g, ' ').trim();
+}
+
+function renderDocxBlocksFromNode(
+  parentNode: XmlNode,
   state: {
     headings: MaterialHeading[];
     seenAnchors: Set<string>;
@@ -721,28 +750,36 @@ function renderDocxBlocksRecursive(
   }
 ): string[] {
   if (state.depth > 6) return [];
-  const children = scanBalancedXmlChildren(xmlSlice, BLOCK_TAG_SET);
   const blocks: string[] = [];
 
-  for (let idx = 0; idx < children.length; idx += 1) {
-    const child = children[idx];
-    if (child.tag === 'w:tbl') {
-      const rows = scanBalancedXmlChildren(child.inner, ROW_TAG_SET);
+  for (const child of parentNode.children) {
+    if (typeof child === 'string' || !isWordNs(child.nsUri)) continue;
+
+    if (child.localName === 'sdt') {
+      const sdtContent = getChildElements(child, 'sdtContent', WORD_NAMESPACES)[0];
+      if (sdtContent) {
+        blocks.push(...renderDocxBlocksFromNode(sdtContent, state));
+      }
+      continue;
+    }
+
+    if (child.localName === 'tbl') {
+      const rows = getChildElements(child, 'tr', WORD_NAMESPACES);
       const trParts: string[] = [];
 
       for (let r = 0; r < rows.length; r += 1) {
-        const cells = scanBalancedXmlChildren(rows[r].inner, CELL_TAG_SET);
+        const cells = getChildElements(rows[r], 'tc', WORD_NAMESPACES);
         const cellTag = r === 0 && state.depth === 0 ? 'th' : 'td';
         const cellParts: string[] = [];
         const cellPlains: string[] = [];
 
         for (let c = 0; c < cells.length; c += 1) {
-          const innerBlocks = renderDocxBlocksRecursive(cells[c].inner, {
+          const innerBlocks = renderDocxBlocksFromNode(cells[c], {
             ...state,
             depth: state.depth + 1,
           });
           cellParts.push(`<${cellTag}>${innerBlocks.join('')}</${cellTag}>`);
-          const plainSnapshot = cells[c].inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          const plainSnapshot = extractPlainTextFromWordCell(cells[c]);
           if (plainSnapshot) cellPlains.push(plainSnapshot);
         }
 
@@ -755,22 +792,27 @@ function renderDocxBlocksRecursive(
       }
 
       if (trParts.length > 0) {
-        const cls = state.depth === 0 ? 'broadsheet-table docx-table' : 'broadsheet-table docx-table docx-nested-table';
+        const cls =
+          state.depth === 0
+            ? 'broadsheet-table docx-table'
+            : 'broadsheet-table docx-table docx-nested-table';
         blocks.push(`<div class="table-scroll"><table class="${cls}">${trParts.join('')}</table></div>`);
       }
       continue;
     }
 
-    // Paragraph `<w:p>`
-    const rendered = renderDocxParagraphRuns(child.inner);
+    if (child.localName !== 'p') continue;
+
+    const rendered = renderDocxParagraphRunsNode(child);
     if (!rendered.plain) continue;
     if (state.depth === 0) {
       state.plainLines.push(rendered.plain);
     }
 
-    const headingLevel = state.depth === 0 ? detectDocxHeadingLevel(child.inner) : null;
-    const alignCls = detectDocxAlignClass(child.inner);
-    const isListItem = /<w:numPr(?:\s|\/|>)/i.test(child.inner);
+    const headingLevel = state.depth === 0 ? detectDocxHeadingLevelNode(child) : null;
+    const alignCls = detectDocxAlignClassNode(child);
+    const pPr = getChildElements(child, 'pPr', WORD_NAMESPACES)[0];
+    const isListItem = Boolean(pPr && getChildElements(pPr, 'numPr', WORD_NAMESPACES).length > 0);
 
     if (headingLevel) {
       const baseAnchor =
@@ -804,35 +846,23 @@ function renderDocxBlocksRecursive(
 
 /**
  * Zero-dependency, XSS-safe, high-fidelity DOCX original-format HTML sheet renderer.
- * Uses stack-based linear XML block scanning to support nested tables, Word headings,
- * bold/italic/underline/strike (without confusing <w:bCs>), alignment, and list indents.
+ * Traverses the namespace-URI-resolved XmlNode tree (custom prefixes & Strict/Transitional OOXML)
+ * to support nested tables, Word headings, bold/italic/underline/strike (without confusing bCs),
+ * alignment, and list indents.
  */
 export async function renderRichDocxHtml(
   bytes: Uint8Array,
   inflate?: InflateFn
 ): Promise<RichDocxRenderResult> {
-  const extracted = await extractDocxMainXml(bytes, inflate);
-  if (!extracted.xml) {
-    return {
-      html: '',
-      headings: [],
-      plainText: '',
-      warning: extracted.warning,
-    };
-  }
-
-  const bodyStartMatch = /<w:body(?:\s[^>]*)?>/i.exec(extracted.xml);
-  const bodyEndIdx = extracted.xml.toLowerCase().lastIndexOf('</w:body>');
-  const body =
-    bodyStartMatch && bodyEndIdx > bodyStartMatch.index
-      ? extracted.xml.slice(bodyStartMatch.index + bodyStartMatch[0].length, bodyEndIdx)
-      : extracted.xml;
+  const zip = parseSafeZipArchive(bytes);
+  const mainPart = await resolveVerifiedOoxmlMainPart(zip, 'docx', inflate);
+  const bodyNode = getChildElements(mainPart.root, 'body', WORD_NAMESPACES)[0] ?? mainPart.root;
 
   const headings: MaterialHeading[] = [];
   const seenAnchors = new Set<string>();
   const plainLines: string[] = [];
 
-  const blocks = renderDocxBlocksRecursive(body, {
+  const blocks = renderDocxBlocksFromNode(bodyNode, {
     headings,
     seenAnchors,
     plainLines,
@@ -851,6 +881,87 @@ export async function renderRichDocxHtml(
 }
 
 /**
+ * Zero-dependency, XSS-safe PPTX Slide Deck Content Reconstruction Reader.
+ * Renders real-aspect slide cards with headings, multi-level bullets, tables,
+ * collapsible speaker notes, hidden-slide badges, and deterministic `slide-{n}` anchors.
+ */
+export async function renderRichPptxHtml(
+  bytes: Uint8Array,
+  inflate?: InflateFn
+): Promise<RichPptxRenderResult> {
+  const parsed = await parsePptxBytes(bytes, inflate);
+  const ratioSafe = Math.min(3.5, Math.max(0.5, parsed.meta.aspectRatio));
+  const ratioCss = ratioSafe.toFixed(3);
+  const cards: string[] = [];
+
+  cards.push(
+    `<div class="pptx-deck-banner"><span>幻灯片内容重建视图 · ${parsed.meta.slideCount} 页 · 比例 ${escapeSafeHtml(parsed.meta.aspectLabel)}</span><span>已提取文本内检索（不含图片 OCR）</span></div>`
+  );
+
+  for (const slide of parsed.slides) {
+    const bodyParts: string[] = [];
+    if (slide.bullets.length > 0) {
+      const items = slide.bullets
+        .map(
+          (b) =>
+            `<li class="pptx-bullet pptx-lvl-${Math.min(4, Math.max(0, b.level))}">${escapeSafeHtml(b.text)}</li>`
+        )
+        .join('');
+      bodyParts.push(`<ul class="pptx-bullet-list">${items}</ul>`);
+    }
+
+    for (const tbl of slide.tables) {
+      if (tbl.length === 0) continue;
+      const maxCols = Math.max(1, ...tbl.map((r) => r.length));
+      const [head, ...rest] = tbl;
+      const ths = Array.from({ length: maxCols }, (_, idx) => `<th>${escapeSafeHtml(head[idx] ?? '')}</th>`).join('');
+      const trs = rest
+        .map(
+          (row) =>
+            `<tr>${Array.from({ length: maxCols }, (_, idx) => `<td>${escapeSafeHtml(row[idx] ?? '')}</td>`).join('')}</tr>`
+        )
+        .join('');
+      bodyParts.push(
+        `<div class="table-scroll"><table class="broadsheet-table pptx-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`
+      );
+    }
+
+    if (!slide.hasText) {
+      bodyParts.push(
+        '<p class="pptx-empty-note">本页无提取文本（可能为纯图片、图表或动画排版），请点击上方「下载原件」在 PowerPoint / WPS 中查看完整画面。</p>'
+      );
+    }
+
+    const hiddenBadge = slide.hidden
+      ? '<span class="pptx-hidden-badge">已隐藏</span>'
+      : '';
+
+    const notesHtml = slide.notes
+      ? `<details class="pptx-notes"><summary>讲者备注（展开/收起）</summary><div class="pptx-notes-body">${escapeSafeHtml(slide.notes).replace(/\n/g, '<br />')}</div></details>`
+      : '';
+
+    cards.push(
+      [
+        `<section id="${escapeSafeHtml(slide.anchor)}" class="pptx-slide-card${slide.hidden ? ' is-hidden-slide' : ''}" data-slide-index="${slide.index}" style="--slide-ratio:${ratioCss}">`,
+        `<header class="pptx-slide-head"><span class="pptx-slide-num mono">P${slide.index}</span><h3 class="pptx-slide-title">${escapeSafeHtml(slide.title)}</h3>${hiddenBadge}</header>`,
+        `<div class="pptx-slide-body">${bodyParts.join('\n')}</div>`,
+        notesHtml,
+        '</section>',
+      ].join('\n')
+    );
+  }
+
+  return {
+    html: `<div class="pptx-deck-stream" data-pptx-deck="true">${cards.join('\n')}</div>`,
+    slides: parsed.slides,
+    meta: parsed.meta,
+    headings: parsed.headings,
+    plainText: parsed.text,
+    warning: parsed.warning,
+  };
+}
+
+/**
  * Formats JSON nicely for Original Format viewing (safe fallback on non-JSON input).
  */
 export function formatPrettyJson(rawText: string): string {
@@ -862,8 +973,8 @@ export function formatPrettyJson(rawText: string): string {
 }
 
 /**
- * Generates a self-contained, zero-script, strict-CSP archival HTML sheet
- * strictly from FinDeck's own XSS-safe renderers (renderSafeMarkdown / renderRichDocxHtml).
+ * Generates a self-contained, zero-script, zero-image strict-CSP archival HTML sheet
+ * strictly from FinDeck's own XSS-safe renderers (renderSafeMarkdown / renderRichDocxHtml / renderRichPptxHtml).
  * NEVER pass raw untrusted user HTML into bodyHtml.
  */
 export function buildStandaloneOriginalHtml(options: {
@@ -884,12 +995,12 @@ export function buildStandaloneOriginalHtml(options: {
     '<head>',
     '<meta charset="utf-8" />',
     '<meta name="viewport" content="width=device-width, initial-scale=1" />',
-    SANDBOX_HTML_CSP,
+    STANDALONE_STATIC_CSP,
     `<title>${safeTitle} · FinDeck Original</title>`,
     '<style>',
     '*{box-sizing:border-box}',
     'body{margin:0;padding:28px 16px 48px;background:#ece6da;color:#1d1b18;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;line-height:1.75}',
-    '.sheet{max-width:840px;margin:0 auto;background:#fffdf9;border:1px solid #d9cfbe;border-radius:10px;padding:36px 44px;box-shadow:0 8px 28px rgba(29,27,24,.08)}',
+    '.sheet{max-width:860px;margin:0 auto;background:#fffdf9;border:1px solid #d9cfbe;border-radius:10px;padding:36px 44px;box-shadow:0 8px 28px rgba(29,27,24,.08)}',
     '.sheet-docx{max-width:816px;padding:48px 56px}',
     '.doc-meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding-bottom:14px;margin-bottom:22px;border-bottom:1px solid #ddd3c2;font-size:12px;color:#6c655a;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}',
     '.doc-meta strong{color:#9a3f25;font-weight:600}',
@@ -908,13 +1019,27 @@ export function buildStandaloneOriginalHtml(options: {
     'th,td{border:1px solid #d8cebd;padding:8px 10px;text-align:left;vertical-align:top}',
     'th{background:#f3ede2;font-weight:600}',
     '.docx-nested-table{margin:6px 0;font-size:.86rem}',
-    '@media (max-width:640px){.sheet,.sheet-docx{padding:22px 18px}}',
+    '.pptx-deck-banner{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:8px 12px;margin-bottom:16px;border-radius:6px;background:#f4efe6;border:1px solid #ddd3c2;font-size:12px;color:#5a5349}',
+    '.pptx-slide-card{border:1px solid #d8cebd;border-radius:8px;padding:20px 24px;margin-bottom:18px;background:#fff;aspect-ratio:var(--slide-ratio,1.778);min-height:240px;display:flex;flex-direction:column;justify-content:flex-start}',
+    '.pptx-slide-card.is-hidden-slide{border-style:dashed;opacity:.82}',
+    '.pptx-slide-head{display:flex;align-items:center;gap:10px;padding-bottom:10px;margin-bottom:12px;border-bottom:1px solid #ece4d6}',
+    '.pptx-slide-num{font-size:12px;padding:2px 7px;border-radius:4px;background:#f3ede2;color:#9a3f25;font-weight:600}',
+    '.pptx-slide-title{margin:0;font-size:1.1rem;flex:1}',
+    '.pptx-hidden-badge{font-size:11px;padding:2px 6px;border-radius:4px;background:#f7e5d2;color:#a86416}',
+    '.pptx-bullet-list{margin:0;padding-left:20px}',
+    '.pptx-bullet{margin:4px 0}',
+    '.pptx-lvl-1{margin-left:16px}.pptx-lvl-2{margin-left:32px}.pptx-lvl-3,.pptx-lvl-4{margin-left:44px}',
+    '.pptx-empty-note{color:#7a7266;font-size:.9rem;font-style:italic}',
+    '.pptx-notes{margin-top:auto;padding-top:10px;border-top:1px dashed #e2d8c7;font-size:.86rem;color:#5a5349}',
+    '.pptx-notes summary{cursor:pointer;font-weight:600}',
+    '.pptx-notes-body{margin-top:6px}',
+    '@media (max-width:640px){.sheet,.sheet-docx{padding:22px 18px}.pptx-slide-card{aspect-ratio:auto}}',
     '@media print{body{background:#fff;padding:0}.sheet,.sheet-docx{box-shadow:none;border:none;max-width:none;padding:0}}',
     '</style>',
     '</head>',
     '<body>',
     `<article class="${sheetClass}">`,
-    `<div class="doc-meta"><span><strong>${safeFmt}</strong> · ${safeFile}</span><span>FinDeck 原格式阅读视图（按 Ctrl+F 可全页检索）</span></div>`,
+    `<div class="doc-meta"><span><strong>${safeFmt}</strong> · ${safeFile}</span><span>FinDeck 内容视图（按 Ctrl+F 可全页检索）</span></div>`,
     options.bodyHtml,
     '</article>',
     '</body>',

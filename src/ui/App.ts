@@ -25,7 +25,7 @@ interface TabMeta {
 }
 
 const TABS: readonly TabMeta[] = [
-  { key: 'hub', zh: '总览导航', en: 'Directory Hub', shortZh: '总览', shortEn: 'Hub', group: 'hub' },
+  { key: 'hub', zh: '资料架', en: 'Library', shortZh: '资料架', shortEn: 'Library', group: 'hub' },
   { key: 'notes', zh: '核心笔记', en: 'Notes', shortZh: '笔记', shortEn: 'Notes', group: 'course' },
   { key: 'cards', zh: '记忆卡', en: 'Flashcards', shortZh: '闪卡', shortEn: 'Cards', group: 'course' },
   { key: 'quiz', zh: '实战测验', en: 'Quiz', shortZh: '测验', shortEn: 'Quiz', group: 'course' },
@@ -49,8 +49,10 @@ export class FinDeckApp {
   private searchInputEl!: HTMLInputElement;
   private stageEl!: HTMLElement;
   private mobileBottomNavEl!: HTMLElement;
+  private mobileHeaderObserver: ResizeObserver | null = null;
   private lastChromeKey = '';
   private lastStageKey = '';
+  private lastActiveTab: WorkspaceTab | null = null;
 
   constructor(
     private readonly root: HTMLElement,
@@ -69,7 +71,24 @@ export class FinDeckApp {
     this.bindGlobalShortcuts();
     this.store.subscribe(() => this.render());
     this.render();
+    this.observeMobileHeaderHeight();
     void this.store.ensureMaterialsLoaded();
+  }
+
+  private syncMobileHeaderHeight(): void {
+    const h = Math.round(this.mobileHeaderEl.getBoundingClientRect().height);
+    if (h > 0) {
+      document.documentElement.style.setProperty('--mobile-header-h', `${h}px`);
+    }
+  }
+
+  private observeMobileHeaderHeight(): void {
+    this.syncMobileHeaderHeight();
+    if (typeof ResizeObserver !== 'undefined') {
+      this.mobileHeaderObserver?.disconnect();
+      this.mobileHeaderObserver = new ResizeObserver(() => this.syncMobileHeaderHeight());
+      this.mobileHeaderObserver.observe(this.mobileHeaderEl);
+    }
   }
 
   private buildShell(): void {
@@ -153,12 +172,41 @@ export class FinDeckApp {
         ) {
           return;
         }
-        e.preventDefault();
-        this.searchInputEl.focus();
-      } else if (e.key === 'Escape' && this.store.getUi().searchQuery) {
-        this.searchInputEl.value = '';
-        this.store.setSearchQuery('');
-        this.searchInputEl.blur();
+        // Do not hijack `/` while a modal or fullscreen reader overlay is active
+        if (document.querySelector('.orig-modal-backdrop, [role="dialog"][aria-modal="true"]')) {
+          return;
+        }
+        const canFocus = (input: HTMLInputElement | null): input is HTMLInputElement =>
+          Boolean(input && !input.disabled && input.getClientRects().length > 0);
+        if (this.store.getUi().activeTab === 'hub') {
+          const hubInput = document.querySelector<HTMLInputElement>(
+            'input[data-search="hub-directory"]'
+          );
+          if (canFocus(hubInput)) {
+            e.preventDefault();
+            hubInput.focus();
+            return;
+          }
+        }
+        if (!this.searchWrapEl.hidden && canFocus(this.searchInputEl)) {
+          e.preventDefault();
+          this.searchInputEl.focus();
+        }
+      } else if (e.key === 'Escape') {
+        if (
+          e.defaultPrevented ||
+          document.querySelector('.orig-modal-backdrop, [role="dialog"][aria-modal="true"]')
+        ) {
+          return;
+        }
+        if (this.store.getUi().searchQuery) {
+          this.searchInputEl.value = '';
+          this.store.setSearchQuery('');
+          this.searchDropdownEl.hidden = true;
+          this.searchInputEl.blur();
+        } else if (document.activeElement === this.searchInputEl) {
+          this.searchInputEl.blur();
+        }
       }
     });
 
@@ -233,18 +281,18 @@ export class FinDeckApp {
   private renderSidebar(lang: LangMode, activeTab: WorkspaceTab, counts: Record<WorkspaceTab, string>): void {
     clearEl(this.sidebarEl);
 
-    const brand = el('div');
+    const brand = el('div', { className: 'sidebar-brand' });
     const title = el('h1', { className: 'masthead-title' });
     title.appendChild(document.createTextNode('FinDeck'));
-    title.appendChild(el('span', { className: 'masthead-badge', text: 'v3.1' }));
+    title.appendChild(el('span', { className: 'masthead-badge', text: '3.2' }));
     brand.appendChild(title);
     brand.appendChild(
       el('p', {
         className: 'masthead-sub',
         text: pickUiText(
           lang,
-          '高校多类型文档拆解与交互知识工作台',
-          'Polymorphic Academic Knowledge Workbench'
+          '文档拆解与复习手账',
+          'Course & Policy Library'
         ),
       })
     );
@@ -320,7 +368,7 @@ export class FinDeckApp {
     nav.appendChild(
       el('div', {
         className: 'sidebar-group-label',
-        text: pickUiText(lang, '金融课程示范', 'FLAGSHIP COURSE'),
+        text: pickUiText(lang, '示范课程', 'COURSE'),
       })
     );
     for (const tab of TABS.filter((t) => t.group === 'course')) {
@@ -330,7 +378,7 @@ export class FinDeckApp {
     nav.appendChild(
       el('div', {
         className: 'sidebar-group-label',
-        text: pickUiText(lang, '规章与多文体', 'POLICIES & DOCS'),
+        text: pickUiText(lang, '资料与规章', 'DOCUMENTS'),
       })
     );
     for (const tab of TABS.filter((t) => t.group === 'docs')) {
@@ -343,8 +391,8 @@ export class FinDeckApp {
     const controls = el('div', { className: 'sidebar-controls' });
 
     const importQuickBtn = el('button', {
-      className: 'btn btn-primary btn-sm',
-      text: lang === 'en' ? '+ Import Doc / Pack' : '+ 导入文档 / 知识包',
+      className: 'btn btn-sm sidebar-import-btn',
+      text: pickUiText(lang, '+ 导入文档', '+ Import'),
       attrs: { type: 'button' },
     });
     importQuickBtn.addEventListener('click', () => this.store.openMaterialUploader());
@@ -385,7 +433,7 @@ export class FinDeckApp {
     this.breadcrumbEl.hidden = false;
     const homeBtn = el('button', {
       className: 'breadcrumb-btn',
-      text: `← ${pickUiText(lang, '总览导航', 'Directory Hub')}`,
+      text: `← ${pickUiText(lang, '资料架', 'Library')}`,
       attrs: { type: 'button', 'data-action': 'breadcrumb-home' },
     });
     homeBtn.addEventListener('click', () => this.store.jumpToHub());
@@ -417,7 +465,7 @@ export class FinDeckApp {
     this.breadcrumbEl.appendChild(
       el('span', {
         className: 'breadcrumb-mid',
-        text: pickUiText(lang, '金融市场与金融产品', 'Financial Markets Course'),
+        text: pickUiText(lang, '金融市场与衍生品', 'Financial Markets & Derivatives'),
       })
     );
     this.breadcrumbEl.appendChild(el('span', { className: 'breadcrumb-sep', text: '/' }));
@@ -434,12 +482,12 @@ export class FinDeckApp {
     const top = el('div', { className: 'mobile-header-top' });
     const brandBtn = el('button', {
       className: 'mobile-brand-btn',
-      attrs: { type: 'button', 'aria-label': 'Return to Directory Hub' },
+      attrs: { type: 'button', 'aria-label': pickUiText(lang, '返回资料架', 'Return to Library') },
     });
     const title = el('span', { className: 'masthead-title' });
     title.style.fontSize = '1.08rem';
     title.appendChild(document.createTextNode('FinDeck'));
-    title.appendChild(el('span', { className: 'masthead-badge', text: 'v3.1' }));
+    title.appendChild(el('span', { className: 'masthead-badge', text: '3.2' }));
     brandBtn.appendChild(title);
     brandBtn.addEventListener('click', () => this.store.jumpToHub());
     top.appendChild(brandBtn);
@@ -495,7 +543,7 @@ export class FinDeckApp {
       flashcards: FLASHCARDS,
       quizzes: QUIZZES,
     });
-    const materialHits = searchMaterials(query, this.store.getMaterialsState().items);
+    const materialHits = searchMaterials(query, this.store.getMaterialsState().items, lang);
 
     const totalHits =
       hits.knowledgePoints.length +
@@ -517,10 +565,16 @@ export class FinDeckApp {
       this.searchDropdownEl.appendChild(
         el('div', {
           className: 'search-group-title',
-          text: pickLangText(lang, '规章与多文体文档 Policies & Docs', 'Policies & Documents'),
+          text: pickUiText(lang, '文档与规章', 'Documents & Policies'),
         })
       );
       for (const h of materialHits.slice(0, 6)) {
+        const typeLabel =
+          h.item.docType === 'policy'
+            ? pickUiText(lang, '规章', 'POLICY')
+            : h.item.docType === 'course'
+              ? pickUiText(lang, '课程', 'COURSE')
+              : pickUiText(lang, '资料', 'GENERAL');
         const btn = el('button', { className: 'search-hit-btn', attrs: { type: 'button' } });
         btn.appendChild(
           el('span', {
@@ -532,8 +586,8 @@ export class FinDeckApp {
           el('span', {
             className: 'search-hit-meta',
             text: h.matchLabel
-              ? `[${h.item.docType.toUpperCase()}] ${h.matchLabel}`
-              : `[${h.item.docType.toUpperCase()}] ${h.item.fileName}`,
+              ? `[${typeLabel}] ${h.matchLabel}`
+              : `[${typeLabel}] ${h.item.fileName}`,
           })
         );
         btn.addEventListener('click', () => {
@@ -551,7 +605,7 @@ export class FinDeckApp {
       this.searchDropdownEl.appendChild(
         el('div', {
           className: 'search-group-title',
-          text: pickLangText(lang, '课程知识点 Knowledge Points', 'Knowledge Points'),
+          text: pickUiText(lang, '课程知识点', 'Knowledge Points'),
         })
       );
       for (const h of hits.knowledgePoints.slice(0, 5)) {
@@ -645,8 +699,15 @@ export class FinDeckApp {
     const progress = this.store.getProgress();
     const lang = progress.lang;
 
-    // Always keep search dropdown responsive without tearing down sidebar/chrome on pure typing
-    this.renderSearchDropdown(lang, ui.searchQuery);
+    // Hide top global search on Hub so only the dedicated homepage search bar is visible (strictly === 1)
+    const isHub = ui.activeTab === 'hub';
+    this.searchWrapEl.hidden = isHub;
+    if (isHub) {
+      this.searchDropdownEl.hidden = true;
+    } else {
+      // Always keep search dropdown responsive without tearing down sidebar/chrome on pure typing
+      this.renderSearchDropdown(lang, ui.searchQuery);
+    }
 
     const chromeKey = JSON.stringify([
       ui.activeTab,
@@ -687,8 +748,14 @@ export class FinDeckApp {
     }
     this.lastStageKey = stageKey;
 
+    const tabChanged = this.lastActiveTab !== null && this.lastActiveTab !== ui.activeTab;
+    this.lastActiveTab = ui.activeTab;
+
     if (ui.activeTab !== 'materials') {
       this.materialsView.dispose();
+    }
+    if (ui.activeTab !== 'notes') {
+      this.notesView.dispose();
     }
 
     if (ui.activeTab === 'hub') {
@@ -703,6 +770,10 @@ export class FinDeckApp {
       this.materialsView.render(this.stageEl);
     } else {
       this.toolsView.render(this.stageEl);
+    }
+
+    if (tabChanged && !ui.highlightedKpId && ui.activeTab !== 'materials') {
+      window.scrollTo({ top: 0 });
     }
   }
 }

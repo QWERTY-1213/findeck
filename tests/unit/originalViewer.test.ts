@@ -7,6 +7,7 @@ import {
   MAX_DECOMPRESSED_BYTES,
   SANDBOX_HTML_CSP,
 } from '../../src/core/fileParsers';
+import { computeCrc32 } from '../../src/core/ooxmlSecurity';
 import {
   buildStandaloneOriginalHtml,
   findTextMatches,
@@ -15,6 +16,7 @@ import {
   prepareSandboxedHtmlPreview,
   renderRichDocxHtml,
   splitTextByQuery,
+  STANDALONE_STATIC_CSP,
 } from '../../src/core/originalViewer';
 import { filterHubDirectory } from '../../src/core/search';
 import {
@@ -41,12 +43,14 @@ function buildSingleEntryZip(entryName: string, payload: Uint8Array, deflate: bo
   const nameBytes = new TextEncoder().encode(entryName);
   const body = deflate ? new Uint8Array(zlib.deflateRawSync(payload)) : payload;
   const method = deflate ? 8 : 0;
+  const crc = computeCrc32(payload);
 
   const localHeader = new Uint8Array(30 + nameBytes.length);
   const ldv = new DataView(localHeader.buffer);
   ldv.setUint32(0, 0x04034b50, true);
   ldv.setUint16(4, 20, true);
   ldv.setUint16(8, method, true);
+  ldv.setUint32(14, crc, true);
   ldv.setUint32(18, body.length, true);
   ldv.setUint32(22, payload.length, true);
   ldv.setUint16(26, nameBytes.length, true);
@@ -59,6 +63,7 @@ function buildSingleEntryZip(entryName: string, payload: Uint8Array, deflate: bo
   cdv.setUint16(4, 20, true);
   cdv.setUint16(6, 20, true);
   cdv.setUint16(10, method, true);
+  cdv.setUint32(16, crc, true);
   cdv.setUint32(20, body.length, true);
   cdv.setUint32(24, payload.length, true);
   cdv.setUint16(28, nameBytes.length, true);
@@ -123,6 +128,53 @@ describe('v3.1 Homepage Directory Search, Original-Format Viewer & In-Document S
     expect(defer.materials[BUILTIN_POLICY_GUIDE_ID].matchLabels.length).toBeGreaterThanOrEqual(1);
     expect(defer.totalMatchedDocs).toBe(1);
     expect(defer.totalMatchedNodes).toBeGreaterThanOrEqual(1);
+
+    // Regression: searching the visible Hub course title must match the flagship course
+    const courseByTitle = filterHubDirectory(
+      '金融市场与衍生品',
+      {
+        modules: MODULES,
+        knowledgePoints: KNOWLEDGE_POINTS,
+        flashcards: FLASHCARDS,
+        quizzes: QUIZZES,
+        materials: [BUILTIN_POLICY_GUIDE],
+      },
+      'zh'
+    );
+    expect(courseByTitle.course.matched).toBe(true);
+    expect(courseByTitle.totalMatchedDocs).toBe(1);
+
+    // Regression: EN mode search snippets must not leak Chinese prefixes
+    const bsmEn = filterHubDirectory(
+      'BSM',
+      {
+        modules: MODULES,
+        knowledgePoints: KNOWLEDGE_POINTS,
+        flashcards: FLASHCARDS,
+        quizzes: QUIZZES,
+        materials: [BUILTIN_POLICY_GUIDE],
+      },
+      'en'
+    );
+    expect(bsmEn.course.snippets.length).toBeGreaterThanOrEqual(1);
+    expect(bsmEn.course.snippets.every((s) => !/[闪卡测验]/.test(s.label))).toBe(true);
+
+    const deferEn = filterHubDirectory(
+      '缓考',
+      {
+        modules: MODULES,
+        knowledgePoints: KNOWLEDGE_POINTS,
+        flashcards: FLASHCARDS,
+        quizzes: QUIZZES,
+        materials: [BUILTIN_POLICY_GUIDE],
+      },
+      'en'
+    );
+    expect(
+      deferEn.materials[BUILTIN_POLICY_GUIDE_ID].matchLabels.every(
+        (m) => !/^(红线|判定|目录)\s*·/.test(m.text)
+      )
+    ).toBe(true);
   });
 
   it('finds text matches with accurate 1-based line numbers and context snippets in linear O(n) time', () => {
@@ -216,7 +268,8 @@ describe('v3.1 Homepage Directory Search, Original-Format Viewer & In-Document S
       bodyHtml: '<p>Clean body</p>',
       isDocxSheet: true,
     });
-    expect(html).toContain(SANDBOX_HTML_CSP);
+    expect(html).toContain(STANDALONE_STATIC_CSP);
+    expect(html).toContain("img-src 'none'");
     expect(html).toContain('Test &lt;Doc&gt;');
     expect(html).toContain('sheet-docx');
 

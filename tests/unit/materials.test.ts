@@ -23,6 +23,7 @@ import {
 } from '../../src/core/fileParsers';
 import { renderSafeMarkdown } from '../../src/core/markdown';
 import { analyzeMaterialContent, normalizeMaterialAnalysis } from '../../src/core/materialsAnalyzer';
+import { computeCrc32 } from '../../src/core/ooxmlSecurity';
 import { searchMaterials } from '../../src/core/search';
 
 const nodeInflate: InflateFn = async (
@@ -40,12 +41,14 @@ function buildSingleEntryZip(entryName: string, payload: Uint8Array, deflate: bo
   const nameBytes = new TextEncoder().encode(entryName);
   const body = deflate ? new Uint8Array(zlib.deflateRawSync(payload)) : payload;
   const method = deflate ? 8 : 0;
+  const crc = computeCrc32(payload);
 
   const localHeader = new Uint8Array(30 + nameBytes.length);
   const ldv = new DataView(localHeader.buffer);
   ldv.setUint32(0, 0x04034b50, true);
   ldv.setUint16(4, 20, true);
   ldv.setUint16(8, method, true);
+  ldv.setUint32(14, crc, true);
   ldv.setUint32(18, body.length, true);
   ldv.setUint32(22, payload.length, true);
   ldv.setUint16(26, nameBytes.length, true);
@@ -58,6 +61,7 @@ function buildSingleEntryZip(entryName: string, payload: Uint8Array, deflate: bo
   cdv.setUint16(4, 20, true);
   cdv.setUint16(6, 20, true);
   cdv.setUint16(10, method, true);
+  cdv.setUint32(16, crc, true);
   cdv.setUint32(20, body.length, true);
   cdv.setUint32(24, payload.length, true);
   cdv.setUint16(28, nameBytes.length, true);

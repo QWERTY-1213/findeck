@@ -82,3 +82,30 @@
 - [ ] `src/core/` 与 `src/data/` 保持 100% 零 DOM、零浏览器全局变量、ES2015 兼容；全量单测、类型检查、构建、合规扫描、双端双主题无头浏览器 E2E 与真实截图审查全绿。
 - [ ] 经 ≥2 轮独立红队复核清零中高危缺陷并成功推送上线。
 ```
+
+---
+
+## v3.2 / v4.0 Wave 0 增量演进备忘（规划已合入蓝图，待开工落地）
+
+> **单一权威真源声明**：本节为 v3.2（Wave 0）与 Wave 1A 格式云同步的执行提示词索引；**仓库内 `docs/ARCHITECTURE.md` 为项目唯一权威架构真源**（进入编码前须先将已批准的 v4.0 架构契约同步合入 `docs/ARCHITECTURE.md`）。若本提示词与 `docs/ARCHITECTURE.md` 存在任何条款冲突，一律以 `docs/ARCHITECTURE.md` 为准。
+
+在已上线的 v3.1 基础上，按严格阶段边界推进：**Wave 0（v3.2，纯前端本地优先，估算 2–3 人日，不改动现网云端表/Edge Function，零新增云成本）** 先行，随后由 **Wave 1A（估算 3–4 人日，按「增补式幂等 DB 迁移 → Edge/受控代理 → 前端开关」顺序上线，回滚严格逆序且保留已迁移数据）** 承接云端格式与安全契约。全程守住 100% 零运行时依赖纯 TS、`src/core/` 零 DOM / 零 `DOMParser` / ES2015 小程序兼容与公仓全脱敏红线：
+
+1. **Wave 0 · 界面减负与 5 态默认中文迁移**：
+   - 5 态确定性默认语言规则（单测全覆盖）：① 无持久化记录 → `'zh'`；② JSON 损坏 → 安全重置 `'zh'`；③ 合法 `'zh' | 'bi' | 'en'` → 原样保留；④ 缺失/非法 `lang` 且存在历史学习数据（`cards`/`quizAnswers`/`bookmarkedKpIds` 任一非空）→ 兼容迁移 `'bi'`；⑤ 缺失/非法 `lang` 且为空壳无学习数据 → 归一化 `'zh'`（顶栏与移动端保持一键切 `中 / 双语 / EN`）。
+   - 进入首页（`HubView`）时隐藏顶部全局搜索框；将首页搜索框提升至 `HubView` 顶层独立区与子视图解耦，**无论卡片矩阵或目录树，首页可见搜索框恒 `=== 1`**；`/` 快捷键严格避让 `input`/`textarea`/`select`/`[contenteditable]` 及浮层模态框，`Escape` 清空或失焦。
+   - 首页取消卡片矩阵与完整目录树上下双铺，改为 **Segmented 二选一视图切换**（默认卡片矩阵，视图偏好存独立轻量 UI 键）；单卡收敛为「标题 + 1 行摘要 + ≤2 枚元标签 + 2 个主入口（结构拆解 / 原件阅读）」。
+2. **Wave 0 · 核心笔记粘性二级目录（Sticky TOC）+ 单模块聚焦**：
+   - 收拢顶部重复的 4 阶主线大按钮与 6 模块胶囊；宽屏桌面（`>= 1200px`）左侧常驻 `220–240px`（`max-width: 240px`）粘性 `M1~M6 → KP01~KP12` 树形目录（最严 `1200px` 临界下正文阅读区仍 `>= 560px`），`< 1200px`（含 `1024px` 与 `390px`）自动收折为顶部粘性无障碍章节下拉/抽屉（`aria-expanded`、`Escape` 关闭、焦点回返与键盘可达）。
+   - 跨模块点击 TOC 知识点时严格先切换激活模块（收藏筛选下未收藏目标给出明确提示并切回全部）→ 挂载目标 DOM → 平滑滚动居中并高亮（`aria-current="location"`）；阅读区默认聚焦当前选中模块（可一键切“显示全部模块”），长对照表与 SVG 图解支持折叠。
+3. **Wave 0（本地）+ Wave 1A（云端）· PPT 与 Word 安全导入全打通**：
+   - 全格式统一维持 `<= 15 MB` 硬顶（UI 显式提示图片密集型超大 PPT 先压缩或导出精简 PDF）；Wave 0 本地 IndexedDB 先完整打通 `.pptx`、WPS 动态 `.docx` 与合法 OLE2 `.doc`/`.ppt` 归档（连接旧版 v3.1 云端时自动锁定新格式仅存本地，绝不向旧 Edge 发必败请求）。
+   - **前后端共享纯 TS ZIP/OPC/线性 XML 安全内核**：核对本地头魔数与长度一致，拒加密/非 `STORE|DEFLATE`/ZIP64/重叠/冲突重名/ZIP 条目 `..`/绝对路径/控制字符，条目 `<= 2,000`、声明总未压缩 `<= 40 MB`；跳过且绝不读取/解压媒体（`ppt/media/*`、`word/media/*`），**对所有实际解压条目在流式 `inflate` 过程硬限实际输出**（`.rels`/`[Content_Types].xml` `<= 512 KB`、单条 `<= 5 MB`、累计 `<= 20 MB`）。
+   - **严格 OPC 寻址与命名空间 XML 扫描**：`.rels` 的 `Target` 拒绝 `TargetMode="External"`、外部协议与歧义百分号编码，按来源部件目录相对解析并规范化（放行包内合法 `../notesSlides/*.xml`，严拒逃出包根或越出白名单目录）；主部件按 `_rels/.rels` 唯一 `officeDocument` → `[Content_Types].xml` → 旧导出白名单兜底（兼容 WPS `word/document2.xml`），且强验主 XML 根元素与命名空间 URI 匹配所选格式；零 `DOMParser` 单遍线性扫描器按 `xmlns` **namespace URI + localName** 解析，大小写不敏感拒 `<!doctype`/`<!entity`，嵌套深度 `<= 64`、节点 `<= 100,000`、单字段 `<= 256 KB`，明确拒重复属性/畸形 XML 并做严格 UTF-8 确定性处理。
+   - **PPTX「幻灯片内容重建视图」与端到端防 XSS**：按 `<sldIdLst>` 顺序提取最多 `300` 页标题、多级要点、组合形状、表格、备注与 `<sldSz>` 真实比例；确定性标注隐藏页（`show="0"`）与纯图/空页；产出 `slide-{n}` 锚点并诚实标明「已提取文本内检索（不含图片 OCR）」；全动态文本（含备注、表格、文件名、搜索词）严格上下文转义 + DOM 文本节点构造 `<mark>`；本地 `blob:` 独立页采用纯静态 `<meta CSP default-src 'none'; style-src 'unsafe-inline'; img-src 'none'>` + `noopener,noreferrer`（禁 `document.write`，接受本地 `blob:` 无 HTTP `frame-ancestors` 限制，云端 HTTP 端点由 Edge/Worker 强制下发 `frame-ancestors 'none'`）。
+   - **旧版 `.doc`/`.ppt` 严格分流与三正交数据模型**：仅真实 8 字节 OLE2 魔数（`D0 CF 11 E0 A1 B1 1A E1`）允许归档保存（附不承诺耗时的转换指引，严禁在线渲染）；伪装为 `.doc`/`.ppt` 的 HTML/MHTML/RTF 前后端一致拒收（`400 ERR_LEGACY_FORMAT_MISMATCH`）。Wave 1A SQL 扩展三正交 `NOT NULL` 字段 `format`、`parse_status`（`'parsed'|'legacy_binary'|'parse_failed'`）、`indexing_policy`（`'indexable'|'skip'`）与跨列约束，并严格分离 Wave 2 查询：**建块/扫尾过滤 `indexing_policy='indexable' AND draft_chunk_rev > 0`**（允许首版 `active_chunk_rev=0` 建块），**检索过滤 `indexing_policy='indexable' AND active_chunk_rev > 0`**，`clause_anchor` 兼容 `clause-* | slide-N | p-idx`。
+   - **Wave 1A 服务端 15 MB `413`、租约不可变上传与分级受控下载**：严禁客户端写正式区；Edge 流式读取超 `15 MB` 立即返 `413`（含 chunked）；通过共享字节校验后建 `upload_staging_leases(5m)` 同事务原子预留配额 → `service_role` 在 `<= 30 s` 写入超时内写不可变键 `materials/<id>/<upload_id>-<sha256>` → 条件原子翻转 `'committed'` 才写入 `findeck_materials` 并结转配额（未命中立即入删队）；扫尾原子翻 `'aborted'` 退配额并持久化写入 `storage_delete_queue`（指数退避重试至删除成功/404 才出队），辅以 24 h 桶对账 GC 清理未引用迟到孤儿对象。下载端禁裸 R2 直链：`doc/ppt` 归档恒经服务端代理输出 `application/octet-stream` + RFC 5987 `attachment` + `nosniff` + `frame-ancestors 'none'` + `no-store`；`pdf/docx/pptx` 走 R2 经绑定对象键的 Worker 代理（`<= 60 s` 有界撤权窗口，高敏改回源强一致存储）强制写齐安全响应头与 `Referrer-Policy: no-referrer`。
+4. **Wave 0 实测验收门控（编码阶段执行）**：
+   - 自动化浏览器门控覆盖 **`1440×900` / `1200×800` / `1024×768` / `390×844`** 双主题：首页两视图下可见搜索框恒 `=== 1`、卡片与目录树 DOM 互斥、单卡主按钮 `<= 2` 且元标签 `<= 2`；笔记默认渲染数 `=== 当前激活模块知识点数`（`< 全课程总知识点数`）；`1440×900` 与 `1200×800` 左侧粘性 TOC 可见且正文 `>= 560px`；全 4 视口 0 横向溢出、0 外部 CDN；
+   - 零 DOM / 零 `DOMParser` / ES2015、5 态语言迁移、OPC 合法 `../` 备注与恶意 ZIP/XML/XSS/OLE2 负例单测及 `npm run check:compliance` 全绿（Wave 1A 另附旧版 Edge 回滚兼容与 `413`/租约竞态集成测试）。
+

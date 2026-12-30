@@ -54,8 +54,15 @@ async function hashLocalPasscode(passcode: string): Promise<string> {
 function sanitizeStoredRecord(rec: StoredLocalMaterial): MaterialRecord {
   const { passcodeHash: _ignored, ...rest } = rec;
   const normalizedAnalysis = normalizeMaterialAnalysis(rest.analysis);
+  const parseStatus =
+    rest.parseStatus ??
+    (rest.format === 'doc' || rest.format === 'ppt' ? 'legacy_binary' : 'parsed');
+  const indexingPolicy =
+    rest.indexingPolicy ?? (parseStatus === 'legacy_binary' ? 'skip' : 'indexable');
   return {
     ...rest,
+    parseStatus,
+    indexingPolicy,
     docType: rest.docType ?? normalizedAnalysis.docType,
     mimeType: defaultMimeForFormat(rest.format),
     analysis: normalizedAnalysis,
@@ -147,11 +154,19 @@ export class MemoryMaterialsAdapter implements MaterialsRepository {
     const normalizedAnalysis = normalizeMaterialAnalysis(input.analysis);
     const resolvedDocType = input.docType ?? normalizedAnalysis.docType;
 
+    const parseStatus =
+      input.parseStatus ??
+      (input.format === 'doc' || input.format === 'ppt' ? 'legacy_binary' : 'parsed');
+    const indexingPolicy =
+      input.indexingPolicy ?? (parseStatus === 'legacy_binary' ? 'skip' : 'indexable');
+
     const record: StoredLocalMaterial = {
       id,
       title: input.title.trim() || input.fileName,
       fileName: input.fileName,
       format: input.format,
+      parseStatus,
+      indexingPolicy,
       mimeType: canonicalMime,
       sizeBytes: copyBytes.byteLength,
       docType: resolvedDocType,
@@ -383,12 +398,19 @@ export class LocalIndexedDBMaterialsAdapter implements MaterialsRepository {
 
     const normalizedAnalysis = normalizeMaterialAnalysis(input.analysis);
     const resolvedDocType = input.docType ?? normalizedAnalysis.docType;
+    const parseStatus =
+      input.parseStatus ??
+      (input.format === 'doc' || input.format === 'ppt' ? 'legacy_binary' : 'parsed');
+    const indexingPolicy =
+      input.indexingPolicy ?? (parseStatus === 'legacy_binary' ? 'skip' : 'indexable');
 
     const record: StoredLocalMaterial = {
       id,
       title: input.title.trim() || input.fileName,
       fileName: input.fileName,
       format: input.format,
+      parseStatus,
+      indexingPolicy,
       mimeType: canonicalMime,
       sizeBytes: copy.byteLength,
       docType: resolvedDocType,
@@ -730,6 +752,11 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
     input: MaterialUploadInput,
     options?: { adminToken?: string }
   ): Promise<MaterialRecord> {
+    if (input.format === 'pptx' || input.format === 'doc' || input.format === 'ppt') {
+      throw new Error(
+        `当前连接的云端为 v3.1 后端，暂未启用 .${input.format} 云端同步（待 Wave 1A 云端迁移上线）。请切换回本地离线模式保存与阅读。`
+      );
+    }
     const token = options?.adminToken?.trim();
     if (!token) {
       throw new Error('云端发布需要输入作者管理口令（Admin Token）。 / Admin token required for cloud upload.');
