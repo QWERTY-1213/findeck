@@ -1060,6 +1060,74 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     `Wave 0 Office (.pptx/.doc/spoof) E2E failed: ${JSON.stringify(wave0OfficeUploadCheck)}`
   );
 
+  // 7c. Wave 1A-Inbox Browser E2E: Strict adminVerified Inbox Hiding, Submit Portal Modal, Escape Close, `/` Non-Hijack, Zero Default Receipt Persistence
+  const wave1aInboxDesktop = await cdp.evaluate(`
+    const adminInboxBtnBefore = document.querySelector('[data-action="open-admin-inbox"]');
+    const submitBtn = document.querySelector('[data-action="open-submit-portal"]');
+    if (!submitBtn) return { ok: false, reason: 'open-submit-portal button missing' };
+
+    // In unverified local/guest mode, 收件箱 button MUST remain hidden
+    const adminHiddenWhenUnverified = !adminInboxBtnBefore;
+
+    submitBtn.click();
+    await new Promise((r) => setTimeout(r, 150));
+
+    const dialog = document.querySelector('[data-submissions-dialog="true"]');
+    const hasDialogRole = Boolean(dialog && dialog.getAttribute('role') === 'dialog' && dialog.getAttribute('aria-modal') === 'true');
+    const dialogOverflow = document.documentElement.scrollWidth > window.innerWidth;
+
+    // Pressing '/' while Submissions dialog is open must NOT hijack focus into background global search
+    const activeBeforeSlash = document.activeElement;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    const globalSearch = document.querySelector('input[data-search="global"]');
+    const slashNotHijacked = document.activeElement !== globalSearch;
+
+    // Opt-in personal-device receipt checkbox must default UNCHECKED, and localStorage must have zero auto-saved receipts
+    const receiptCheckboxes = Array.from(dialog?.querySelectorAll('input[type="checkbox"]') || []);
+    const allCheckboxesUnchecked = receiptCheckboxes.every((cb) => !cb.checked);
+    const noAutoReceiptInStorage = window.localStorage.getItem('findeck_submission_receipts_optin_v1') === null;
+
+    return {
+      ok: adminHiddenWhenUnverified && hasDialogRole && !dialogOverflow && slashNotHijacked && allCheckboxesUnchecked && noAutoReceiptInStorage,
+      adminHiddenWhenUnverified,
+      hasDialogRole,
+      dialogOverflow,
+      slashNotHijacked,
+      allCheckboxesUnchecked,
+      noAutoReceiptInStorage,
+      hadActive: Boolean(activeBeforeSlash),
+    };
+  `);
+  assert(
+    wave1aInboxDesktop.ok,
+    `Wave 1A-Inbox Desktop modal gate failed: ${JSON.stringify(wave1aInboxDesktop)}`
+  );
+  const desktopSubmissionsLightShot = path.join(shotDir, 'desktop-submissions-light.png');
+  await cdp.screenshot(desktopSubmissionsLightShot);
+
+  // Close Submissions modal via Escape and confirm DOM cleanup
+  const wave1aEscClose = await cdp.evaluate(`
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 120));
+    return { closed: !document.querySelector('[data-submissions-dialog="true"]') };
+  `);
+  assert(wave1aEscClose.closed, 'Wave 1A-Inbox modal failed to close on Escape');
+
+  // Verify ?submit=<slug> deep link auto-opens the Submissions dialog
+  await cdp.navigate(`${baseUrl}?submit=demo-box-2026`);
+  const deepLinkCheck = await cdp.evaluate(`
+    const dialog = document.querySelector('[data-submissions-dialog="true"]');
+    const inputs = Array.from(dialog?.querySelectorAll('input') || []);
+    const hasSlugPrefilled = inputs.some((el) => (el.value || '').includes('demo-box-2026'));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 120));
+    const closedAfter = !document.querySelector('[data-submissions-dialog="true"]');
+    return { ok: Boolean(dialog) && hasSlugPrefilled && closedAfter, hasDialog: Boolean(dialog), hasSlugPrefilled, closedAfter };
+  `);
+  assert(deepLinkCheck.ok, `Wave 1A-Inbox ?submit=<slug> deep link gate failed: ${JSON.stringify(deepLinkCheck)}`);
+  await cdp.navigate(baseUrl);
+
   // 8. Mobile Viewport (390x844) Light & Dark Checks across Hub, Policy, and Tools
   await cdp.setViewport(390, 844, true);
   await cdp.evaluate(switchTabScript('hub'));
@@ -1144,6 +1212,29 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   const mobileToolsDarkShot = path.join(shotDir, 'mobile-tools-dark.png');
   await cdp.screenshot(mobileToolsDarkShot);
 
+  // Mobile Dark Submissions Dialog check (390x844 zero horizontal overflow)
+  await cdp.evaluate(switchTabScript('materials'));
+  const mobileSubmissionsDark = await cdp.evaluate(`
+    document.querySelector('[data-action="open-submit-portal"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const dialog = document.querySelector('[data-submissions-dialog="true"]');
+    return {
+      ok: Boolean(dialog) && document.documentElement.scrollWidth <= window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  `);
+  assert(
+    mobileSubmissionsDark.ok,
+    `Mobile Dark Submissions dialog overflow: ${JSON.stringify(mobileSubmissionsDark)}`
+  );
+  const mobileSubmissionsDarkShot = path.join(shotDir, 'mobile-submissions-dark.png');
+  await cdp.screenshot(mobileSubmissionsDarkShot);
+  await cdp.evaluate(`
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 100));
+  `);
+
   return {
     screenshots: [
       desktopHubLightShot,
@@ -1152,10 +1243,12 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
       desktopNotesLightShot,
       desktopPolicyShot,
       desktopOrigModalShot,
+      desktopSubmissionsLightShot,
       mobileHubLightShot,
       mobileNotesLightShot,
       mobilePolicyDarkShot,
       mobileToolsDarkShot,
+      mobileSubmissionsDarkShot,
     ],
   };
 }

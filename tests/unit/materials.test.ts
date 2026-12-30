@@ -2,13 +2,17 @@
 import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
+  buildSupabaseApiHeaders,
   clearCloudConfig,
+  isLegacyJwtKey,
+  isServiceRoleJwt,
   loadCloudConfig,
   MemoryMaterialsAdapter,
   saveCloudConfig,
   SupabaseMaterialsAdapter,
   validateCloudConfig,
 } from '../../src/adapters/materials';
+import { SupabaseSubmissionsAdapter } from '../../src/adapters/submissions';
 import { MemoryStorageAdapter } from '../../src/adapters/storage';
 import {
   detectMaterialFormat,
@@ -484,5 +488,132 @@ describe('Materials Adapters (Memory + Supabase) & Hardened Auth Invariants', ()
       { adminToken: 'SUPER_SECRET_1234' }
     );
     expect(created.id).toBe('mat_cloud_2');
+  });
+
+  it('handles Supabase publishable keys without Bearer Authorization, keeps legacy anon JWT Bearer, and blocks service_role JWT', async () => {
+    const b64u = (obj: Record<string, unknown>) =>
+      btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const fakeServiceJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({ role: 'service_role' })}.sig_test_only`;
+    const fakeUpperServiceJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({ role: ' SERVICE_ROLE ' })}.sig_test_only`;
+    const fakeAnonJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({ role: 'anon' })}.sig_test_only`;
+    const fakeMalformedJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.a.sig_test_only`;
+    const fakePublishable = ['sb_publishable_', 'demo_key_2026'].join('');
+
+    expect(isLegacyJwtKey(`  ${fakeAnonJwt}  `)).toBe(true);
+    expect(isLegacyJwtKey(fakePublishable)).toBe(false);
+    expect(isServiceRoleJwt(fakeServiceJwt)).toBe(true);
+    expect(isServiceRoleJwt(fakeUpperServiceJwt)).toBe(true);
+    expect(isServiceRoleJwt(fakeMalformedJwt)).toBe(false);
+    expect(isServiceRoleJwt(fakeAnonJwt)).toBe(false);
+
+    expect(
+      validateCloudConfig({ supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: fakeServiceJwt }).ok
+    ).toBe(false);
+    expect(
+      validateCloudConfig({ supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: fakeUpperServiceJwt }).ok
+    ).toBe(false);
+    expect(
+      validateCloudConfig({ supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: fakeAnonJwt }).ok
+    ).toBe(true);
+    expect(
+      validateCloudConfig({ supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: fakePublishable }).ok
+    ).toBe(true);
+
+    // Trims apiKey and blocks extra from overriding apikey/Authorization or prototype keys
+    const poisonedExtra = JSON.parse(
+      '{"apikey":"evil","authorization":"Bearer evil","Authorization":"Bearer evil2","x-passcode":"PASS#2026","__proto__":{"polluted":"yes"}}'
+    ) as Record<string, string>;
+    const pubHeaders = buildSupabaseApiHeaders(`  ${fakePublishable}  `, poisonedExtra);
+    expect(pubHeaders).toEqual({ apikey: fakePublishable, 'x-passcode': 'PASS#2026' });
+    expect(pubHeaders.Authorization).toBeUndefined();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    const jwtHeaders = buildSupabaseApiHeaders(`  ${fakeAnonJwt}  `, poisonedExtra);
+    expect(jwtHeaders).toEqual({
+      apikey: fakeAnonJwt,
+      Authorization: `Bearer ${fakeAnonJwt}`,
+      'x-passcode': 'PASS#2026',
+    });
+
+    const seenHeaders: Array<Record<string, string>> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      seenHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      const url = String(input);
+      if (url.endsWith('/admin/verify')) {
+        return new Response(JSON.stringify({ ok: true, inboxEnabled: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (init?.method === 'POST' || init?.method === 'PATCH') {
+        return new Response(
+          JSON.stringify({
+            material: {
+              id: 'mat_pub_1',
+              title: 'Pub Test',
+              fileName: 'p.md',
+              format: 'md',
+              mimeType: 'text/markdown',
+              sizeBytes: 4,
+              moduleTag: 'general',
+              visibility: 'public',
+              analysis: analyzeMaterialContent({ fileName: 'p.md', format: 'md', text: '# hi' }),
+              rawText: '# hi',
+              createdAt: 1,
+              updatedAt: 2,
+              source: 'cloud',
+              hasFileBlob: true,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ materials: [], campaign: null, deleted: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const pubMat = new SupabaseMaterialsAdapter(
+      { supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: fakePublishable, functionName: 'findeck-materials' },
+      mockFetch
+    );
+    const pubSub = new SupabaseSubmissionsAdapter(
+      { supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: fakePublishable, functionName: 'findeck-materials' },
+      mockFetch
+    );
+    await pubMat.listMaterials();
+    await pubMat.verifyAdminToken('ADMIN_SECRET_1234');
+    await pubMat.uploadMaterial(
+      {
+        title: 'Pub Test',
+        fileName: 'p.md',
+        format: 'md',
+        mimeType: 'text/markdown',
+        bytes: new TextEncoder().encode('# hi'),
+        moduleTag: 'general',
+        visibility: 'public',
+        analysis: analyzeMaterialContent({ fileName: 'p.md', format: 'md', text: '# hi' }),
+        rawText: '# hi',
+      },
+      { adminToken: 'ADMIN_SECRET_1234' }
+    );
+    await pubMat.updateMaterial('mat_pub_1', { title: 'Pub Updated' }, { adminToken: 'ADMIN_SECRET_1234' });
+    await pubMat.deleteMaterial('mat_pub_1', { adminToken: 'ADMIN_SECRET_1234' });
+    await pubSub.getPublicCampaign('demo-camp');
+
+    expect(seenHeaders).toHaveLength(6);
+    for (const h of seenHeaders) {
+      expect(h.apikey).toBe(fakePublishable);
+      expect(h.Authorization).toBeUndefined();
+    }
+
+    const jwtMat = new SupabaseMaterialsAdapter(
+      { supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: fakeAnonJwt, functionName: 'findeck-materials' },
+      mockFetch
+    );
+    await jwtMat.listMaterials();
+    expect(seenHeaders[6].apikey).toBe(fakeAnonJwt);
+    expect(seenHeaders[6].Authorization).toBe(`Bearer ${fakeAnonJwt}`);
   });
 });

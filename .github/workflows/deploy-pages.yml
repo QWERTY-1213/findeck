@@ -29,31 +29,57 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Verify public Supabase variable is not a secret key
+      - name: Verify public Supabase variables are safe and well-formed
         env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
         run: |
           node -e '
+            const rawUrl = (process.env.VITE_SUPABASE_URL || "").trim();
             const key = (process.env.VITE_SUPABASE_ANON_KEY || "").trim();
+            if (rawUrl) {
+              let u;
+              try { u = new URL(rawUrl); } catch {
+                console.error("FATAL: VITE_SUPABASE_URL is not a valid URL.");
+                process.exit(1);
+              }
+              if (u.protocol !== "https:" || u.username || u.password) {
+                console.error("FATAL: VITE_SUPABASE_URL must use HTTPS without embedded credentials.");
+                process.exit(1);
+              }
+            }
             if (!key) process.exit(0);
+            if (!/^[\x21-\x7e]+$/.test(key)) {
+              console.error("FATAL: VITE_SUPABASE_ANON_KEY contains whitespace or non-ASCII characters.");
+              process.exit(1);
+            }
             if (/^sb_secret_/i.test(key)) {
               console.error("FATAL: VITE_SUPABASE_ANON_KEY must NOT be a sb_secret_ key.");
               process.exit(1);
             }
             const parts = key.split(".");
             if (parts.length === 3) {
+              let payload;
               try {
-                const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-                if (payload && payload.role === "service_role") {
-                  console.error("FATAL: VITE_SUPABASE_ANON_KEY must NOT be a service_role JWT.");
+                payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+              } catch {
+                if (parts[0].startsWith("eyJ")) {
+                  console.error("FATAL: Malformed JWT payload in VITE_SUPABASE_ANON_KEY.");
                   process.exit(1);
                 }
-              } catch {}
+              }
+              if (payload && typeof payload.role === "string" && payload.role.trim().toLowerCase() === "service_role") {
+                console.error("FATAL: VITE_SUPABASE_ANON_KEY must NOT be a service_role JWT.");
+                process.exit(1);
+              }
             }
           '
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Check Edge Function shared module parity
+        run: npm run check:edge-shared
 
       - name: Typecheck
         run: npm run typecheck

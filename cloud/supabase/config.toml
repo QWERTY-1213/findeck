@@ -1,0 +1,7 @@
+# FinDeck Supabase Edge Functions configuration
+# Locks `verify_jwt = false` so `sb_publishable_...` (non-JWT) keys and public/submitter
+# requests carrying `x-passcode` / `x-intake-code` / `x-receipt-token` reach FinDeck's
+# internal constant-time & rate-limited auth layer instead of being rejected at the gateway.
+
+[functions.findeck-materials]
+verify_jwt = false

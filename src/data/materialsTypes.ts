@@ -243,6 +243,24 @@ export interface CloudBackendConfig {
   functionName: string;
 }
 
+export interface CloudHealthInfo {
+  ok: boolean;
+  schemaVersion: '1a-core' | '1a-inbox' | string;
+  formats: MaterialFormat[];
+  inboxEnabled: boolean;
+  writeMode: 'open' | 'draining' | 'frozen';
+  maxFileBytes?: number;
+  pepperConfigured?: boolean;
+  legacyPepperActive?: boolean;
+}
+
+export interface AdminVerifyResult {
+  ok: boolean;
+  inboxEnabled: boolean;
+  status: number;
+  error?: string;
+}
+
 export interface CloudAiAnalyzeRequest {
   title: string;
   docType: DocumentType;
@@ -276,4 +294,7 @@ export interface MaterialsRepository {
     payload: CloudAiAnalyzeRequest,
     options?: { adminToken?: string }
   ): Promise<CloudAiAnalyzeResult>;
+  checkHealth?(): Promise<CloudHealthInfo | null>;
+  verifyAdminToken?(adminToken: string): Promise<AdminVerifyResult>;
+  supportsFormat?(format: MaterialFormat): boolean;
 }

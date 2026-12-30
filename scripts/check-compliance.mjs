@@ -195,6 +195,29 @@ function main() {
         }
       }
 
+      if (!isSelf) {
+        const jwtMatches = line.matchAll(/\beyJ[A-Za-z0-9_-]{6,}\.([A-Za-z0-9_-]{6,})\.[A-Za-z0-9_-]{6,}\b/g);
+        for (const jm of jwtMatches) {
+          try {
+            const payload = JSON.parse(Buffer.from(jm[1], 'base64url').toString('utf8'));
+            if (
+              payload &&
+              typeof payload.role === 'string' &&
+              payload.role.trim().toLowerCase() === 'service_role'
+            ) {
+              findings.push({
+                file: relPath,
+                line: i + 1,
+                rule: 'secret-service-role-jwt',
+                detail: 'Supabase service_role JWT detected in repository',
+              });
+            }
+          } catch {
+            // ignore non-JSON base64url segments
+          }
+        }
+      }
+
       if (!isSelf && runtimeTerms.length > 0) {
         const lowerLine = line.toLowerCase();
         for (const term of runtimeTerms) {

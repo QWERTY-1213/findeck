@@ -502,6 +502,32 @@ export class MaterialsView {
     });
     actionBar.appendChild(cloudBtn);
 
+    const submitBtn = el('button', {
+      className: 'btn btn-sm',
+      text: pickUiText(lang, '投稿', 'Submit'),
+      attrs: { type: 'button', 'data-action': 'open-submit-portal' },
+    });
+    submitBtn.addEventListener('click', () => {
+      this.store.openSubmissionPortal();
+    });
+    actionBar.appendChild(submitBtn);
+
+    if (matState.adminVerified && matState.inboxEnabled) {
+      const inboxBtn = el('button', {
+        className: 'btn btn-sm btn-quant',
+        text: pickUiText(
+          lang,
+          `收件箱（${matState.pendingInboxCount}）`,
+          `Inbox (${matState.pendingInboxCount})`
+        ),
+        attrs: { type: 'button', 'data-action': 'open-admin-inbox' },
+      });
+      inboxBtn.addEventListener('click', () => {
+        this.store.openAdminInbox();
+      });
+      actionBar.appendChild(inboxBtn);
+    }
+
     const uploadBtn = el('button', {
       className: 'btn btn-sm btn-primary',
       text: this.showUploadPanel
@@ -1512,9 +1538,8 @@ export class MaterialsView {
 
     card.appendChild(formGrid);
 
-    const isWave0LocalOnlyFmt =
-      d.parsed.format === 'pptx' || d.parsed.format === 'doc' || d.parsed.format === 'ppt';
-    const cloudBlocksNewFmt = matState.mode === 'cloud' && isWave0LocalOnlyFmt;
+    const cloudBlocksNewFmt =
+      matState.mode === 'cloud' && !this.store.cloudSupportsFormat(d.parsed.format);
 
     if (cloudBlocksNewFmt) {
       const lockNotice = el('div', { className: 'callout-pitfall' });

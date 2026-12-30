@@ -1,5 +1,6 @@
 import { computeQuizAnalytics } from '../core/quiz';
 import { searchCurriculum, searchMaterials } from '../core/search';
+import { parseSubmitSlugFromQuery } from '../core/submissionProtocol';
 import { buildSessionQueue } from '../core/sm2';
 import { FLASHCARDS } from '../data/flashcards';
 import { KNOWLEDGE_POINTS } from '../data/knowledgePoints';
@@ -13,6 +14,7 @@ import { HubView } from './views/HubView';
 import { MaterialsView } from './views/MaterialsView';
 import { NotesView } from './views/NotesView';
 import { QuizView } from './views/QuizView';
+import { SubmissionsPanel } from './views/SubmissionsPanel';
 import { ToolsView } from './views/ToolsView';
 
 interface TabMeta {
@@ -40,6 +42,7 @@ export class FinDeckApp {
   private readonly quizView: QuizView;
   private readonly toolsView: ToolsView;
   private readonly materialsView: MaterialsView;
+  private readonly submissionsPanel: SubmissionsPanel;
 
   private sidebarEl!: HTMLElement;
   private mobileHeaderEl!: HTMLElement;
@@ -64,15 +67,28 @@ export class FinDeckApp {
     this.quizView = new QuizView(store);
     this.toolsView = new ToolsView(store);
     this.materialsView = new MaterialsView(store);
+    this.submissionsPanel = new SubmissionsPanel(store);
   }
 
   mount(): void {
     this.buildShell();
     this.bindGlobalShortcuts();
+    this.store.onSubmissionsDialogRequest((req) => {
+      if (req.mode === 'admin-inbox') {
+        this.submissionsPanel.openAdminInbox();
+      } else {
+        this.submissionsPanel.openSubmit(req.slug);
+      }
+    });
     this.store.subscribe(() => this.render());
     this.render();
     this.observeMobileHeaderHeight();
     void this.store.ensureMaterialsLoaded();
+
+    const submitSlug = parseSubmitSlugFromQuery(window.location.search);
+    if (submitSlug) {
+      this.submissionsPanel.openSubmit(submitSlug);
+    }
   }
 
   private syncMobileHeaderHeight(): void {

@@ -10,6 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "sync:edge-shared": "node scripts/sync-edge-shared.mjs",
+    "check:edge-shared": "node scripts/sync-edge-shared.mjs --check",
     "check:compliance": "node scripts/check-compliance.mjs",
     "verify:browser": "node scripts/verify-browser.mjs"
   },

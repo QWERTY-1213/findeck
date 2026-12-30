@@ -1,10 +1,13 @@
 import { defaultMimeForFormat } from '../core/fileParsers';
 import { normalizeMaterialAnalysis } from '../core/materialsAnalyzer';
 import {
+  type AdminVerifyResult,
   type CloudAiAnalyzeRequest,
   type CloudAiAnalyzeResult,
   type CloudBackendConfig,
+  type CloudHealthInfo,
   type MaterialFilePayload,
+  type MaterialFormat,
   type MaterialQueryOptions,
   type MaterialRecord,
   type MaterialsRepository,
@@ -503,6 +506,79 @@ export class LocalIndexedDBMaterialsAdapter implements MaterialsRepository {
   }
 }
 
+const LEGACY_JWT_KEY_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const FORBIDDEN_EXTRA_HEADERS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'apikey',
+  'authorization',
+]);
+
+export function isLegacyJwtKey(key: string): boolean {
+  return LEGACY_JWT_KEY_RE.test(key.trim());
+}
+
+function decodeBase64UrlUtf8(segment: string): string | null {
+  try {
+    const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+    if (normalized.length % 4 === 1) return null;
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    const padded = normalized + '='.repeat(padLen);
+    if (typeof atob === 'function') {
+      const bin = atob(padded);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return new TextDecoder().decode(bytes);
+    }
+    const maybeBuffer = (globalThis as { Buffer?: { from(s: string, enc: string): { toString(enc: string): string } } }).Buffer;
+    if (maybeBuffer) {
+      return maybeBuffer.from(padded, 'base64').toString('utf8');
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function isServiceRoleJwt(key: string): boolean {
+  const trimmed = key.trim();
+  if (!isLegacyJwtKey(trimmed)) return false;
+  const payloadSegment = trimmed.split('.')[1];
+  const decoded = decodeBase64UrlUtf8(payloadSegment);
+  if (!decoded) return false;
+  try {
+    const parsed = JSON.parse(decoded) as { role?: unknown };
+    return typeof parsed?.role === 'string' && parsed.role.trim().toLowerCase() === 'service_role';
+  } catch {
+    return false;
+  }
+}
+
+export function buildSupabaseApiHeaders(
+  apiKey: string,
+  extra?: Record<string, string>
+): Record<string, string> {
+  const key = apiKey.trim();
+  const headers: Record<string, string> = {
+    apikey: key,
+  };
+  // Supabase publishable keys (`sb_publishable_...`) are non-JWTs and must only be sent in `apikey`.
+  // Only legacy 3-segment JWT `anon` keys are also sent in `Authorization: Bearer ...`.
+  if (isLegacyJwtKey(key)) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      if (FORBIDDEN_EXTRA_HEADERS.has(k.toLowerCase())) continue;
+      headers[k] = v;
+    }
+  }
+  return headers;
+}
+
 export function validateCloudConfig(raw: Partial<CloudBackendConfig>): {
   ok: true;
   config: CloudBackendConfig;
@@ -515,10 +591,13 @@ export function validateCloudConfig(raw: Partial<CloudBackendConfig>): {
   const functionName = (raw.functionName ?? 'findeck-materials').trim() || 'findeck-materials';
 
   if (!url || !anonKey) {
-    return { ok: false, error: '请填写完整的 Supabase URL 和 Public Anon Key。' };
+    return { ok: false, error: '请填写完整的 Supabase URL 和 Public Anon / Publishable Key。' };
   }
   if (/^sb_secret_/i.test(anonKey)) {
-    return { ok: false, error: '禁止在前端填入 Supabase Secret Key（sb_secret_），请改用 Public Anon Key。' };
+    return { ok: false, error: '禁止在前端填入 Supabase Secret Key（sb_secret_），请改用 Public Anon / Publishable Key。' };
+  }
+  if (isServiceRoleJwt(anonKey)) {
+    return { ok: false, error: '禁止在前端填入 Supabase service_role JWT，请改用 Public Anon / Publishable Key。' };
   }
   if (!/^[\x21-\x7e]+$/.test(anonKey)) {
     return { ok: false, error: 'Public Anon Key 包含无效字符或空白。' };
@@ -590,8 +669,10 @@ export function clearCloudConfig(storage: StorageAdapter): void {
   storage.removeItem(CLOUD_CONFIG_STORAGE_KEY);
 }
 
+const LEGACY_V31_FORMATS = new Set<MaterialFormat>(['md', 'pdf', 'docx', 'html', 'txt', 'json']);
+
 /**
- * Zero-dependency Supabase Edge Function adapter (lightweight list + on-demand detail + streamed blobs).
+ * Zero-dependency Supabase Edge Function adapter (lightweight list + on-demand detail + streamed blobs + Wave 1A capability negotiation).
  */
 export class SupabaseMaterialsAdapter implements MaterialsRepository {
   readonly mode = 'cloud' as const;
@@ -599,6 +680,7 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
   private readonly baseEndpoint: string;
   private readonly anonKey: string;
   private readonly recordCache = new Map<string, MaterialRecord>();
+  private healthCache: CloudHealthInfo | null = null;
 
   constructor(config: CloudBackendConfig, fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
     const valid = validateCloudConfig(config);
@@ -610,15 +692,89 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
     this.fetchImpl = fetchImpl;
   }
 
+  getCachedHealth(): CloudHealthInfo | null {
+    return this.healthCache;
+  }
+
+  supportsFormat(format: MaterialFormat): boolean {
+    if (this.healthCache && Array.isArray(this.healthCache.formats)) {
+      return this.healthCache.formats.includes(format);
+    }
+    return LEGACY_V31_FORMATS.has(format);
+  }
+
+  async checkHealth(): Promise<CloudHealthInfo | null> {
+    try {
+      const res = await this.fetchWithTimeout(`${this.baseEndpoint}/health`, {
+        method: 'GET',
+        headers: this.buildHeaders(),
+      });
+      if (!res.ok) {
+        this.healthCache = null;
+        return null;
+      }
+      const data = (await res.json()) as Partial<CloudHealthInfo>;
+      if (!data || data.ok !== true || !Array.isArray(data.formats)) {
+        this.healthCache = null;
+        return null;
+      }
+      const info: CloudHealthInfo = {
+        ok: true,
+        schemaVersion: String(data.schemaVersion || '1a-core'),
+        formats: data.formats.filter((f): f is MaterialFormat => typeof f === 'string') as MaterialFormat[],
+        inboxEnabled: data.inboxEnabled === true,
+        writeMode:
+          data.writeMode === 'draining' || data.writeMode === 'frozen' ? data.writeMode : 'open',
+        maxFileBytes: typeof data.maxFileBytes === 'number' ? data.maxFileBytes : undefined,
+        pepperConfigured: data.pepperConfigured === true,
+        legacyPepperActive: data.legacyPepperActive === true,
+      };
+      this.healthCache = info;
+      return info;
+    } catch {
+      this.healthCache = null;
+      return null;
+    }
+  }
+
+  async verifyAdminToken(adminToken: string): Promise<AdminVerifyResult> {
+    const trimmed = adminToken.trim();
+    if (!trimmed) {
+      return { ok: false, inboxEnabled: false, status: 401, error: 'Missing admin token.' };
+    }
+    try {
+      const res = await this.fetchWithTimeout(`${this.baseEndpoint}/admin/verify`, {
+        method: 'GET',
+        headers: this.buildHeaders({ adminToken: trimmed }),
+      });
+      if (res.status !== 200) {
+        const msg = await this.parseError(res);
+        return { ok: false, inboxEnabled: false, status: res.status, error: msg };
+      }
+      const payload = (await res.json()) as { ok?: boolean; inboxEnabled?: boolean };
+      if (payload.ok !== true) {
+        return { ok: false, inboxEnabled: false, status: 401, error: 'Admin verification rejected.' };
+      }
+      return {
+        ok: true,
+        inboxEnabled: payload.inboxEnabled === true,
+        status: 200,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        inboxEnabled: false,
+        status: 500,
+        error: err instanceof Error ? err.message : 'Admin verification failed.',
+      };
+    }
+  }
+
   private buildHeaders(
     options?: MaterialQueryOptions,
     extra?: Record<string, string>
   ): Record<string, string> {
-    const headers: Record<string, string> = {
-      apikey: this.anonKey,
-      Authorization: `Bearer ${this.anonKey}`,
-      ...extra,
-    };
+    const headers = buildSupabaseApiHeaders(this.anonKey, extra);
     if (options?.passcode?.trim()) {
       headers['x-passcode'] = options.passcode.trim();
     }
@@ -752,7 +908,7 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
     input: MaterialUploadInput,
     options?: { adminToken?: string }
   ): Promise<MaterialRecord> {
-    if (input.format === 'pptx' || input.format === 'doc' || input.format === 'ppt') {
+    if (!this.supportsFormat(input.format)) {
       throw new Error(
         `当前连接的云端为 v3.1 后端，暂未启用 .${input.format} 云端同步（待 Wave 1A 云端迁移上线）。请切换回本地离线模式保存与阅读。`
       );

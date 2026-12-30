@@ -1,97 +1,134 @@
-# FinDeck Cloud Sync Setup Guide (Supabase Free Tier)
+# FinDeck Cloud Sync & Quarantine Submission Inbox Setup Guide (Supabase Free Tier)
 
-> **Goal**: Upload `.md` / `.pdf` / `.docx` / `.html` / `.txt` study materials once from your computer or phone, and make both the **original file preview** and **structured analysis** immediately visible on every learner's phone — with zero server cost, optional private passcode zones, and full compatibility with future WeChat Mini Program migration.
+> **Goal**: Self-host FinDeck's full Wave 1A backend (**9-format cloud sync + Write-Only Quarantine Submission Inbox**) on a **single Supabase Free Tier project** — zero extra mandatory cloud platforms, zero secrets in GitHub, strict RLS deny-all, and deterministic rollback safety.
 
 ---
 
-## Architecture & Security Model
+## 1. Architecture & Security Model
 
 ```text
-Author / Learner Phone (GitHub Pages Static App)
+Author / Learner / Submitter Browser (GitHub Pages Static App)
    │  HTTPS (VITE_SUPABASE_URL + Public Anon Key)
-   │  Optional headers: x-passcode (learner) / x-admin-token (author)
+   │  Headers: x-passcode | x-admin-token | x-intake-code | x-receipt-token
+   │           x-idempotency-key | x-content-sha256 | x-turnstile-token
    ▼
-Supabase Edge Function: `findeck-materials`
-   ├─ Constant-time `FINDECK_ADMIN_SECRET` verification (writes)
-   ├─ Per-material salted SHA-256 `passcode_hash` verification (private reads)
-   ├─ Private Storage Bucket `findeck-materials` (original files, <= 15 MB)
-   └─ RLS-locked Table `public.findeck_materials` (metadata + structured analysis JSON)
+Supabase Edge Function: `findeck-materials` (Multi-File CLI Deploy, `--no-verify-jwt`)
+   ├─ Wave 1A-Core: `GET /health`, `GET /admin/verify`, 9-format `fileValidator.ts`
+   │   + `upload_body_slots` admission throttle + `upload_staging_leases`
+   │   + Zero-Bypass 3-Step `storage_delete_queue` (`Claim -> remove -> Confirm`)
+   │   + Decoupled Dual Pepper (`FINDECK_PASSCODE_PEPPER >= 16` + read-only `LEGACY >= 12`)
+   ├─ Wave 1A-Inbox: Write-Only Quarantine Airlock (`findeck-submissions` private bucket)
+   │   + `findeck_intake_campaigns` + `findeck_submissions` (8 internal / 6 public states)
+   │   + Seven-Table Total Lock Order (`0. system_flags -> ... -> 6. storage_delete_queue`)
+   │   + Recoverable Fencing-Token Approve & Full-State Privacy Erasure
+   └─ Private Storage Buckets: `findeck-materials` & `findeck-submissions` (`public = false`, <= 15 MB)
 ```
 
-- **Zero secrets in GitHub**: Only the Supabase Project URL and Public Anon Key are exposed to the browser; all database tables and file buckets deny direct `anon` access via RLS.
-- **Zero-cost offline fallback**: Before Supabase is configured, FinDeck automatically runs in **Local IndexedDB Mode** so you can test uploading, parsing, original previews, and structured analysis immediately.
+- **Zero secrets in GitHub**: Only `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (supports both new `sb_publishable_...` keys and legacy JWT `anon` keys; `sb_publishable_...` is sent strictly via `apikey` without a Bearer `Authorization` header) are exposed to the frontend bundle. All 9 tables enforce `ENABLE + FORCE RLS` + `REVOKE ALL FROM public, anon, authenticated` + explicit `GRANT ... TO service_role`; all 31 `SECURITY DEFINER` RPCs revoke `PUBLIC`/`anon`/`authenticated` and grant `EXECUTE` strictly to `service_role`.
+- **Zero-cost offline demo**: Without Supabase configured, FinDeck automatically runs both `LocalIndexedDBMaterialsAdapter` and `LocalIndexedDBSubmissionsAdapter` so every workflow can be demonstrated offline.
 
 ---
 
-## 3-Minute Setup Steps
+## 2. Single-Cloud Setup Steps (Supabase CLI or Official Supabase MCP)
+
+> **Important**: Because Wave 1A uses modular TypeScript files (`index.ts`, `handler.ts`, `inbox.ts`, `fileValidator.ts`, `multipart.ts`, `security.ts`, `edgeInflate.ts`, and synced `shared/`), deploy via **Supabase CLI** (`npx supabase functions deploy findeck-materials --workdir cloud --no-verify-jwt`) or **Supabase MCP** (`deploy_edge_function` with `verify_jwt: false`) rather than single-file Dashboard pasting. [`cloud/supabase/config.toml`](../cloud/supabase/config.toml) pins `verify_jwt = false` so re-deployments never silently revert gateway JWT checks.
 
 ### Step 1 — Create a Free Supabase Project
-1. Sign in to Supabase with your GitHub account (Free Tier includes 500 MB Postgres + 1 GB Storage; no credit card required).
-2. Create a new project (choose a nearby region such as **Singapore** or **Tokyo** for lower latency).
-3. Copy two public values from **Project Settings -> API**:
-   - **Project URL** (e.g., `https://xxxxxxxx.supabase.co`)
-   - **Publishable / Anon Public Key**
+1. Sign in to Supabase (Free Tier includes 500 MB Postgres, 1 GB Storage, 5 GB Egress, 500k Edge invocations; note that free projects pause after 7 days of DB inactivity and can be resumed manually).
+2. Copy **Project URL** and **Public Anon / Publishable Key** from **Project Settings -> API**.
 
-### Step 2 — Run the Database & Private Bucket SQL
+### Step 2 — Run the Single Idempotent SQL Schema
 1. Open **SQL Editor** in your Supabase Dashboard.
-2. Paste and execute [`cloud/supabase/schema.sql`](../cloud/supabase/schema.sql).
-3. Confirm that:
-   - Storage bucket `findeck-materials` exists and is marked **Private** (`public = false`).
-   - Table `public.findeck_materials` has **Row-Level Security enabled**.
+2. Paste and execute [`cloud/supabase/schema.sql`](../cloud/supabase/schema.sql) (safe to re-run on both fresh and existing v3.0/v3.1 deployments).
+3. Verify:
+   - Private buckets `findeck-materials` and `findeck-submissions` both exist with `public = false` and **no** `application/octet-stream` in `allowed_mime_types`.
+   - All tables (`findeck_materials`, `findeck_auth_attempts`, `system_flags`, `upload_body_slots`, `system_counters`, `upload_staging_leases`, `storage_delete_queue`, `findeck_intake_campaigns`, `findeck_submissions`) have forced RLS enabled.
 
-### Step 3 — Deploy the Edge Function & Set Author Secret
-Using Supabase CLI (or Dashboard Edge Functions editor):
+### Step 3 — Configure Required Secrets & Dual-Pepper Migration
+
+> **Security Requirement**: `FINDECK_ADMIN_SECRET` (`>= 12` chars) and `FINDECK_PASSCODE_PEPPER` (`>= 16` chars) **must be distinct strong secrets**. Back up `FINDECK_PASSCODE_PEPPER` safely offline — losing it invalidates all existing private material passcodes and submission receipt hashes. If using Supabase MCP, set them via `create_edge_function_secret` (opens a secure Dashboard entry URL so secrets never pass through chat).
 
 ```bash
-# Login & link your project
+# 1. Login and link your project (pass --workdir cloud when running from findeck/ root)
 npx supabase login
-npx supabase link --project-ref <YOUR_PROJECT_REF>
+npx supabase link --project-ref <YOUR_PROJECT_REF> --workdir cloud
 
-# Set your private author upload secret (at least 12 characters; NEVER commit to GitHub)
-npx supabase secrets set FINDECK_ADMIN_SECRET="<YOUR_STRONG_ADMIN_SECRET>"
-# Optional dedicated passcode pepper (defaults to FINDECK_ADMIN_SECRET if omitted)
-npx supabase secrets set FINDECK_PASSCODE_PEPPER="<YOUR_PASSCODE_PEPPER>"
+# 2. Required Author Admin Secret (>= 12 chars; NEVER commit to GitHub)
+npx supabase secrets set FINDECK_ADMIN_SECRET="<STRONG_ADMIN_SECRET_12PLUS>" --workdir cloud
 
-# Deploy the Edge Function (use --no-verify-jwt if calling with publishable anon keys)
-npx supabase functions deploy findeck-materials --workdir cloud/supabase --no-verify-jwt
+# 3. Required Dedicated Passcode & Receipt Pepper (>= 16 chars; fail-closed, NO fallback to ADMIN_SECRET)
+npx supabase secrets set FINDECK_PASSCODE_PEPPER="<STRONG_DEDICATED_PEPPER_16PLUS>" --workdir cloud
 ```
 
-### Step 3b — Optional Author-Only Cloud AI Deep Decomposition (`POST /materials/analyze-ai`)
+#### Upgrading an Existing v3.1 Deployment? (Zero-Downtime Dual-Pepper Migration)
+If your existing v3.1 database already has private materials hashed using your old `FINDECK_ADMIN_SECRET` (regardless of whether it was 12 chars or >= 16 chars) or an old pepper:
+1. **Before deploying Wave 1A Edge**, set the old value as the read-only legacy pepper (`>= 12` chars):
+   ```bash
+   npx supabase secrets set FINDECK_LEGACY_PASSCODE_PEPPER="<OLD_V31_PEPPER_OR_ADMIN_SECRET>"
+   ```
+2. Set a brand-new `FINDECK_PASSCODE_PEPPER` (`>= 16` chars).
+3. When learners unlock legacy `pepper_version = 1` items while `write_mode = 'open'`, FinDeck atomically upgrades them to `pepper_version = 2` (and degrades to pure read-only in `draining`/`frozen`).
+4. Retire `FINDECK_LEGACY_PASSCODE_PEPPER` **only after** `SELECT COUNT(*) FROM public.findeck_materials WHERE visibility = 'private' AND pepper_version = 1;` returns `0`.
 
-FinDeck works at **$0 cost** out of the box using deterministic client parsers and Agent `.findeck.json` packs. If you also want an optional one-click Cloud AI enhancement button when uploading raw `.pdf`/`.docx`/`.md` files as the author:
+### Step 4 — Optional Operational & Notification Secrets
 
 ```bash
-# Server-only secrets (NEVER add these as VITE_* frontend variables)
+# Optional: enable scheduled background sweep via pg_cron or external Cron (>= 24 chars)
+npx supabase secrets set FINDECK_CRON_SECRET="<RANDOM_CRON_SECRET_24PLUS>"
+
+# Optional: override quarantine physical pool cap (default 300 MB) and admission body slots (default 3, range 1..5)
+npx supabase secrets set FINDECK_INBOX_PHYSICAL_CAP_BYTES="314572800"
+npx supabase secrets set FINDECK_INBOX_MAX_CONCURRENT_SLOTS="3"
+
+# Optional: Turnstile human verification on submission endpoint
+npx supabase secrets set FINDECK_TURNSTILE_SECRET="<TURNSTILE_SECRET>"
+
+# Optional: arrival notification webhook (restricted to built-in official hosts: Feishu/Lark, WeCom, DingTalk, Slack, Discord)
+npx supabase secrets set FINDECK_SUBMISSION_WEBHOOK_URL="https://open.feishu.cn/open-apis/bot/v2/hook/<TOKEN>"
+
+# Optional: author-only Cloud AI decomposition (`POST /materials/analyze-ai`)
 npx supabase secrets set FINDECK_AI_API_URL="https://api.openai.com/v1/chat/completions"
-npx supabase secrets set FINDECK_AI_API_KEY="<YOUR_SERVER_ONLY_LLM_KEY>"
+npx supabase secrets set FINDECK_AI_API_KEY="<SERVER_ONLY_LLM_KEY>"
 npx supabase secrets set FINDECK_AI_MODEL="gpt-4o-mini"
 ```
 
-- **Strict Access Control**: `POST /materials/analyze-ai` rejects every request without a valid constant-time `x-admin-token` (`401`) and enforces persistent per-IP rate limiting (`15` calls / window).
-- **Graceful Fallback**: If these secrets are omitted, the endpoint responds cleanly with `{ ok: false, aiAvailable: false, fallback: true }` and FinDeck keeps your zero-cost deterministic draft without blocking publishing.
+### Step 5 — Sync Shared Pure-TS Extractors & Deploy Edge Function
 
-> **Security Highlights**:
-> - Private material passcodes require at least **8 characters** and are verified with per-record salted + peppered SHA-256 plus persistent per-IP lockout (`public.findeck_auth_attempts`, 10 failures -> 15 min cooldown).
-> - Original `.html` downloads are always served with `Content-Type: text/plain`, `Content-Disposition: attachment`, and `Content-Security-Policy: default-src 'none'; sandbox` so uploaded HTML never executes on the Supabase origin.
-> - **WeChat Mini Program / Mainland China Note**: When porting to a WeChat Mini Program, add your `*.supabase.co` endpoint to the Mini Program request/download domain allowlist (or proxy behind your own domain for lower latency).
+```bash
+# Ensure cloud/supabase/functions/findeck-materials/shared/ matches src/ 100%
+npm run check:edge-shared
 
-### Step 4 — Connect FinDeck to Your Live Cloud
-Choose either option:
+# Deploy with --no-verify-jwt so public/submitter requests with x-intake-code / x-receipt-token reach app auth
+# Note: --workdir points to the parent directory containing `supabase/config.toml` (`cloud/`)
+npx supabase functions deploy findeck-materials --workdir cloud --no-verify-jwt
+```
 
-- **Option A (Recommended — All phones connect automatically via GitHub Pages)**:
-  1. In your GitHub repository, go to **Settings -> Secrets and variables -> Actions -> Variables**.
-  2. Add two **Repository Variables** (public values, safe for frontend builds):
-     - `VITE_SUPABASE_URL` = your Supabase Project URL
-     - `VITE_SUPABASE_ANON_KEY` = your Supabase Public Anon Key
-  3. Re-run the **Deploy FinDeck to GitHub Pages** workflow (or push a commit to `main`).
-- **Option B (Instant Browser Config — Zero Rebuild)**:
-  1. Open FinDeck -> **资料分析 (Materials)** -> **☁ 云端配置 (Cloud Setup)**.
-  2. Paste your Supabase Project URL, Public Anon Key, and your Author Admin Token (`FINDECK_ADMIN_SECRET`, kept in session memory only).
-  3. Click **保存并连接云端**.
+Verify live deployment (using your real `sb_publishable_...` key in `apikey` without `Authorization: Bearer`):
+- `GET /functions/v1/findeck-materials/health` returns `200` with `ok: true`, `schemaVersion: "1a-inbox"`, all 9 `formats`, `inboxEnabled: true`, `pepperConfigured: true`, and `writeMode: "open"`.
+- `GET /functions/v1/findeck-materials/admin/verify` returns `401` with wrong token and `200 { ok: true, inboxEnabled: true }` with `FINDECK_ADMIN_SECRET`.
+- Direct `anon` REST queries to `findeck_materials` / `findeck_submissions` and direct `anon` RPC calls both fail with Postgres `42501` (`permission denied`).
+
+### Step 6 — Wire GitHub Pages Auto-Connect (Zero Manual Setup for Visitors)
+1. In GitHub repo **Settings -> Secrets and variables -> Actions -> Variables**, set:
+   - `VITE_SUPABASE_URL` = `https://<YOUR_PROJECT_REF>.supabase.co`
+   - `VITE_SUPABASE_ANON_KEY` = your `sb_publishable_...` (or legacy `anon`) key
+   - `VITE_SUPABASE_FUNCTION_NAME` = `findeck-materials`
+2. Trigger a fresh **Actions -> Deploy FinDeck to GitHub Pages -> Run workflow (`workflow_dispatch`)** on `main` (do not merely re-run an older commit run) so Vite bakes the public variables into `dist/`.
 
 ---
 
-## Usage Workflow (Phone & Desktop)
+## 3. Honest Operational Boundaries & Rollback Gate
 
-1. **Author uploads a material**: Open **资料分析 -> ⬆ 上传原材料**, choose a `.md` / `.pdf` / `.docx` / `.html` / `.txt` file, review or edit the auto-generated summary/key points/pitfalls, choose **公开可见** or **口令私密** (with an access passcode), and click **确认发布到云端**.
-2. **Other learners open on their phone**: Visit your GitHub Pages URL -> tap **资料 (Docs)** -> public materials appear immediately with both **结构分析** and **原文件预览/下载**; private materials appear immediately after tapping **🔒 口令解锁** and entering the passcode you shared privately.
+1. **Manual vs. Scheduled Sweep**: If you do not configure `pg_cron` or an external scheduler calling `POST /admin/submissions/sweep` with `x-cron-secret`, cleanup operates strictly in **Manual / On-Demand** mode (click **立即扫尾 (Sweep)** in the Admin Inbox; expired in-flight leases still self-reclaim on retry so submissions do not deadlock).
+2. **Quarantine Download Safety**: `GET /admin/submissions/:id/file` forces `application/octet-stream`, canonical `.${format}` RFC 5987 `attachment`, `CSP: default-src 'none'; sandbox; frame-ancestors 'none'`, and `nosniff`. **These HTTP headers protect your browser session only — never local Office/PDF applications or macros.** Always open untrusted downloads in Protected View / sandboxed tools.
+3. **Database Write Fence (`open | draining | frozen`) & Rollback**:
+   - Drain writes before maintenance or physical counter recalibration:
+     ```sql
+     select public.findeck_set_write_mode('draining', (extract(epoch from now()) * 1000)::bigint);
+     -- Run POST /admin/submissions/sweep until reserved=0, approving=0, delete queue=0, wait > 60s
+     select public.findeck_set_write_mode('frozen', (extract(epoch from now()) * 1000)::bigint);
+     ```
+   - **Stage A (zero new-format / `pepper_version=2` / submission writes yet)**: reach `frozen` drained state and stop Wave 1A workers before restoring v3.1 Edge.
+   - **Stage B (once new writes exist)**: do **not** blind-downgrade to writable v3.1 Edge; hold `frozen` (read-only) and ship a forward-fix on Wave 1A.
+4. **Pre-Release Empirical Verification Checklist (`ARCHITECTURE.md` §11.3)**:
+   Before announcing public launch on your Supabase instance, benchmark on the target project: (a) Storage upload timeout & abort behavior, (b) Edge Isolate RAM/CPU peak under `FINDECK_INBOX_MAX_CONCURRENT_SLOTS` concurrent 10–15 MB uploads, and (c) verify `anon` / `authenticated` direct RPC calls fail with Postgres `42501`.

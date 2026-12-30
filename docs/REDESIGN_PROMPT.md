@@ -109,3 +109,57 @@
    - 自动化浏览器门控覆盖 **`1440×900` / `1200×800` / `1024×768` / `390×844`** 双主题：首页两视图下可见搜索框恒 `=== 1`、卡片与目录树 DOM 互斥、单卡主按钮 `<= 2` 且元标签 `<= 2`；笔记默认渲染数 `=== 当前激活模块知识点数`（`< 全课程总知识点数`）；`1440×900` 与 `1200×800` 左侧粘性 TOC 可见且正文 `>= 560px`；全 4 视口 0 横向溢出、0 外部 CDN；
    - 零 DOM / 零 `DOMParser` / ES2015、5 态语言迁移、OPC 合法 `../` 备注与恶意 ZIP/XML/XSS/OLE2 负例单测及 `npm run check:compliance` 全绿（Wave 1A 另附旧版 Edge 回滚兼容与 `413`/租约竞态集成测试）。
 
+---
+
+## 方案 B：站内原生「师生投稿收集与审核收件箱（Submission Inbox）」执行提示词（Wave 1A-Core + Wave 1A-Inbox）
+
+> **单一权威真源声明**：本节为方案 B 的可执行工程改版提示词（已按资深系统架构师 8 项前置分析法完成架构立契，并经多轮双异构红队审计封口）。**仓库内 `docs/ARCHITECTURE.md` §11 为唯一权威架构真源**；若与本提示词存在细节出入，一律以 `docs/ARCHITECTURE.md` §11 为准。**编码前须待用户明确拍板动工，且严格遵循「Wave 1A-Core 共享底座 → Wave 1A-Inbox 隔离投稿箱」分步落地，绝不跳步混写。**
+
+```markdown
+在现有 `findeck/` 工程（GitHub 公开仓库 `QWERTY-1213/findeck`，本地已完成 Wave 0 / v3.2 纯前端底座）的基础上，严格依据 `docs/ARCHITECTURE.md` §10 与 §11 权威契约，落地 **方案 B：站内原生「师生投稿收集与审核收件箱（Submission Inbox & Review Queue）」**（按 **Wave 1A-Core 共享底座 → Wave 1A-Inbox 隔离投稿箱** 两段严格顺序交付），完成全量代码实现、故障注入与并发回归、4 视口双主题视觉验收及 ≥2 轮独立异构红队代码审计。
+
+全程保持高标准工程打磨（零降标、零半成品、100% 通用脱敏、公仓严禁任何特定高校名/本机绝对路径/个人隐私/密钥/商业引流、单 Supabase Free 零新增必选云平台 10 分钟可复刻、`src/core/` 与 `src/data/` 保持 100% 零 DOM / 零 `DOMParser` / ES2015 兼容）。
+
+## Phase 1 · Wave 1A-Core 共享云端底座（强前置，先验收再进 Phase 2）
+
+1. **增补式幂等 SQL 迁移（全时间戳统一 `bigint` epoch ms，参数化 `p_now bigint`）**：
+   - 扩展 `findeck-materials` 私有桶 MIME 白名单与 `findeck_materials.format` `CHECK` 至全部 9 种规范格式（`md/pdf/docx/pptx/doc/ppt/html/txt/json`，桶白名单严禁放行 `application/octet-stream`）；
+   - 为 `findeck_materials` 增补带默认值列：`parse_status`、`indexing_policy`、`content_sha256`、`source_submission_id`（`UNIQUE WHERE source_submission_id IS NOT NULL`）、`pepper_version smallint NOT NULL DEFAULT 1`（沿用现网 `storage_path` 列与 `materials/<id>/<upload_id>-<sha256>` 不可复用键）；
+   - 新建 5 张共享底座表（全表 `ENABLE + FORCE RLS` + `REVOKE ALL FROM public, anon, authenticated`；每个 `SECURITY DEFINER` RPC 均显式 `REVOKE EXECUTE ... FROM PUBLIC, anon, authenticated` + `GRANT EXECUTE ... TO service_role` + `SET search_path = public`）：
+     - `public.system_flags`（`key = 'write_mode'`, `text_val IN ('open', 'draining', 'frozen')`，全局七表锁序第 0 位互斥写栅栏）；
+     - `public.upload_body_slots`（固定行 `1..N`，默认 `3` 可配 `1..5`，`60 s` TTL，占槽微事务先取 `system_flags('write_mode') FOR SHARE` 验 `open`）；
+     - `public.system_counters`（排他性统计隔离桶 `submissions_logical_count` / `submissions_logical_bytes` / `submissions_physical_bytes`）；
+     - `public.upload_staging_leases`（主键 `upload_id`，5 态 `reserved|committed|expiring_cleanup|deleting|aborted`，可空 `cleanup_not_before`，单次释放锁 `logical_released` / `storage_released` / `ownership_transferred`）；
+     - `public.storage_delete_queue`（`UNIQUE (storage_bucket, storage_path)` + `queue_version` 围栏 + `claim_token` / `claim_expires_at` 30 s 独占认领 + `not_before = GREATEST(...)` 单调不可缩短 + `next_retry_at`）。
+2. **单真源共享提取与校验打包 + 现网 Edge 修复**：
+   - 将零 DOM 纯 TS 正文提取与校验子集（`ooxmlSecurity.ts`、`parseDocxBytes`/`parsePptxBytes`/`extractTextFromHtml`、`parseFinDeckPackJson`、`slugifyHeading` 与 `materialsTypes.ts`/`types.ts`）经 `scripts/sync-edge-shared.mjs` 单真源同步至 `cloud/supabase/functions/findeck-materials/shared/`（配 Vitest 校验和一致单测），Edge 侧补齐 `edgeInflate.ts` 与 `fileValidator.ts`（统一 5 MB 单条解压上限与动态 OPC）；
+   - 将 `POST /materials` 与 `DELETE /materials/:id` 全量接入 `upload_staging_leases`（`committed -> deleting`）与 `storage_delete_queue` Outbox；
+   - 修复现网 4 处缺口：`sanitizeAnalysisPayload` 补拷 `pptxMeta` 并令 `safeAnchor` 空结果省略 `undefined`；元数据长度改用 `TextEncoder.encode().byteLength`；`extractRoute` 兼容自定义 `functionName` 与剥前缀反代；`CORS_HEADERS` 放行新请求头并补 `Access-Control-Expose-Headers: Content-Disposition, Retry-After` 与 `frame-ancestors 'none'`；
+   - 新增独立 `GET /health`（供 `src/adapters/materials.ts` 探测后解锁新格式云同步）与独立 `GET /admin/verify`（修复 `src/ui/store.ts` `adminVerified` 假管理员状态）；
+   - 落地解耦双 Pepper 契约：`FINDECK_PASSCODE_PEPPER >= 16`（fail-closed，无回退 `ADMIN_SECRET`）+ 覆盖任意长度旧密钥的只读 `FINDECK_LEGACY_PASSCODE_PEPPER >= 12`（在 `system_flags FOR SHARE` 事务内：`open` 走锁行条件 `UPDATE ... RETURNING *` 线性化重哈希且 0 行拒 `403`；`draining`/`frozen` 降级纯只读 `SELECT ... FOR SHARE`）。
+
+## Phase 2 · Wave 1A-Inbox 站内师生投稿箱（严守写隔离、双账本与可恢复状态机）
+
+1. **隔离桶、活动表与投稿表**：
+   - 新建私有隔离桶 `findeck-submissions`（`public = false`，`<= 15 MB`）、`public.findeck_intake_campaigns`（`ON DELETE RESTRICT` 外键、PBKDF2-100k `>= 8` 位随机 `intake_code`、`dedup_enabled`、预留可空 `workspace_id`）与 `public.findeck_submissions`（8 内部态 `pending|approving|approved|rejected|withdrawn|expired|archived_offline|erased`，对外 6 态映射，无硬外键软引用 `published_material_id`）；
+   - 所有受控域写 RPC 严守七表全序锁：`0. system_flags → 1. system_counters → 2. findeck_intake_campaigns → 3. upload_staging_leases → 4. findeck_submissions → 5. findeck_materials → 6. storage_delete_queue`。
+2. **零特权单向投递与回执恢复（Write-Only Intake）**：
+   - `POST /campaigns/:slug/submissions`：读 body 前完成可信 IP 提取、必填小写头（`x-receipt-token` 64 hex / `x-idempotency-key` UUID / 必填 `x-content-sha256` 64 hex）、廉价频控 + 全局 PBKDF2 阀、活动与口令验真（错码 `(ip, cid)` 15/15m 不连坐）、早期幂等重放与过期 `reserved` 租约就地原子回收、教室尝试桶（默认 60/h/IP）及 `upload_body_slots` 原子占槽（`<= 45 s` I/O 截止 `AbortController`）；采用自定义有界流式 Multipart 解析器（`metadata <= 192 KB`，超限秒 `reader.cancel()` 返 `413`）+ 共享字节验真 + 规范 `.${format}` 文件名重写 + 六/七表锁序预留租约与双账本（超时/5xx 走 15 m 宽限 `expiring_cleanup` 不退物理账，精确按约束名分流 `23505`）；
+   - `GET /campaigns/:slug/submissions/by-idempotency/:key`（关箱/换码后仍可用）、`GET /submissions/:id/status`（实时核验公开状态、严禁下载原件或回显正文）与 `DELETE /submissions/:id`（Outbox 撤回，走唯一三步删除管线）。
+3. **站长隔离审核收件箱、零旁路三步删除与全态隐私硬擦除**：
+   - `GET /admin/submissions`（游标分页 + 逻辑/物理池占用 + `pendingDeleteQueueCount`，投稿草稿显式标 `untrusted_client_draft`）；
+   - `GET /admin/submissions/:id/file`（强下发 `octet-stream` + RFC 5987 规范后缀 `attachment` + 严 CSP 含 `frame-ancestors 'none'` + 诚实标注 HTTP 头仅护浏览器会话不护本机应用）；
+   - `POST /admin/submissions/:id/approve`（每次尝试全新不可复用 `upload_id` 与 `target_storage_path` + `approval_fencing_token` + `UNIQUE(source_submission_id)` + 共享零 DOM 提取 6 格式可信 `raw_text`［占 `upload_body_slots`］+ 失败分支先判活引用幂等防误入删队 + 同事务旧隔离键入删队）；
+   - `POST .../resolve` / `reject`（强限 `pending`，`approving` 返 `409`）与 `DELETE /admin/submissions/:id[?alsoDeletePublished=true]`（支持已删正式副本的 `approved` 或单事务连删，原地擦 PII + Outbox，`storage_released=true` 时 Tx 1 即时清 `content_sha256` 与 `storage_path`，30 天清壳强带 `AND storage_released=true`）；
+   - 全部内联与后台删除强制经唯一 `Claim（独占 claim_token 30s + 双桶完整引用复核 + 正式桶 'deleting' 墓碑）→ storage.remove → Confirm（校验 queue_version + claim_token + not_before）` 三步管线；`POST /admin/submissions/sweep` 补齐僵尸 `approving` 双分支恢复、过期 `reserved` 回收、反熵补队、在线 24 h 无引用孤儿清理（不覆盖并发计数）及 `frozen` 窗口物理账重校准（未配 Cron 时诚实标为手动/按需清理）；可选到稿通知 Webhook 仅放行内置官方通知域白名单。
+4. **Precision Broadsheet 前端与离线/小程序兼容**：
+   - 新增 `src/data/submissionsTypes.ts`、`src/core/submissionProtocol.ts`（零 DOM / ES2015 / 纯字符串解析 `?submit=<slug>`）、`src/adapters/submissions.ts`（含离线可完整演示的 `LocalIndexedDBSubmissionsAdapter` 与 `SupabaseSubmissionsAdapter`）及 `SubmissionsPanel.ts`；
+   - 严格守住 Wave 0 清爽减负：所有抽屉/模态框带 `role="dialog" aria-modal="true"`，首页可见搜索框恒 `=== 1`、单卡按钮 `<= 2`，`收件箱（N）` 仅在 `adminVerified === true` 时显示；投稿回执默认不落 `localStorage` 防公共电脑泄露。
+
+## Acceptance Criteria（必须实测全绿方可交付）
+- [ ] 在真实目标 Supabase 环境完成 §11.3 平台实测（跨桶 `copy`、Storage 超时行为、`storage.list` 分页、满槽并发 RAM/CPU 峰值）并更新 `docs/CLOUD_SETUP.md`（统一 Supabase CLI 部署与双 Pepper 迁移步骤）。
+- [ ] 自动化单测与故障注入回归全绿：占槽 vs `write_mode` 互斥、七表锁序、必填 `x-content-sha256` 幂等与关箱恢复、过期租约就地回收、`23505` 分流、`queue_version + claim_token` 围栏、`'deleting'` 墓碑互斥、全态隐私硬擦除、`anon`/`authenticated` 直调 RPC 拒 `42501`、阶段 A 回退与旧 Pepper 并发改密防竞态、以及共享提取子集校验和一致单测。
+- [ ] `npm run typecheck`、`npm test`、`npm run build`、`npm run check:compliance`（0 特定高校名/0 隐私/0 本机路径/0 密钥）及 4 视口（`1440×900` / `1200×800` / `1024×768` / `390×844`）浅深双主题无头浏览器 E2E 与真实截图审查全绿。
+- [ ] 经 ≥2 轮独立异构红队代码审查清零全部 P0/P1 后再行提交推送。
+```
+

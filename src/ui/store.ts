@@ -6,6 +6,10 @@ import {
   SupabaseMaterialsAdapter,
   validateCloudConfig,
 } from '../adapters/materials';
+import {
+  LocalIndexedDBSubmissionsAdapter,
+  SupabaseSubmissionsAdapter,
+} from '../adapters/submissions';
 import { WebLocalStorageAdapter } from '../adapters/storage';
 import {
   createDefaultProgress,
@@ -21,9 +25,11 @@ import type { DeckQueueMode } from '../core/sm2';
 import { BUILTIN_POLICY_GUIDE, BUILTIN_POLICY_GUIDE_ID } from '../data/builtinPolicyGuide';
 import { KNOWLEDGE_POINTS } from '../data/knowledgePoints';
 import type {
+  AdminVerifyResult,
   CloudAiAnalyzeRequest,
   CloudAiAnalyzeResult,
   CloudBackendConfig,
+  CloudHealthInfo,
   DocumentType,
   MaterialFilePayload,
   MaterialFormat,
@@ -33,6 +39,7 @@ import type {
   MaterialUpdatePatch,
   MaterialUploadInput,
 } from '../data/materialsTypes';
+import type { SubmissionsRepository } from '../data/submissionsTypes';
 import type {
   LangMode,
   ModuleId,
@@ -75,6 +82,10 @@ export interface MaterialsRuntimeState {
   error: string | null;
   activePasscode: string;
   hasAdminToken: boolean;
+  adminVerified: boolean;
+  inboxEnabled: boolean;
+  pendingInboxCount: number;
+  cloudHealth: CloudHealthInfo | null;
   cloudConfig: CloudBackendConfig | null;
 }
 
@@ -140,6 +151,8 @@ export class AppStore {
 
   private readonly localMaterialsRepo: MaterialsRepository;
   private materialsRepo: MaterialsRepository;
+  private readonly localSubmissionsRepo: SubmissionsRepository;
+  private submissionsRepo: SubmissionsRepository;
   private cloudConfig: CloudBackendConfig | null = null;
   private userMaterialsList: MaterialRecord[] = [];
   // Local-only records (e.g., Wave 0 .pptx/.doc/.ppt) retained seamlessly when connected to a v3.1 cloud backend
@@ -151,9 +164,14 @@ export class AppStore {
   // Kept strictly in JS memory (never written to localStorage or sessionStorage)
   private activePasscode = '';
   private adminToken = '';
+  private adminVerified = false;
+  private pendingInboxCount = 0;
+  private cloudHealth: CloudHealthInfo | null = null;
+  private adminVerifySeq = 0;
   private configSeq = 0;
   private refreshSeq = 0;
   private detailSeq = 0;
+  private submissionsDialogListeners = new Set<(req: { mode: 'submit' | 'admin-inbox'; slug?: string }) => void>();
   private pendingMaterialIntent: PendingMaterialIntent = {
     anchor: null,
     readerMode: null,
@@ -194,16 +212,20 @@ export class AppStore {
     };
 
     this.localMaterialsRepo = customLocalMaterialsRepo ?? new LocalIndexedDBMaterialsAdapter();
+    this.localSubmissionsRepo = new LocalIndexedDBSubmissionsAdapter(this.localMaterialsRepo);
     this.cloudConfig = loadCloudConfig(this.storage, readEnvCloudDefaults());
     if (this.cloudConfig) {
       try {
         this.materialsRepo = new SupabaseMaterialsAdapter(this.cloudConfig);
+        this.submissionsRepo = new SupabaseSubmissionsAdapter(this.cloudConfig);
       } catch {
         this.cloudConfig = null;
         this.materialsRepo = this.localMaterialsRepo;
+        this.submissionsRepo = this.localSubmissionsRepo;
       }
     } else {
       this.materialsRepo = this.localMaterialsRepo;
+      this.submissionsRepo = this.localSubmissionsRepo;
     }
 
     this.applyThemeToDocument();
@@ -300,8 +322,77 @@ export class AppStore {
       error: this.materialsError,
       activePasscode: this.activePasscode,
       hasAdminToken: this.adminToken.trim().length > 0,
+      adminVerified: this.adminVerified,
+      inboxEnabled: this.isInboxEnabled(),
+      pendingInboxCount: this.pendingInboxCount,
+      cloudHealth: this.cloudHealth,
       cloudConfig: this.cloudConfig,
     };
+  }
+
+  getSubmissionsRepo(): SubmissionsRepository {
+    return this.submissionsRepo;
+  }
+
+  onSubmissionsDialogRequest(
+    fn: (req: { mode: 'submit' | 'admin-inbox'; slug?: string }) => void
+  ): () => void {
+    this.submissionsDialogListeners.add(fn);
+    return () => {
+      this.submissionsDialogListeners.delete(fn);
+    };
+  }
+
+  openSubmissionPortal(slug?: string): void {
+    for (const fn of this.submissionsDialogListeners) {
+      fn({ mode: 'submit', slug });
+    }
+  }
+
+  isInboxEnabled(): boolean {
+    if (this.materialsRepo.mode !== 'cloud') return true;
+    return this.cloudHealth?.inboxEnabled === true;
+  }
+
+  openAdminInbox(): void {
+    if (!this.adminVerified || !this.isInboxEnabled()) return;
+    for (const fn of this.submissionsDialogListeners) {
+      fn({ mode: 'admin-inbox' });
+    }
+  }
+
+  async refreshPendingInboxCount(): Promise<void> {
+    if (!this.adminVerified || !this.isInboxEnabled()) {
+      this.pendingInboxCount = 0;
+      return;
+    }
+    try {
+      const page = await this.submissionsRepo.listAdminSubmissions(
+        { status: 'pending', limit: 1 },
+        this.adminToken || undefined
+      );
+      this.pendingInboxCount = page.stats.logicalCount;
+      this.mutationRevision += 1;
+      this.notify();
+    } catch {
+      // non-fatal
+    }
+  }
+
+  cloudSupportsFormat(format: MaterialFormat): boolean {
+    if (this.materialsRepo.mode !== 'cloud') return true;
+    if (this.materialsRepo.supportsFormat) {
+      return this.materialsRepo.supportsFormat(format);
+    }
+    return format !== 'pptx' && format !== 'doc' && format !== 'ppt';
+  }
+
+  isAdminVerified(): boolean {
+    return this.adminVerified;
+  }
+
+  getCloudHealth(): CloudHealthInfo | null {
+    return this.cloudHealth;
   }
 
   private getOwnChecklistIds(materialId: string): string[] {
@@ -364,11 +455,59 @@ export class AppStore {
   }
 
   setAdminToken(token: string, silent = false): void {
-    this.adminToken = token.trim();
+    const next = token.trim();
+    if (next !== this.adminToken) {
+      this.adminToken = next;
+      this.adminVerified = false;
+    }
     if (!silent) {
       this.mutationRevision += 1;
       this.notify();
     }
+  }
+
+  async verifyAdminSession(overrideToken?: string): Promise<AdminVerifyResult> {
+    if (overrideToken !== undefined) {
+      const next = overrideToken.trim();
+      if (next !== this.adminToken) {
+        this.adminToken = next;
+        this.adminVerified = false;
+      }
+    }
+    const token = this.adminToken.trim();
+    if (!token) {
+      this.adminVerified = false;
+      this.mutationRevision += 1;
+      this.notify();
+      return { ok: false, inboxEnabled: false, status: 401, error: 'Missing admin token.' };
+    }
+    const targetRepo = this.materialsRepo;
+    const verifyFn = targetRepo.verifyAdminToken?.bind(targetRepo);
+    if (targetRepo.mode !== 'cloud' || !verifyFn) {
+      // Local offline demo mode allows local inbox testing when user explicitly switches to local review
+      this.adminVerified = false;
+      this.mutationRevision += 1;
+      this.notify();
+      return { ok: false, inboxEnabled: false, status: 400, error: 'Cloud backend not connected.' };
+    }
+    const seq = ++this.adminVerifySeq;
+    const res = await verifyFn(token);
+    if (seq !== this.adminVerifySeq || targetRepo !== this.materialsRepo) {
+      return { ok: false, inboxEnabled: false, status: 409, error: 'Verification superseded.' };
+    }
+    this.adminVerified = res.ok === true && res.status === 200;
+    if (this.cloudHealth && typeof res.inboxEnabled === 'boolean') {
+      this.cloudHealth = { ...this.cloudHealth, inboxEnabled: res.inboxEnabled };
+    }
+    if (!this.adminVerified || !this.isInboxEnabled()) {
+      this.pendingInboxCount = 0;
+    }
+    this.mutationRevision += 1;
+    this.notify();
+    if (this.adminVerified && this.isInboxEnabled()) {
+      void this.refreshPendingInboxCount();
+    }
+    return res;
   }
 
   async ensureMaterialsLoaded(): Promise<void> {
@@ -397,6 +536,11 @@ export class AppStore {
     this.notify();
 
     try {
+      if (targetRepo.mode === 'cloud' && targetRepo.checkHealth && !this.cloudHealth) {
+        const health = await targetRepo.checkHealth();
+        if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
+        this.cloudHealth = health;
+      }
       const items = await targetRepo.listMaterials({
         passcode: this.activePasscode || undefined,
         adminToken: targetRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
@@ -512,11 +656,19 @@ export class AppStore {
     overrideAdminToken?: string
   ): Promise<MaterialRecord> {
     if (overrideAdminToken !== undefined) {
-      this.adminToken = overrideAdminToken.trim();
+      const nextTok = overrideAdminToken.trim();
+      if (nextTok !== this.adminToken) {
+        this.adminToken = nextTok;
+        this.adminVerified = false;
+        this.pendingInboxCount = 0;
+      }
     }
     const created = await this.materialsRepo.uploadMaterial(input, {
       adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
+    if (this.materialsRepo.mode === 'cloud' && this.adminToken && !this.adminVerified) {
+      void this.verifyAdminSession();
+    }
     // Insert created record immediately so transient refresh errors never make it vanish
     this.userMaterialsList = [
       created,
@@ -610,19 +762,37 @@ export class AppStore {
     const cfgSeq = ++this.configSeq;
     try {
       const nextRepo = new SupabaseMaterialsAdapter(valid.config);
-      // Probe connectivity strictly WITHOUT sending activePasscode or adminToken to an unverified URL
-      const items = await nextRepo.listMaterials({});
+      // Probe connectivity & Wave 1A capabilities strictly WITHOUT sending activePasscode or adminToken
+      const [items, health] = await Promise.all([
+        nextRepo.listMaterials({}),
+        nextRepo.checkHealth(),
+      ]);
       if (cfgSeq !== this.configSeq) {
         return { ok: false, error: '云端连接请求已被更新或取消。' };
       }
 
       this.refreshSeq += 1;
       this.detailSeq += 1;
+      this.adminVerifySeq += 1;
       this.cloudConfig = valid.config;
+      this.cloudHealth = health;
       this.materialsRepo = nextRepo;
+      this.submissionsRepo = new SupabaseSubmissionsAdapter(valid.config);
       saveCloudConfig(this.storage, valid.config);
+      this.adminVerified = false;
+      this.pendingInboxCount = 0;
       if (pendingAdminToken !== undefined) {
         this.adminToken = pendingAdminToken.trim();
+      }
+      if (this.adminToken) {
+        const verifyRes = await nextRepo.verifyAdminToken(this.adminToken);
+        if (cfgSeq !== this.configSeq) {
+          return { ok: false, error: '云端连接请求已被更新或取消。' };
+        }
+        this.adminVerified = verifyRes.ok === true && verifyRes.status === 200;
+        if (this.adminVerified) {
+          void this.refreshPendingInboxCount();
+        }
       }
       this.userMaterialsList = items;
       try {
@@ -657,13 +827,18 @@ export class AppStore {
   async disconnectCloudBackend(): Promise<void> {
     this.configSeq += 1;
     this.detailSeq += 1;
+    this.adminVerifySeq += 1;
     clearCloudConfig(this.storage);
     this.cloudConfig = null;
+    this.cloudHealth = null;
     this.adminToken = '';
+    this.adminVerified = false;
+    this.pendingInboxCount = 0;
     this.activePasscode = '';
     this.materialsLoadedOnce = false;
     this.lastRefreshFailedAt = 0;
     this.materialsRepo = this.localMaterialsRepo;
+    this.submissionsRepo = this.localSubmissionsRepo;
     this.userMaterialsList = [];
     this.localOnlyMaterialsList = [];
     this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
