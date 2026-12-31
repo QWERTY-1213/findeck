@@ -1,3 +1,4 @@
+import '../../styles/content-blocks.css';
 import '../../styles/course.css';
 import { buildSessionQueue, createInitialCardState, previewIntervals } from '../../core/sm2';
 import type { DeckQueueMode } from '../../core/sm2';

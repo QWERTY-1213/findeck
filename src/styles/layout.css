@@ -22,17 +22,25 @@
   background: var(--paper);
 }
 
-/* Mobile Sticky Header (<960px) — Razor-sharp single line, zero wrap/overlap */
+/* Mobile Sticky Header (<960px) — Razor-sharp single line, subtle frosted broadsheet lift */
 .mobile-header {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: var(--paper);
+  background: rgba(247, 243, 234, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--rule);
+  box-shadow: 0 1px 8px rgba(29, 27, 24, 0.05);
   padding: 8px 14px;
   display: flex;
   flex-direction: column;
   gap: 0;
+}
+
+:root[data-theme='dark'] .mobile-header {
+  background: rgba(18, 24, 34, 0.94);
+  box-shadow: 0 1px 10px rgba(0, 0, 0, 0.32);
 }
 
 .mobile-header-top {
@@ -95,7 +103,7 @@
   }
 }
 
-/* Mobile Bottom Nav (<960px) — Context-aware 3-col / 5-col hairline bar */
+/* Mobile Bottom Nav (<960px) — Context-aware 4-col / 5-col frosted hairline bar */
 .mobile-bottom-nav {
   position: fixed;
   left: 0;
@@ -104,9 +112,17 @@
   z-index: 45;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  background: var(--card);
+  background: rgba(255, 253, 249, 0.95);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-top: 1px solid var(--rule);
+  box-shadow: 0 -4px 16px rgba(29, 27, 24, 0.06);
   padding: 0 4px env(safe-area-inset-bottom);
+}
+
+:root[data-theme='dark'] .mobile-bottom-nav {
+  background: rgba(24, 32, 45, 0.95);
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.36);
 }
 
 .mobile-bottom-nav.cols-4 {
@@ -124,11 +140,9 @@
   align-items: center;
   justify-content: center;
   gap: 1px;
-  min-height: 46px;
-  padding: 8px 4px;
+  min-height: 48px;
+  padding: 6px 4px;
   border: none;
-  border-top: 2px solid transparent;
-  margin-top: -1px;
   border-radius: 0;
   background: transparent;
   color: var(--muted);
@@ -137,6 +151,7 @@
   line-height: 1.2;
   min-width: 0;
   overflow: hidden;
+  transition: color 140ms ease;
 }
 
 .mobile-nav-label {
@@ -145,13 +160,23 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  padding: 4px 12px;
+  border-radius: 999px;
+  transition: background-color 140ms ease;
+}
+
+.mobile-bottom-nav.cols-5 .mobile-nav-label {
+  padding: 4px 6px;
 }
 
 .mobile-nav-btn.active {
   color: var(--accent);
-  border-top-color: var(--accent);
   background: transparent;
   font-weight: 600;
+}
+
+.mobile-nav-btn.active .mobile-nav-label {
+  background: var(--accent-soft);
 }
 
 /* Grids inside views */

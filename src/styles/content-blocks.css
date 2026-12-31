@@ -1,0 +1,160 @@
+/* ==========================================================================
+   FinDeck Shared Reading & Assessment Content Blocks
+   Loaded on demand by both Course views (Notes/Cards/Quiz/Tools) and
+   MaterialsView (Documents/Policies/Course Packs) so tables, formulas,
+   takeaway lists, and interactive quizzes always render cleanly on cold entry.
+   ========================================================================== */
+
+/* Formula Box */
+.formula-box {
+  padding: 11px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--rule-strong);
+  border-left: 3px solid var(--quant);
+  background: var(--card-soft);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  color: var(--ink);
+}
+
+/* Broadsheet Tables (Markdown / Glossary / DOCX / PPTX / Notes) */
+.table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+}
+
+.broadsheet-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.83rem;
+  line-height: 1.5;
+}
+
+.broadsheet-table th,
+.broadsheet-table td {
+  padding: 9px 11px;
+  text-align: left;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+
+.broadsheet-table th {
+  background: var(--card-soft);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.broadsheet-table tbody tr:nth-child(even) td {
+  background: rgba(154, 63, 37, 0.025);
+}
+
+:root[data-theme='dark'] .broadsheet-table tbody tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.022);
+}
+
+.broadsheet-table tr:last-child td {
+  border-bottom: none;
+}
+
+@media (max-width: 639px) {
+  .broadsheet-table {
+    font-size: 0.8rem;
+  }
+
+  .broadsheet-table th,
+  .broadsheet-table td {
+    padding: 7px 9px;
+  }
+}
+
+/* Key Takeaways & Pitfalls Lists */
+.takeaway-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.86rem;
+  line-height: 1.58;
+  color: var(--ink-2);
+}
+
+.takeaway-list li::marker {
+  color: var(--accent);
+}
+
+/* Interactive Diagnostic Quizzes (Built-in Course & Imported Packs) */
+.quiz-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.quiz-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.quiz-option {
+  width: 100%;
+  min-height: 42px;
+  text-align: left;
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule-strong);
+  background: var(--card-soft);
+  color: var(--ink);
+  font-size: 0.9rem;
+  line-height: 1.48;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 80ms ease;
+}
+
+.quiz-option:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--card-elevated);
+}
+
+.quiz-option:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.quiz-option.correct {
+  border-color: var(--ok);
+  box-shadow: inset 3px 0 0 var(--ok);
+  background: var(--ok-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.quiz-option.wrong {
+  border-color: var(--danger);
+  box-shadow: inset 3px 0 0 var(--danger);
+  background: var(--danger-soft);
+  color: var(--ink);
+}
+
+.quiz-feedback {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--card-soft);
+  border: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.86rem;
+  line-height: 1.55;
+}

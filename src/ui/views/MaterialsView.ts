@@ -1,3 +1,4 @@
+import '../../styles/content-blocks.css';
 import '../../styles/materials.css';
 import { resolveMaterialCatalog } from '../../core/catalog';
 import type {
@@ -361,7 +362,7 @@ export class MaterialsView implements MaterialsViewHost {
     const matState = this.store.getMaterialsState();
 
     // Header
-    const header = el('div', { className: 'view-header' });
+    const header = el('div', { className: 'view-header materials-view-header' });
     const titleWrap = el('div');
     titleWrap.appendChild(
       el('h2', {
@@ -513,7 +514,7 @@ export class MaterialsView implements MaterialsViewHost {
     }
 
     // Polymorphic Filters (DocType + Format)
-    const filterWrap = el('div', { className: 'filter-strip' });
+    const filterWrap = el('div', { className: 'filter-strip materials-filter-strip' });
     const typeOptions: Array<{ key: DocumentType | 'all'; label: string }> = [
       { key: 'all', label: pickUiText(lang, '全部文体', 'All Types') },
       { key: 'policy', label: pickUiText(lang, '规章制度', 'Policies') },

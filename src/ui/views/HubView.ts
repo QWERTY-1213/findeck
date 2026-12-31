@@ -734,7 +734,10 @@ export class HubView {
         const secEntries = bySection.get(secMeta.id);
         if (!secEntries || secEntries.length === 0) continue;
         if (sectionCount > 1) {
-          const secHead = el('div', { className: 'hub-list-divider' });
+          const secHead = el('div', {
+            className: 'hub-list-divider',
+            attrs: { 'data-section': secMeta.id },
+          });
           const secLink = el('button', {
             className: 'hub-list-divider-btn',
             attrs: { type: 'button' },
@@ -850,7 +853,11 @@ export class HubView {
       : this.expandedRowIds.has(entry.id);
     const wrap = el('div', {
       className: `hub-index-item${isExpanded ? ' is-expanded' : ''}`,
-      attrs: { 'data-hub-row': entry.id },
+      attrs: {
+        'data-hub-row': entry.id,
+        'data-entry-section': entry.section,
+        'data-entry-kind': entry.kind,
+      },
     });
 
     const row = el('div', { className: 'hub-index-row' });

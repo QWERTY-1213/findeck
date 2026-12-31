@@ -1,3 +1,4 @@
+import '../../styles/content-blocks.css';
 import '../../styles/course.css';
 import {
   calcBetaHedge,

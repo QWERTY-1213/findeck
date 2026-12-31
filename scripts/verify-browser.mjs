@@ -165,6 +165,7 @@ class CdpClient {
     this.consoleErrors = [];
     this.exceptions = [];
     this.externalRequests = [];
+    this.failedAssetRequests = [];
     this.loadWaiters = [];
 
     this.ws.addEventListener('message', (event) => {
@@ -193,6 +194,16 @@ class CdpClient {
           !url.startsWith('about:')
         ) {
           this.externalRequests.push(url);
+        }
+      } else if (msg.method === 'Network.responseReceived') {
+        const res = msg.params?.response;
+        const url = String(res?.url || '');
+        const status = Number(res?.status || 0);
+        if (
+          status >= 400 &&
+          (url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:'))
+        ) {
+          this.failedAssetRequests.push(`${status} ${url}`);
         }
       } else if (msg.method === 'Runtime.exceptionThrown') {
         const desc =
@@ -608,6 +619,60 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   assert(
     policyFlow.scrollWidth <= policyFlow.innerWidth,
     `Desktop Policy view overflow: ${policyFlow.scrollWidth} > ${policyFlow.innerWidth}`
+  );
+
+  // Cold-entry MaterialsView regression gate (BEFORE any Course tab has EVER loaded course.css):
+  // 1) Proves course-*.css is NOT loaded yet while content-blocks-*.css IS loaded.
+  // 2) Verifies real computed styles (not just selector strings) for .table-scroll, .broadsheet-table,
+  //    .formula-box, .takeaway-list, and .quiz-option (.correct/.wrong).
+  // 3) Sidebar quick-jump section buttons inside vertical .sidebar-nav MUST NOT stretch vertically.
+  const materialsColdCssGate = await cdp.evaluate(`
+    const linkHrefs = Array.from(document.querySelectorAll('link[rel="stylesheet"]')).map((l) => l.getAttribute('href') || '');
+    const courseCssLoaded = linkHrefs.some((h) => /course-.*\\.css/.test(h));
+    const contentBlocksCssLoaded = linkHrefs.some((h) => /content-blocks-.*\\.css/.test(h));
+
+    const host = document.querySelector('[data-pane="analysis"]') || document.body;
+    const probe = document.createElement('div');
+    probe.style.position = 'fixed';
+    probe.style.left = '-9999px';
+    probe.innerHTML =
+      '<div class="formula-box">E=mc^2</div>' +
+      '<div class="table-scroll"><table class="broadsheet-table"><thead><tr><th>H</th></tr></thead><tbody><tr><td>V</td></tr></tbody></table></div>' +
+      '<ul class="takeaway-list"><li>Item</li></ul>' +
+      '<div class="quiz-list"><div class="quiz-options"><button class="quiz-option correct" type="button">A</button><button class="quiz-option wrong" type="button">B</button></div><div class="quiz-feedback">FB</div></div>';
+    host.appendChild(probe);
+
+    const fbCs = getComputedStyle(probe.querySelector('.formula-box'));
+    const tsCs = getComputedStyle(probe.querySelector('.table-scroll'));
+    const thCs = getComputedStyle(probe.querySelector('.broadsheet-table th'));
+    const tlCs = getComputedStyle(probe.querySelector('.takeaway-list'));
+    const qoOkCs = getComputedStyle(probe.querySelector('.quiz-option.correct'));
+    const qoBadCs = getComputedStyle(probe.querySelector('.quiz-option.wrong'));
+    const qfCs = getComputedStyle(probe.querySelector('.quiz-feedback'));
+
+    const formulaStyled = fbCs.borderLeftWidth === '3px' && fbCs.backgroundColor !== 'rgba(0, 0, 0, 0)';
+    const tableStyled = tsCs.overflowX === 'auto' && thCs.backgroundColor !== 'rgba(0, 0, 0, 0)' && parseFloat(thCs.paddingTop) >= 6;
+    const listStyled = tlCs.display === 'flex' && parseFloat(tlCs.paddingLeft) >= 16;
+    const quizStyled = qoOkCs.boxShadow !== 'none' && qoBadCs.boxShadow !== 'none' && qoOkCs.borderTopColor !== qoBadCs.borderTopColor && qfCs.backgroundColor !== 'rgba(0, 0, 0, 0)';
+    probe.remove();
+
+    const quickBtns = Array.from(document.querySelectorAll('.sidebar-nav > .sidebar-tree-btn'));
+    const maxQuickBtnH = quickBtns.reduce((mx, b) => Math.max(mx, Math.round(b.getBoundingClientRect().height)), 0);
+    return {
+      ok: !courseCssLoaded && contentBlocksCssLoaded && formulaStyled && tableStyled && listStyled && quizStyled && quickBtns.length >= 5 && maxQuickBtnH > 0 && maxQuickBtnH <= 42,
+      courseCssLoaded,
+      contentBlocksCssLoaded,
+      formulaStyled,
+      tableStyled,
+      listStyled,
+      quizStyled,
+      quickBtnCount: quickBtns.length,
+      maxQuickBtnH,
+    };
+  `);
+  assert(
+    materialsColdCssGate.ok,
+    `Cold-entry MaterialsView CSS / sidebar stretch regression gate failed: ${JSON.stringify(materialsColdCssGate)}`
   );
 
   // Scroll to top of Materials/Policy view to capture clean Split Header + Original Pane Toolbar & Search Bar
@@ -1292,12 +1357,31 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     document.querySelector('[data-hub-sort="grouped"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
 
-    // R1 regression: switching lang while builtin subgroup '精算学（FRM）' is active keeps course visible!
-    document.querySelector('[data-hub-nav="sidebar"] [data-hub-group="精算学（FRM）"]')?.click();
+    // R1 regression: switching lang while built-in course subgroup is active keeps subgroup filter & course visible!
+    const courseGroupName = document.querySelector('[data-hub-row="builtin-course-finance"] .hub-row-group-btn')?.textContent?.trim() || '';
+    const escapedGroup = courseGroupName.replace(/"/g, '\\"');
+    const courseGroupBtn = courseGroupName
+      ? document.querySelector('[data-hub-nav="sidebar"] [data-hub-group="' + escapedGroup + '"]')
+      : null;
+    if (!courseGroupBtn) {
+      return { ok: false, reason: 'Builtin course subgroup button missing: ' + courseGroupName };
+    }
+    courseGroupBtn.click();
     await new Promise((r) => setTimeout(r, 100));
+    const activeBeforeBtn = document.querySelector('[data-hub-nav="sidebar"] [data-hub-group="' + escapedGroup + '"].active');
+    const filteredCountBeforeLang = document.querySelectorAll('[data-hub-row]').length;
+    const courseGroupActiveBeforeLang =
+      Boolean(activeBeforeBtn) && filteredCountBeforeLang > 0 && filteredCountBeforeLang < rows.length;
     document.querySelector('.workbench-sidebar [data-lang="en"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
-    const courseVisibleAfterEnSwitch = Boolean(document.querySelector('[data-hub-row="builtin-course-finance"]'));
+    const activeAfterEnBtn = document.querySelector('[data-hub-nav="sidebar"] .sidebar-tree-subbtn.active');
+    const allStillInactiveAfterEn = !document.querySelector('[data-hub-nav="sidebar"] .sidebar-tree-all.active');
+    const courseVisibleAfterEnSwitch =
+      courseGroupActiveBeforeLang &&
+      Boolean(activeAfterEnBtn) &&
+      allStillInactiveAfterEn &&
+      document.querySelectorAll('[data-hub-row]').length === filteredCountBeforeLang &&
+      Boolean(document.querySelector('[data-hub-row="builtin-course-finance"]'));
     document.querySelector('.workbench-sidebar [data-lang="zh"]')?.click();
     await new Promise((r) => setTimeout(r, 100));
     document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="all"]')?.click();
@@ -1614,6 +1698,10 @@ async function main() {
     assert(
       cdp.externalRequests.length === 0,
       `External network requests detected (zero-CDN gate failed):\n${cdp.externalRequests.join('\n')}`
+    );
+    assert(
+      cdp.failedAssetRequests.length === 0,
+      `Failed local asset HTTP response(s) detected:\n${cdp.failedAssetRequests.join('\n')}`
     );
     assert(
       cdp.consoleErrors.length === 0,

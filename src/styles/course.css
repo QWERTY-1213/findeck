@@ -23,50 +23,6 @@
   gap: 10px;
 }
 
-.formula-box {
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px dashed var(--rule-strong);
-  background: var(--card-soft);
-  font-family: var(--font-mono);
-  font-size: 0.82rem;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--ink);
-}
-
-/* Comparison Table */
-.table-scroll {
-  width: 100%;
-  overflow-x: auto;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-}
-
-.broadsheet-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.83rem;
-}
-
-.broadsheet-table th,
-.broadsheet-table td {
-  padding: 8px 10px;
-  text-align: left;
-  border-bottom: 1px solid var(--rule);
-  vertical-align: top;
-}
-
-.broadsheet-table th {
-  background: var(--card-soft);
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.broadsheet-table tr:last-child td {
-  border-bottom: none;
-}
-
 /* Embedded Diagram Container */
 .diagram-panel {
   border: 1px solid var(--rule);
@@ -157,13 +113,6 @@
   color: var(--ink);
 }
 
-.takeaway-list {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 0.86rem;
-  color: var(--ink-2);
-}
-
 .rating-bar {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -243,60 +192,6 @@
   background: var(--card-soft);
   text-align: center;
   font-size: 0.76rem;
-}
-
-.quiz-list {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.quiz-options {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.quiz-option {
-  width: 100%;
-  text-align: left;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--rule-strong);
-  background: var(--card-soft);
-  font-size: 0.9rem;
-  line-height: 1.45;
-}
-
-.quiz-option:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: var(--card-elevated);
-}
-
-.quiz-option.correct {
-  border-color: var(--ok);
-  background: var(--ok-soft);
-  color: var(--ink);
-  font-weight: 600;
-}
-
-.quiz-option.wrong {
-  border-color: var(--danger);
-  background: var(--danger-soft);
-  color: var(--ink);
-}
-
-.quiz-feedback {
-  margin-top: 12px;
-  padding: 12px;
-  border-radius: var(--radius-sm);
-  background: var(--card-soft);
-  border: 1px solid var(--rule);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 0.86rem;
 }
 
 /* Quantitative Sandboxes */

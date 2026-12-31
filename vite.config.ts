@@ -46,8 +46,15 @@ function findeckOfflineSwPlugin(): Plugin {
       });
       if (inlinedKeys.length > 0) {
         htmlAsset.source = html;
+        // Replace the inlined critical stylesheet asset with an empty comment stub instead of
+        // deleting it or mutating already-hashed lazy JS chunks. Lazy chunks whose __vite__mapDeps
+        // still reference the entry CSS hash receive a 200 OK no-op stylesheet (0 rules, zero
+        // cascade override, zero 404 on GitHub Pages, and 100% content-hash honest JS assets).
         for (const k of inlinedKeys) {
-          delete bundle[k];
+          const asset = bundle[k];
+          if (asset && asset.type === 'asset') {
+            asset.source = '/* critical shell CSS inlined in index.html */\n';
+          }
         }
       }
     },

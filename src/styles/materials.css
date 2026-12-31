@@ -119,9 +119,14 @@
   overflow-x: auto;
   align-items: center;
   gap: 8px;
-  padding-bottom: 4px;
+  padding-bottom: 2px;
   min-width: 0;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.materials-switcher-strip::-webkit-scrollbar {
+  display: none;
 }
 
 .material-switcher-chip {
@@ -173,10 +178,57 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  margin-bottom: 8px;
 }
 
 .material-card-badges .kp-mod-tag {
   margin-bottom: 0;
+}
+
+@media (max-width: 639px) {
+  .materials-view-header {
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .materials-view-header .view-title {
+    font-size: 1.22rem;
+  }
+
+  .materials-view-header .view-subtitle {
+    display: none;
+  }
+
+  .materials-action-bar {
+    gap: 6px;
+  }
+
+  .materials-filter-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    margin: -4px 0 8px -4px;
+    padding: 4px 26px 4px 4px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+  }
+
+  .materials-filter-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .materials-filter-strip .pill-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 4px 10px;
+    font-size: 0.76rem;
+  }
+
+  .materials-detail-head {
+    gap: 10px;
+  }
 }
 
 .vis-badge {
