@@ -2,6 +2,8 @@
 // Edit the canonical zero-DOM source in src/ and run `npm run sync:edge-shared`.
 
 export type ModuleId = 'm1' | 'm2' | 'm3' | 'm4' | 'm5' | 'm6';
+/** Built-in course identifiers (each course owns modules m1..m6 in its own namespace). */
+export type CourseId = 'frm' | 'acct' | 'marx';
 export type LangMode = 'zh' | 'bi' | 'en';
 export type ThemeMode = 'light' | 'dark';
 export type SM2Rating = 'again' | 'hard' | 'good' | 'easy';
@@ -38,9 +40,26 @@ export interface KnowledgePoint {
   headersEn: string[];
   rows: Array<{ zh: string[]; en: string[] }>;
   formula: string;
+  formulaEn?: string;
   pitfallZh: string;
   pitfallEn: string;
-  diagram?: 'term-structure' | 'ccp-waterfall' | 'bsm-payoff';
+  diagram?: 'term-structure' | 'ccp-waterfall' | 'bsm-payoff' | 'accounting-equation';
+  /** Static logic figure rendered right beside the comparison table (图随数动). */
+  figure?: KnowledgeFigure;
+}
+
+/**
+ * Lightweight logic figure: `flow` = ordered chain (A → B → C), `cycle` = loop that
+ * returns to the first node (e.g. 实践 → 认识 → 再实践). Plain text only, zero HTML.
+ */
+export interface KnowledgeFigure {
+  kind: 'flow' | 'cycle';
+  titleZh: string;
+  titleEn?: string;
+  nodesZh: string[];
+  nodesEn?: string[];
+  captionZh?: string;
+  captionEn?: string;
 }
 
 export interface Flashcard {

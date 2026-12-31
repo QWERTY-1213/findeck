@@ -7,7 +7,7 @@
  */
 
 import type { MaterialRecord } from './materialsTypes';
-import type { Flashcard, KnowledgePoint, ModuleId, QuizQuestion } from './types';
+import type { Flashcard, KnowledgePoint, LangMode, ModuleId, QuizQuestion } from './types';
 
 export const BUILTIN_POLICY_GUIDE_ID = 'builtin-policy-academic-guide';
 
@@ -179,6 +179,120 @@ export const BUILTIN_POLICY_GUIDE_STUB: MaterialRecord = {
   },
 };
 
+export const BUILTIN_POLICY_GUIDE_STUB_EN: MaterialRecord = {
+  id: BUILTIN_POLICY_GUIDE_ID,
+  title: 'University Academic Regulations & Merit Awards Guide',
+  fileName: 'university-academic-policy-guide.findeck.json',
+  format: 'md',
+  mimeType: 'text/markdown',
+  sizeBytes: 5120,
+  docType: 'policy',
+  moduleTag: 'general',
+  visibility: 'public',
+  rawText: '',
+  rawTextLoaded: false,
+  createdAt: 1_767_000_000_000,
+  updatedAt: 1_767_000_000_000,
+  source: 'builtin',
+  hasFileBlob: false,
+  analysis: {
+    docType: 'policy',
+    catalogSection: 'academics',
+    catalogGroup: 'Academic Status & Merit',
+    domainLabel: 'Academics · Academic Status & Merit',
+    tags: ['Academic Red Lines', 'Exam Deferral', 'Scholarships', 'Major Transfer', 'Graduation Audit'],
+    summary: 'Covers registration, attendance warnings, exam deferrals/make-ups, merit awards, and graduation credit audits.',
+    charCount: 4800,
+    wordCount: 780,
+    estimatedReadMinutes: 4,
+    bilingualRatio: 1,
+    suggestedModule: 'general',
+    outline: [
+      { level: 2, text: 'Chapter 1 General Provisions & Scope (Art. 1, 4)', anchor: 'clause-01' },
+      { level: 2, text: 'Chapter 2 Attendance & Academic Warning (Art. 9, 10)', anchor: 'clause-09' },
+      { level: 2, text: 'Chapter 3 Exams, Deferrals & Academic Integrity (Art. 12, 15, 16)', anchor: 'clause-12' },
+      { level: 2, text: 'Chapter 4 Merit Scholarships & Review Process (Art. 18, 19, 20)', anchor: 'clause-18' },
+      { level: 2, text: 'Chapter 5 Credit Audit, Graduation & Major Transfer (Art. 21, 22)', anchor: 'clause-21' },
+    ],
+    keyPoints: [
+      'Exam deferrals require pre-exam approval and score as regular first attempts; post-exam medical notes count as unexcused absence (0 points).',
+      'Reaching 1/3 unexcused absences or missing coursework revokes exam eligibility with no make-up exam.',
+      'Comprehensive merit scholarships require passing all required/restricted courses on first attempt + zero sanctions + passing PE.',
+    ],
+    formulas: [],
+    pitfalls: [],
+    glossary: [],
+    flashcardDrafts: [],
+    policy: {
+      scope: {
+        audience: 'Full-time undergraduate students',
+        effectiveDate: '2026 Generic Reference Edition',
+        issuingBody: 'General Academic Registrar & Student Affairs Standards',
+        summary: 'Covers registration, attendance warnings, exam deferrals/make-ups, merit awards, and graduation credit audits.',
+      },
+      redLines: [
+        { id: 'rl-cheat', severity: 'must-not', title: 'Exam Cheating & Academic Misconduct Hard Disqualifier', detail: '', consequence: 'Grade 0 & award disqualification', clauseRef: 'Art. 12', clauseAnchor: 'clause-12' },
+        { id: 'rl-absent', severity: 'must-not', title: '1/3 Unexcused Absences or Missing Work Revokes Exam Eligibility', detail: '', consequence: 'Grade 0, no make-up', clauseRef: 'Art. 9', clauseAnchor: 'clause-09' },
+        { id: 'rl-defer', severity: 'must-not', title: 'No Retroactive Exam Deferrals', detail: '', consequence: 'Unexcused absence (0)', clauseRef: 'Art. 15', clauseAnchor: 'clause-15' },
+        { id: 'rl-register', severity: 'must', title: 'Register Within 2 Weeks & Lock Add/Drop On Time', detail: '', consequence: 'Auto-withdrawal / 0 grade', clauseRef: 'Art. 4', clauseAnchor: 'clause-04' },
+        { id: 'rl-scholarship', severity: 'must', title: 'Scholarships Require First-Attempt Pass & Passing PE', detail: '', consequence: 'Make-up does not lift veto', clauseRef: 'Art. 18', clauseAnchor: 'clause-18' },
+        { id: 'rl-grad', severity: 'must', title: 'Audit Hidden Credits & 50-Point PE Floor Early', detail: '', consequence: 'Completion cert only', clauseRef: 'Art. 21', clauseAnchor: 'clause-21' },
+      ],
+      decisionRules: [
+        { id: 'dr-1', scenario: 'Merit & Awards', condition: 'All required courses passed 1st attempt + PE passed', outcome: 'Eligible for merit scholarship', eligibilityTag: 'eligible', clauseRef: 'Art. 18', clauseAnchor: 'clause-18' },
+        { id: 'dr-2', scenario: 'Merit & Awards', condition: 'Passed required course via make-up exam', outcome: 'Ineligible for comprehensive scholarship', eligibilityTag: 'ineligible', clauseRef: 'Art. 18', clauseAnchor: 'clause-18' },
+        { id: 'dr-3', scenario: 'Merit & Awards', condition: 'Grades pending from approved exchange/deferral', outcome: 'Conditional preliminary review', eligibilityTag: 'conditional', clauseRef: 'Art. 19', clauseAnchor: 'clause-19' },
+        { id: 'dr-4', scenario: 'Exams & Deferral', condition: 'Pre-approved Tier-2A+ emergency medical deferral', outcome: 'Graded as regular first attempt', eligibilityTag: 'eligible', clauseRef: 'Art. 15', clauseAnchor: 'clause-15' },
+        { id: 'dr-5', scenario: 'Exams & Deferral', condition: 'Missed exam without prior approval', outcome: 'Unexcused absence (0, no make-up)', eligibilityTag: 'ineligible', clauseRef: 'Art. 15', clauseAnchor: 'clause-15' },
+        { id: 'dr-6', scenario: 'Status & Attendance', condition: 'Earned < 50% credits or 12 failed required credits', outcome: 'Triggers Academic Warning', eligibilityTag: 'conditional', clauseRef: 'Art. 10', clauseAnchor: 'clause-10' },
+        { id: 'dr-7', scenario: 'Credits & Transfer', condition: 'Zero sanctions, zero fails, top GPA cutoff', outcome: 'Eligible to apply for major transfer', eligibilityTag: 'eligible', clauseRef: 'Art. 22', clauseAnchor: 'clause-22' },
+        { id: 'dr-8', scenario: 'Credits & Transfer', condition: 'PE composite < 50 or missing hidden credits', outcome: 'Issued Completion Certificate', eligibilityTag: 'ineligible', clauseRef: 'Art. 21', clauseAnchor: 'clause-21' },
+      ],
+      procedures: [
+        { step: 1, title: 'Verify Prerequisites & Deadlines', actor: 'Student', deadline: 'Before period', action: '', clauseRef: 'Art. 18', clauseAnchor: 'clause-18' },
+        { step: 2, title: 'Gather & Scan Proof Documents', actor: 'Student', deadline: '3 days prior', action: '', clauseRef: 'Art. 20', clauseAnchor: 'clause-20' },
+        { step: 3, title: 'Submit Online & Class Verification', actor: 'Student', deadline: '24h before close', action: '', clauseRef: 'Art. 20', clauseAnchor: 'clause-20' },
+        { step: 4, title: 'College Review & Public Notice Audit', actor: 'College', deadline: '3–5 business days', action: '', clauseRef: 'Art. 20', clauseAnchor: 'clause-20' },
+        { step: 5, title: 'Final Archiving & Portal Recheck', actor: 'Registrar', deadline: 'After notice', action: '', clauseRef: 'Art. 22', clauseAnchor: 'clause-22' },
+      ],
+      checklist: [
+        { id: 'ck-transcript', label: 'Official digital transcript', required: true, clauseRef: 'Art. 18' },
+        { id: 'ck-pe-cert', label: 'Physical fitness passing record', required: true, clauseRef: 'Art. 21' },
+        { id: 'ck-awards', label: 'Competition / research proof', required: false, clauseRef: 'Art. 20' },
+        { id: 'ck-medical', label: 'Deferral emergency medical record', required: false, clauseRef: 'Art. 15' },
+        { id: 'ck-credit-audit', label: 'Degree-plan credit self-audit sheet', required: true, clauseRef: 'Art. 21' },
+        { id: 'ck-receipt', label: 'Online submission receipt screenshot', required: true, clauseRef: 'Art. 20' },
+      ],
+      faqs: [
+        { id: 'faq-makeup-award', question: 'Can passing a make-up exam qualify for comprehensive scholarships?', answer: '', clauseRef: 'Art. 18', clauseAnchor: 'clause-18' },
+        { id: 'faq-defer-vs-makeup', question: 'How does an exam deferral differ from a make-up exam?', answer: '', clauseRef: 'Art. 15', clauseAnchor: 'clause-15' },
+        { id: 'faq-retake-gpa', question: 'Does a retake overwrite the failed grade in GPA?', answer: '', clauseRef: 'Art. 16', clauseAnchor: 'clause-16' },
+        { id: 'faq-drop-elective', question: 'What happens if I skip an elective final without dropping?', answer: '', clauseRef: 'Art. 4', clauseAnchor: 'clause-04' },
+        { id: 'faq-pe-grad', question: 'Can I graduate on time with a failing PE score or missing co-curricular credit?', answer: '', clauseRef: 'Art. 21', clauseAnchor: 'clause-21' },
+        { id: 'faq-appeal', question: 'Can missed bonus points be added after public notice closes?', answer: '', clauseRef: 'Art. 20', clauseAnchor: 'clause-20' },
+      ],
+      clauses: [
+        { id: 'clause-01', clauseNo: 'Article 1', chapter: 'Chapter 1 General Provisions & Scope', title: 'Statutory Basis & Applicability', body: '' },
+        { id: 'clause-04', clauseNo: 'Article 4', chapter: 'Chapter 1 General Provisions & Scope', title: 'Semester Registration & Add/Drop Window', body: '' },
+        { id: 'clause-09', clauseNo: 'Article 9', chapter: 'Chapter 2 Attendance & Academic Warning', title: 'One-Third Absence / Missing-Work Exam Disqualification Red Line', body: '' },
+        { id: 'clause-10', clauseNo: 'Article 10', chapter: 'Chapter 2 Attendance & Academic Warning', title: 'Tiered Academic Warning & Support Mechanism', body: '' },
+        { id: 'clause-12', clauseNo: 'Article 12', chapter: 'Chapter 3 Exams, Deferrals & Academic Integrity', title: 'Exam Cheating & Academic Misconduct Hard Disqualifier', body: '' },
+        { id: 'clause-15', clauseNo: 'Article 15', chapter: 'Chapter 3 Exams, Deferrals & Academic Integrity', title: 'Pre-Approved Exam Deferral vs Unexcused Absence', body: '' },
+        { id: 'clause-16', clauseNo: 'Article 16', chapter: 'Chapter 3 Exams, Deferrals & Academic Integrity', title: 'Make-Up vs Retake Grading & GPA Rules', body: '' },
+        { id: 'clause-18', clauseNo: 'Article 18', chapter: 'Chapter 4 Merit Scholarships & Review Process', title: 'Three Prerequisite Thresholds & Hard Disqualifiers for Comprehensive Scholarships', body: '' },
+        { id: 'clause-19', clauseNo: 'Article 19', chapter: 'Chapter 4 Merit Scholarships & Review Process', title: 'Approved Exchange, Medical Deferral & Single-Item Award Tracks', body: '' },
+        { id: 'clause-20', clauseNo: 'Article 20', chapter: 'Chapter 4 Merit Scholarships & Review Process', title: 'Submission, Class Review & Public Notice Appeal Window', body: '' },
+        { id: 'clause-21', clauseNo: 'Article 21', chapter: 'Chapter 5 Credit Audit, Graduation & Major Transfer', title: 'Hidden Graduation Credits & Physical Fitness Baseline', body: '' },
+        { id: 'clause-22', clauseNo: 'Article 22', chapter: 'Chapter 5 Credit Audit, Graduation & Major Transfer', title: 'Major Transfer Eligibility, Assessment & Credit Recognition', body: '' },
+      ],
+    },
+  },
+};
+
+export function getBuiltinPolicyGuideStub(lang: LangMode = 'zh'): MaterialRecord {
+  return lang === 'en' ? BUILTIN_POLICY_GUIDE_STUB_EN : BUILTIN_POLICY_GUIDE_STUB;
+}
+
 export interface BuiltinCurriculumCorpus {
   knowledgePoints: readonly KnowledgePoint[];
   flashcards: readonly Flashcard[];
@@ -216,30 +330,51 @@ export function loadBuiltinCurriculum(): Promise<BuiltinCurriculumCorpus> {
   return curriculumPromise;
 }
 
-let cachedPolicyGuide: MaterialRecord | null = null;
-let policyGuidePromise: Promise<MaterialRecord> | null = null;
+let cachedPolicyGuideZh: MaterialRecord | null = null;
+let policyGuidePromiseZh: Promise<MaterialRecord> | null = null;
+let cachedPolicyGuideEn: MaterialRecord | null = null;
+let policyGuidePromiseEn: Promise<MaterialRecord> | null = null;
 
-export function getLoadedBuiltinPolicyGuide(): MaterialRecord | null {
-  return cachedPolicyGuide;
+export function getLoadedBuiltinPolicyGuide(lang: LangMode = 'zh'): MaterialRecord | null {
+  return lang === 'en' ? cachedPolicyGuideEn : cachedPolicyGuideZh;
 }
 
-export function loadBuiltinPolicyGuide(): Promise<MaterialRecord> {
-  if (cachedPolicyGuide) return Promise.resolve(cachedPolicyGuide);
-  if (!policyGuidePromise) {
-    policyGuidePromise = import('./builtinPolicyGuide')
+export function loadBuiltinPolicyGuide(lang: LangMode = 'zh'): Promise<MaterialRecord> {
+  if (lang === 'en') {
+    if (cachedPolicyGuideEn) return Promise.resolve(cachedPolicyGuideEn);
+    if (!policyGuidePromiseEn) {
+      policyGuidePromiseEn = import('./builtinPolicyGuideEn')
+        .then((m) => {
+          cachedPolicyGuideEn = m.BUILTIN_POLICY_GUIDE_EN;
+          return cachedPolicyGuideEn;
+        })
+        .catch((err) => {
+          policyGuidePromiseEn = null;
+          throw err;
+        });
+    }
+    return policyGuidePromiseEn;
+  }
+  if (cachedPolicyGuideZh) return Promise.resolve(cachedPolicyGuideZh);
+  if (!policyGuidePromiseZh) {
+    policyGuidePromiseZh = import('./builtinPolicyGuide')
       .then((m) => {
-        cachedPolicyGuide = m.BUILTIN_POLICY_GUIDE;
-        return cachedPolicyGuide;
+        cachedPolicyGuideZh = m.BUILTIN_POLICY_GUIDE;
+        return cachedPolicyGuideZh;
       })
       .catch((err) => {
-        policyGuidePromise = null;
+        policyGuidePromiseZh = null;
         throw err;
       });
   }
-  return policyGuidePromise;
+  return policyGuidePromiseZh;
 }
 
-export async function loadSamplePolicyPackJson(): Promise<string> {
+export async function loadSamplePolicyPackJson(lang: LangMode = 'zh'): Promise<string> {
+  if (lang === 'en') {
+    const m = await import('./builtinPolicyGuideEn');
+    return m.SAMPLE_FINDECK_POLICY_PACK_JSON_EN;
+  }
   const m = await import('./builtinPolicyGuide');
   return m.SAMPLE_FINDECK_POLICY_PACK_JSON;
 }

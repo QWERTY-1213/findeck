@@ -10,6 +10,8 @@ import type { AppStore } from '../store';
 
 export interface PolicyInteractiveState {
   scenarioFilter: string;
+  /** Index into the ordered scenario list; stays aligned across ZH/EN built-in records so the pill survives language switches. */
+  scenarioIdx?: number;
   eligibilityFilter: 'all' | 'eligible' | 'conditional' | 'ineligible';
   keyword: string;
   openFaqIds: Set<string>;
@@ -153,10 +155,18 @@ export function renderPolicyAnalysisPanels(options: {
       });
       btn.addEventListener('click', () => {
         uiState.scenarioFilter = key;
+        uiState.scenarioIdx = scenarios.indexOf(key);
         onRerender();
       });
       scenarioRow.appendChild(btn);
     };
+    if (uiState.scenarioFilter !== 'all' && !scenarios.includes(uiState.scenarioFilter)) {
+      const remembered =
+        typeof uiState.scenarioIdx === 'number' && uiState.scenarioIdx >= 0
+          ? scenarios[uiState.scenarioIdx]
+          : undefined;
+      uiState.scenarioFilter = remembered ?? 'all';
+    }
     addScenarioPill('all', pickUiText(lang, '全部场景', 'All Scenarios'));
     for (const sc of scenarios) {
       addScenarioPill(sc, sc);
@@ -329,7 +339,7 @@ export function renderPolicyAnalysisPanels(options: {
         if (st.clauseAnchor) {
           const jBtn = el('button', {
             className: 'clause-jump-btn',
-            text: `${st.clauseRef ?? '原文'} ↗`,
+            text: `${st.clauseRef ?? pickUiText(lang, '原文', 'Clause')} ↗`,
             attrs: { type: 'button', 'data-clause-jump': st.clauseAnchor },
           });
           jBtn.addEventListener('click', () => onJumpClause(st.clauseAnchor!));

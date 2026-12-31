@@ -50,9 +50,11 @@ const TABS: readonly TabMeta[] = [
   { key: 'materials', zh: '文档与规章', en: 'Docs & Policy', shortZh: '文档', shortEn: 'Docs', group: 'docs' },
 ];
 
-async function downloadSamplePack(): Promise<void> {
-  const json = await loadSamplePolicyPackJson();
-  triggerBlobDownload(json, 'application/octet-stream', 'lab-safety-demo.findeck.json', 30_000);
+async function downloadSamplePack(lang: LangMode): Promise<void> {
+  const json = await loadSamplePolicyPackJson(lang);
+  const fileName =
+    lang === 'en' ? 'lab-safety-demo-en.findeck.json' : 'lab-safety-demo.findeck.json';
+  triggerBlobDownload(json, 'application/octet-stream', fileName, 30_000);
 }
 
 type LazyStageTab = Exclude<WorkspaceTab, 'hub'>;
@@ -68,6 +70,7 @@ export class FinDeckApp {
   private searchMod: typeof import('../core/search') | null = null;
   private renderMasteryRingFn: typeof import('./svgCharts').renderMasteryRingSvg | null = null;
 
+  private skipLinkEl!: HTMLAnchorElement;
   private sidebarEl!: HTMLElement;
   private mobileHeaderEl!: HTMLElement;
   private breadcrumbEl!: HTMLElement;
@@ -312,12 +315,13 @@ export class FinDeckApp {
   private buildShell(): void {
     clearEl(this.root);
 
-    const skipLink = el('a', {
+    const initLang = this.store.getLang();
+    this.skipLinkEl = el('a', {
       className: 'skip-link',
-      text: '跳到主内容',
+      text: pickUiText(initLang, '跳到主内容', 'Skip to main content'),
       attrs: { href: '#main-stage' },
-    });
-    this.root.appendChild(skipLink);
+    }) as HTMLAnchorElement;
+    this.root.appendChild(this.skipLinkEl);
 
     const shell = el('div', { className: 'app-shell' });
     this.sidebarEl = el('aside', {
@@ -337,7 +341,11 @@ export class FinDeckApp {
       attrs: {
         type: 'search',
         'data-search': 'global',
-        placeholder: '全库检索知识点、公式、规章红线、条款与 FAQ (快捷键 /)...',
+        placeholder: pickUiText(
+          initLang,
+          '全库检索知识点、公式、规章红线、条款与 FAQ（快捷键 /）...',
+          'Search KPs, formulas, policy red lines, clauses, or FAQs (shortcut /)...'
+        ),
         'aria-label': 'Global search',
       },
     }) as HTMLInputElement;
@@ -473,12 +481,12 @@ export class FinDeckApp {
     const modes: Array<{ key: LangMode; label: string }> = compact
       ? [
           { key: 'zh', label: '中' },
-          { key: 'bi', label: '双' },
+          { key: 'bi', label: lang === 'en' ? 'Bi' : '双' },
           { key: 'en', label: 'EN' },
         ]
       : [
           { key: 'zh', label: '中文' },
-          { key: 'bi', label: '双语' },
+          { key: 'bi', label: lang === 'en' ? 'Bi' : '双语' },
           { key: 'en', label: 'EN' },
         ];
     for (const m of modes) {
@@ -592,7 +600,7 @@ export class FinDeckApp {
       attrs: { type: 'button', 'data-action': 'hub-download-sample' },
     });
     sampleLink.addEventListener('click', () => {
-      void downloadSamplePack();
+      void downloadSamplePack(this.store.getLang());
     });
     utilRow.appendChild(sampleLink);
     controls.appendChild(utilRow);
@@ -1079,7 +1087,8 @@ export class FinDeckApp {
   }
 
   private async ensureGlobalSearchReady(): Promise<void> {
-    if (this.searchMod && getLoadedBuiltinCurriculum()) return;
+    const hasPolicy = this.store.getAllCatalogMaterials()[0]?.rawTextLoaded !== false;
+    if (this.searchMod && getLoadedBuiltinCurriculum() && hasPolicy) return;
     const seq = ++this.searchLoadSeq;
     try {
       const [mod] = await Promise.all([
@@ -1211,10 +1220,11 @@ export class FinDeckApp {
             text: pickLangText(lang, h.item.titleZh, h.item.titleEn),
           })
         );
+        const kpFormula = lang === 'en' ? (h.item.formulaEn ?? h.item.formula) : h.item.formula;
         const formulaHint =
-          h.item.formula &&
-          h.item.formula.toLowerCase().includes(query.trim().toLowerCase())
-            ? ` · ${h.item.formula.split('\n')[0].slice(0, 64)}`
+          kpFormula &&
+          kpFormula.toLowerCase().includes(query.trim().toLowerCase())
+            ? ` · ${kpFormula.split('\n')[0].slice(0, 64)}`
             : '';
         btn.appendChild(
           el('span', {
@@ -1293,6 +1303,7 @@ export class FinDeckApp {
     const ui = this.store.getUi();
     const progress = this.store.getProgress();
     const lang = progress.lang;
+    this.skipLinkEl.textContent = pickUiText(lang, '跳到主内容', 'Skip to main content');
 
     // Hide top global search on Hub so only the dedicated homepage search bar is visible (strictly === 1)
     const isHub = ui.activeTab === 'hub';

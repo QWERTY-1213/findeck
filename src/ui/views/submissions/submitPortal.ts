@@ -526,11 +526,32 @@ export function renderReceiptTab(ctx: SubmissionsPanelHost, container: HTMLEleme
           .recoverByIdempotency(ctx.lookupSlug.trim(), ctx.lookupIdemKey.trim(), ctx.lookupToken.trim());
         if (res.kind === 'committed') {
           ctx.lookupSubId = res.receipt.submissionId;
-          ctx.notice = { kind: 'info', text: `已恢复投稿编号：${res.receipt.submissionId}（状态：${res.receipt.status}）` };
+          ctx.notice = {
+            kind: 'info',
+            text: pickUiText(
+              lang,
+              `已恢复投稿编号：${res.receipt.submissionId}（状态：${res.receipt.status}）`,
+              `Recovered submission ID: ${res.receipt.submissionId} (status: ${res.receipt.status})`
+            ),
+          };
         } else if (res.kind === 'in_flight') {
-          ctx.notice = { kind: 'info', text: `投递仍在处理中，请 ${res.retryAfterSec} 秒后重试。` };
+          ctx.notice = {
+            kind: 'info',
+            text: pickUiText(
+              lang,
+              `投递仍在处理中，请 ${res.retryAfterSec} 秒后重试。`,
+              `Submission is still processing; please retry in ${res.retryAfterSec}s.`
+            ),
+          };
         } else {
-          ctx.notice = { kind: 'error', text: '未匹配到该幂等键对应的投稿记录。' };
+          ctx.notice = {
+            kind: 'error',
+            text: pickUiText(
+              lang,
+              '未匹配到该幂等键对应的投稿记录。',
+              'No submission record matched that idempotency key.'
+            ),
+          };
         }
       } catch (err) {
         ctx.notice = { kind: 'error', text: ctx.formatError(err) };

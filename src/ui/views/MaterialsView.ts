@@ -1,6 +1,10 @@
 import '../../styles/content-blocks.css';
 import '../../styles/materials.css';
-import { resolveMaterialCatalog } from '../../core/catalog';
+import {
+  formatLocalizedDomainLabel,
+  isChineseDominantMaterial,
+  resolveMaterialCatalog,
+} from '../../core/catalog';
 import type {
   CatalogSectionId,
   DocumentType,
@@ -13,6 +17,8 @@ import {
   clearEl,
   el,
   formatBytes,
+  localizeDualMessage,
+  localizeErrorMessage,
   pickLangText,
   pickUiText,
   pulseHighlight,
@@ -91,7 +97,9 @@ export class MaterialsView implements MaterialsViewHost {
   loadingDetailForId: string | null = null;
   failedDetailForId: string | null = null;
   lastRenderedRecordId: string | null = null;
+  lastPreviewLang: LangMode | null = null;
   previewSeq = 0;
+  detailLoadSeq = 0;
   fileParseSeq = 0;
   pendingAnchorJump: string | null = null;
   lastContainer: HTMLElement | null = null;
@@ -114,6 +122,7 @@ export class MaterialsView implements MaterialsViewHost {
 
   dispose(): void {
     this.previewSeq += 1;
+    this.detailLoadSeq += 1;
     this.fileParseSeq += 1;
     this.clearHtmlDebounce();
     this.revokeBlobUrl();
@@ -217,6 +226,7 @@ export class MaterialsView implements MaterialsViewHost {
 
   resetRecordTransientState(): void {
     this.previewSeq += 1;
+    this.detailLoadSeq += 1;
     this.clearHtmlDebounce();
     this.revokeBlobUrl();
     this.detachFullscreenEsc();
@@ -358,6 +368,24 @@ export class MaterialsView implements MaterialsViewHost {
     clearEl(container);
 
     const lang = this.store.getLang();
+    if (this.lastPreviewLang !== null && this.lastPreviewLang !== lang) {
+      this.failedDetailForId = null;
+      if (this.loadingDetailForId === 'builtin-policy-academic-guide') {
+        this.detailLoadSeq += 1;
+        this.loadingDetailForId = null;
+      }
+      // Unconditionally invalidate in-flight/finished previews so stale-language HTML or errors never surface.
+      this.previewSeq += 1;
+      this.loadedPreviewForId = null;
+      this.loadingPreviewForId = null;
+      this.failedPreviewForId = null;
+      this.failedPreviewMessage = null;
+      this.loadedPptxHtml = null;
+      this.loadedDocxHtml = null;
+      // Single-language transient notices cannot be re-localized; drop them on language switch.
+      this.statusNotice = null;
+    }
+    this.lastPreviewLang = lang;
     const ui = this.store.getUi();
     const matState = this.store.getMaterialsState();
 
@@ -479,7 +507,9 @@ export class MaterialsView implements MaterialsViewHost {
 
     // Feedback banners
     if (matState.error) {
-      container.appendChild(el('div', { className: 'error-banner', text: matState.error }));
+      container.appendChild(
+        el('div', { className: 'error-banner', text: localizeDualMessage(lang, matState.error) })
+      );
     }
     if (this.statusNotice) {
       const noticeEl = el('div', {
@@ -616,20 +646,24 @@ export class MaterialsView implements MaterialsViewHost {
       this.failedDetailForId !== selected.id
     ) {
       const targetId = selected.id;
+      const dSeq = ++this.detailLoadSeq;
       this.loadingDetailForId = targetId;
       void this.store
         .loadMaterialDetail(targetId)
         .then((detail) => {
+          if (dSeq !== this.detailLoadSeq) return;
           if (!detail && this.lastRenderedRecordId === targetId) {
             this.failedDetailForId = targetId;
           }
         })
         .catch(() => {
+          if (dSeq !== this.detailLoadSeq) return;
           if (this.lastRenderedRecordId === targetId) {
             this.failedDetailForId = targetId;
           }
         })
         .finally(() => {
+          if (dSeq !== this.detailLoadSeq) return;
           if (this.loadingDetailForId === targetId) {
             this.loadingDetailForId = null;
           }
@@ -802,8 +836,9 @@ export class MaterialsView implements MaterialsViewHost {
         text: getDocTypeLabel(record.docType, lang),
       })
     );
-    if (record.analysis.domainLabel) {
-      tagRow.appendChild(el('span', { className: 'kp-mod-tag', text: record.analysis.domainLabel }));
+    const localizedDomain = formatLocalizedDomainLabel(record, lang);
+    if (localizedDomain) {
+      tagRow.appendChild(el('span', { className: 'kp-mod-tag', text: localizedDomain }));
     } else {
       tagRow.appendChild(
         el('span', { className: 'kp-mod-tag', text: getModuleTagLabel(record.moduleTag, lang) })
@@ -823,6 +858,19 @@ export class MaterialsView implements MaterialsViewHost {
         el('span', { className: 'status-pill ok', text: pickUiText(lang, 'Agent 精读包', 'Agent Pack') })
       );
     }
+    if (lang === 'en' && isChineseDominantMaterial(record)) {
+      tagRow.appendChild(
+        el('span', {
+          className: 'status-pill neutral',
+          text: 'Source: ZH',
+          attrs: {
+            'data-source-lang': 'zh',
+            title:
+              'Uploaded document content is in Chinese (offline app does not machine-translate user files)',
+          },
+        })
+      );
+    }
     metaCol.appendChild(tagRow);
     metaCol.appendChild(el('h3', { className: 'kp-title', text: record.title }));
     metaCol.appendChild(
@@ -834,7 +882,7 @@ export class MaterialsView implements MaterialsViewHost {
               '内置通用脱敏旗舰示范 · 支持 10 秒判定、勾选清单与原文条款双向直跳',
               'Built-in de-identified flagship showcase · Interactive decision filter, checklist & clause jumps'
             )
-          : `${record.fileName} · ${record.format.toUpperCase()} (${formatBytes(record.sizeBytes)}) · ${formatTimestamp(record.updatedAt)} · ${record.source === 'cloud' ? 'Cloud' : 'Local'}`,
+          : `${record.fileName} · ${record.format.toUpperCase()} (${formatBytes(record.sizeBytes)}) · ${formatTimestamp(record.updatedAt, lang)} · ${record.source === 'cloud' ? 'Cloud' : 'Local'}`,
       })
     );
     topBar.appendChild(metaCol);
@@ -941,7 +989,7 @@ export class MaterialsView implements MaterialsViewHost {
             this.confirmDeleteId = null;
             this.statusNotice = {
               kind: 'error',
-              text: err instanceof Error ? err.message : '删除失败。',
+              text: localizeErrorMessage(this.store.getLang(), err, '删除失败。', 'Delete failed.'),
             };
           }
           this.rerender();
@@ -1016,7 +1064,9 @@ export class MaterialsView implements MaterialsViewHost {
     );
 
     if (a.extractionWarning) {
-      pane.appendChild(el('div', { className: 'callout-pitfall', text: a.extractionWarning }));
+      pane.appendChild(
+        el('div', { className: 'callout-pitfall', text: localizeDualMessage(lang, a.extractionWarning) })
+      );
     }
 
     // Polymorphic Branch A: Dedicated 6-Panel Policy Engine
@@ -1245,29 +1295,43 @@ export class MaterialsView implements MaterialsViewHost {
   }
 
   renderGlossaryBlock(lang: LangMode, a: MaterialAnalysis): HTMLElement {
+    const pureEnGlossary =
+      lang === 'en' && a.glossary.every((g) => Boolean(g.termEn && g.termEn.trim()));
     const sec = el('div', { className: 'analysis-block' });
     sec.appendChild(
       el('h4', {
         className: 'analysis-subhead',
-        text: pickLangText(lang, '术语口径对照表', 'Bilingual & Domain Glossary'),
+        text: pureEnGlossary
+          ? 'Domain Glossary'
+          : pickLangText(lang, '术语口径对照表', 'Bilingual & Domain Glossary'),
       })
     );
     const scroll = el('div', { className: 'table-scroll' });
     const table = el('table', { className: 'broadsheet-table' });
     const thead = el('thead');
     const hr = el('tr');
-    hr.appendChild(el('th', { text: pickLangText(lang, '中文术语', 'ZH Term') }));
-    hr.appendChild(el('th', { text: pickLangText(lang, '英文术语', 'EN Term') }));
-    hr.appendChild(el('th', { text: pickLangText(lang, '口径释义', 'Definition') }));
+    if (pureEnGlossary) {
+      hr.appendChild(el('th', { text: 'Term' }));
+      hr.appendChild(el('th', { text: 'Definition' }));
+    } else {
+      hr.appendChild(el('th', { text: pickLangText(lang, '中文术语', 'ZH Term') }));
+      hr.appendChild(el('th', { text: pickLangText(lang, '英文术语', 'EN Term') }));
+      hr.appendChild(el('th', { text: pickLangText(lang, '口径释义', 'Definition') }));
+    }
     thead.appendChild(hr);
     table.appendChild(thead);
 
     const tbody = el('tbody');
     for (const g of a.glossary) {
       const tr = el('tr');
-      tr.appendChild(el('td', { text: g.termZh }));
-      tr.appendChild(el('td', { className: 'mono', text: g.termEn }));
-      tr.appendChild(el('td', { text: g.definition }));
+      if (pureEnGlossary) {
+        tr.appendChild(el('td', { className: 'mono', text: g.termEn }));
+        tr.appendChild(el('td', { text: g.definition }));
+      } else {
+        tr.appendChild(el('td', { text: g.termZh }));
+        tr.appendChild(el('td', { className: 'mono', text: g.termEn }));
+        tr.appendChild(el('td', { text: g.definition }));
+      }
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);

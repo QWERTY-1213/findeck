@@ -6,7 +6,7 @@ import {
 } from '../adapters/cloudConfig';
 import { WebLocalStorageAdapter } from '../adapters/storage';
 import {
-  BUILTIN_COURSE_CATALOG,
+  BUILTIN_POLICY_CATALOG,
   type HubCatalogFilter,
   type HubSortMode,
   normalizeHubCatalogFilter,
@@ -23,12 +23,20 @@ import { gradeQuizAnswer } from '../core/quiz';
 import { createInitialCardState, rateCard } from '../core/sm2';
 import type { DeckQueueMode } from '../core/sm2';
 import {
-  BUILTIN_KP_INDEX,
   BUILTIN_POLICY_GUIDE_ID,
-  BUILTIN_POLICY_GUIDE_STUB,
+  getBuiltinPolicyGuideStub,
   getLoadedBuiltinPolicyGuide,
   loadBuiltinPolicyGuide,
 } from '../data/builtinCatalogIndex';
+import {
+  COURSES,
+  courseIdFromItemId,
+  DEFAULT_COURSE_ID,
+  getCourseMeta,
+  isCourseId,
+  moduleIdFromKpId,
+} from '../data/courses/registry';
+import { localizeErrorMessage, pickUiText } from './dom';
 import type {
   AdminVerifyResult,
   CatalogSectionId,
@@ -47,6 +55,7 @@ import type {
 } from '../data/materialsTypes';
 import type { SubmissionsRepository } from '../data/submissionsTypes';
 import {
+  type CourseId,
   FORBIDDEN_OBJECT_KEYS as FORBIDDEN_STORE_KEYS,
   type LangMode,
   type ModuleId,
@@ -64,9 +73,12 @@ export type OriginalViewMode = 'original' | 'clauses' | 'source';
 
 const POLICY_CHECKLIST_STORAGE_KEY = 'findeck_policy_checklist_v1';
 const LOCAL_MATERIALS_HINT_KEY = 'findeck_has_local_materials_v1';
+const ACTIVE_COURSE_STORAGE_KEY = 'findeck_active_course_v1';
 
 export interface UiSessionState {
   activeTab: WorkspaceTab;
+  /** Built-in course whose notes / cards / quiz / tools tabs are currently shown. */
+  activeCourseId: CourseId;
   hubDomainFilter: HubCatalogFilter;
   hubGroupFilter: string | null;
   hubSortMode: HubSortMode;
@@ -173,6 +185,7 @@ export class AppStore {
   private materialsLoadedOnce = false;
   private lastRefreshFailedAt = 0;
   private materialsError: string | null = null;
+  private materialsErrorRaw: unknown = null;
   // Kept strictly in JS memory (never written to localStorage or sessionStorage)
   private activePasscode = '';
   private adminToken = '';
@@ -207,9 +220,11 @@ export class AppStore {
       this.persist();
     }
     this.policyChecklist = loadPolicyChecklist(this.storage);
+    const savedCourse = this.storage.getItem(ACTIVE_COURSE_STORAGE_KEY);
 
     this.ui = {
       activeTab: 'hub',
+      activeCourseId: isCourseId(savedCourse) ? savedCourse : DEFAULT_COURSE_ID,
       hubDomainFilter: 'all',
       hubGroupFilter: null,
       hubSortMode: 'grouped',
@@ -308,10 +323,11 @@ export class AppStore {
   }
 
   async ensureFullPolicyGuideLoaded(silent = false): Promise<MaterialRecord> {
-    const existing = getLoadedBuiltinPolicyGuide();
+    const targetLang = this.progress.lang;
+    const existing = getLoadedBuiltinPolicyGuide(targetLang);
     if (existing) return existing;
-    const full = await loadBuiltinPolicyGuide();
-    if (!silent) {
+    const full = await loadBuiltinPolicyGuide(targetLang);
+    if (!silent && this.progress.lang === targetLang) {
       this.mutationRevision += 1;
       this.notify();
     }
@@ -343,6 +359,10 @@ export class AppStore {
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', this.progress.theme);
       document.documentElement.lang = this.progress.lang === 'en' ? 'en' : 'zh-CN';
+      document.title =
+        this.progress.lang === 'en'
+          ? 'FinDeck · Document Decomposition & Study Workbench'
+          : 'FinDeck · 文档拆解与复习手账';
     }
   }
 
@@ -383,7 +403,8 @@ export class AppStore {
   }
 
   getAllCatalogMaterials(): MaterialRecord[] {
-    const builtinPolicy = getLoadedBuiltinPolicyGuide() ?? BUILTIN_POLICY_GUIDE_STUB;
+    const lang = this.progress.lang;
+    const builtinPolicy = getLoadedBuiltinPolicyGuide(lang) ?? getBuiltinPolicyGuideStub(lang);
     if (this.getCurrentMode() === 'cloud' && this.localOnlyMaterialsList.length > 0) {
       const cloudIds = new Set(this.userMaterialsList.map((m) => m.id));
       const extraLocal = this.localOnlyMaterialsList.filter((m) => !cloudIds.has(m.id));
@@ -408,7 +429,15 @@ export class AppStore {
       items: this.getAllCatalogMaterials(),
       userItems: combinedUser,
       loading: this.materialsLoading,
-      error: this.materialsError,
+      error:
+        this.materialsError === null
+          ? null
+          : localizeErrorMessage(
+              this.progress.lang,
+              this.materialsErrorRaw,
+              '加载资料列表失败。',
+              'Failed to load documents.'
+            ),
       activePasscode: this.activePasscode,
       hasAdminToken: this.adminToken.trim().length > 0,
       adminVerified: this.adminVerified,
@@ -729,7 +758,13 @@ export class AppStore {
       ) {
         this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
       }
-      this.materialsError = err instanceof Error ? err.message : '加载资料列表失败。';
+      this.materialsErrorRaw = err;
+      this.materialsError = localizeErrorMessage(
+        this.progress.lang,
+        err,
+        '加载资料列表失败。',
+        'Failed to load documents.'
+      );
       didChange = true;
     } finally {
       if (seq === this.refreshSeq) {
@@ -844,7 +879,13 @@ export class AppStore {
 
   async updateMaterial(id: string, patch: MaterialUpdatePatch): Promise<MaterialRecord> {
     if (id === BUILTIN_POLICY_GUIDE_ID) {
-      throw new Error('内置旗舰示范规章为只读，可导出示例包或导入自己的新规章文件。');
+      throw new Error(
+        pickUiText(
+          this.progress.lang,
+          '内置旗舰示范规章为只读，可导出示例包或导入自己的新规章文件。',
+          'The built-in flagship policy showcase is read-only. Export the sample pack or import your own file.'
+        )
+      );
     }
     const { active, local } = await this.ensureMaterialsRepoReady();
     const localOnly = this.isLocalOnlyRecord(id);
@@ -861,7 +902,13 @@ export class AppStore {
 
   async deleteMaterial(id: string): Promise<void> {
     if (id === BUILTIN_POLICY_GUIDE_ID) {
-      throw new Error('内置旗舰示范规章不可删除。');
+      throw new Error(
+        pickUiText(
+          this.progress.lang,
+          '内置旗舰示范规章不可删除。',
+          'The built-in flagship policy showcase cannot be deleted.'
+        )
+      );
     }
     const { active, local } = await this.ensureMaterialsRepoReady();
     const localOnly = this.isLocalOnlyRecord(id);
@@ -877,11 +924,16 @@ export class AppStore {
 
   async getMaterialFileBytes(id: string): Promise<MaterialFilePayload | null> {
     if (id === BUILTIN_POLICY_GUIDE_ID) {
-      const fullGuide = await this.ensureFullPolicyGuideLoaded();
+      // Capture language once so content and file name always agree even if the user toggles mid-load.
+      const reqLang = this.progress.lang;
+      const fullGuide = await loadBuiltinPolicyGuide(reqLang);
+      const isEn = reqLang === 'en';
       return {
         bytes: new TextEncoder().encode(fullGuide.rawText),
         mimeType: 'text/markdown',
-        fileName: 'university-academic-policy-guide.md',
+        fileName: isEn
+          ? 'university-academic-policy-guide-en.md'
+          : 'university-academic-policy-guide.md',
       };
     }
     const { active, local } = await this.ensureMaterialsRepoReady();
@@ -903,7 +955,11 @@ export class AppStore {
         ok: false,
         aiAvailable: false,
         fallback: true,
-        message: '当前为本地离线模式，已采用纯前端零费用确定性解析；接入云端后作者可按需启用云端 AI 深度拆解。',
+        message: pickUiText(
+          this.progress.lang,
+          '当前为本地离线模式，已采用纯前端零费用确定性解析；接入云端后作者可按需启用云端 AI 深度拆解。',
+          'Local offline mode uses zero-cost deterministic browser analysis. Connect a cloud backend with an Admin Token to enable optional Cloud AI analysis.'
+        ),
       };
     }
     const token = (overrideAdminToken ?? this.adminToken).trim();
@@ -915,7 +971,17 @@ export class AppStore {
     pendingAdminToken?: string
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     const valid = validateCloudConfig(raw);
-    if (!valid.ok) return valid;
+    if (!valid.ok) {
+      return {
+        ok: false,
+        error: localizeErrorMessage(
+          this.progress.lang,
+          valid.error,
+          '云端配置校验失败。',
+          'Cloud configuration validation failed.'
+        ),
+      };
+    }
 
     const cfgSeq = ++this.configSeq;
     try {
@@ -928,7 +994,14 @@ export class AppStore {
         nextRepo.checkHealth(),
       ]);
       if (cfgSeq !== this.configSeq) {
-        return { ok: false, error: '云端连接请求已被更新或取消。' };
+        return {
+          ok: false,
+          error: pickUiText(
+            this.progress.lang,
+            '云端连接请求已被更新或取消。',
+            'Cloud connection request was superseded or cancelled.'
+          ),
+        };
       }
 
       this.refreshSeq += 1;
@@ -948,7 +1021,14 @@ export class AppStore {
       if (this.adminToken) {
         const verifyRes = await nextRepo.verifyAdminToken(this.adminToken);
         if (cfgSeq !== this.configSeq) {
-          return { ok: false, error: '云端连接请求已被更新或取消。' };
+          return {
+            ok: false,
+            error: pickUiText(
+              this.progress.lang,
+              '云端连接请求已被更新或取消。',
+              'Cloud connection request was superseded or cancelled.'
+            ),
+          };
         }
         this.adminVerified = verifyRes.ok === true && verifyRes.status === 200;
         if (this.adminVerified) {
@@ -980,7 +1060,12 @@ export class AppStore {
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : '无法连接 Supabase 云端接口，请检查配置。',
+        error: localizeErrorMessage(
+          this.progress.lang,
+          err,
+          '无法连接 Supabase 云端接口，请检查配置。',
+          'Unable to connect to the Supabase cloud endpoint. Check your configuration.'
+        ),
       };
     }
   }
@@ -1166,24 +1251,89 @@ export class AppStore {
     }
   }
 
+  getActiveCourseId(): CourseId {
+    return this.ui.activeCourseId;
+  }
+
+  /**
+   * Enters a built-in course workbench (notes / cards / quiz / tools). Switching to a
+   * different course resets the per-course module filters so stale filters never leak.
+   */
+  openCourse(courseId: CourseId, tab: 'notes' | 'cards' | 'quiz' | 'tools' = 'notes'): void {
+    const switching = this.ui.activeCourseId !== courseId;
+    const nextTab = tab === 'tools' && !getCourseMeta(courseId).hasTools ? 'notes' : tab;
+    if (!switching && this.ui.activeTab === nextTab) return;
+    this.ui = {
+      ...this.ui,
+      activeCourseId: courseId,
+      activeTab: nextTab,
+      searchQuery: '',
+      ...(switching
+        ? {
+            notesModFilter: 'm1' as const,
+            notesBookmarksOnly: false,
+            cardsModFilter: 'all' as const,
+            quizModFilter: 'all' as const,
+            quizWrongOnly: false,
+            highlightedKpId: null,
+          }
+        : {}),
+    };
+    if (switching) this.storage.setItem(ACTIVE_COURSE_STORAGE_KEY, courseId);
+    this.mutationRevision += 1;
+    this.notify();
+  }
+
+  private withCourse(courseId: CourseId | undefined): Partial<UiSessionState> {
+    if (!courseId || courseId === this.ui.activeCourseId) return {};
+    this.storage.setItem(ACTIVE_COURSE_STORAGE_KEY, courseId);
+    return {
+      activeCourseId: courseId,
+      notesModFilter: 'm1',
+      notesBookmarksOnly: false,
+      cardsModFilter: 'all',
+      quizModFilter: 'all',
+      quizWrongOnly: false,
+    };
+  }
+
   setLang(lang: LangMode): void {
     if (this.progress.lang === lang) return;
     this.progress = { ...this.progress, lang, updatedAt: Date.now() };
-    if (
-      this.ui.hubDomainFilter === 'course' &&
-      (this.ui.hubGroupFilter === BUILTIN_COURSE_CATALOG.groupZh ||
-        this.ui.hubGroupFilter === BUILTIN_COURSE_CATALOG.groupEn)
+    const builtinCourseGroup =
+      this.ui.hubDomainFilter === 'course'
+        ? COURSES.find(
+            (c) => this.ui.hubGroupFilter === c.groupZh || this.ui.hubGroupFilter === c.groupEn
+          )
+        : undefined;
+    if (builtinCourseGroup) {
+      this.ui = {
+        ...this.ui,
+        hubGroupFilter: lang === 'en' ? builtinCourseGroup.groupEn : builtinCourseGroup.groupZh,
+      };
+    } else if (
+      this.ui.hubDomainFilter === 'academics' &&
+      (this.ui.hubGroupFilter === BUILTIN_POLICY_CATALOG.groupZh ||
+        this.ui.hubGroupFilter === BUILTIN_POLICY_CATALOG.groupEn)
     ) {
       this.ui = {
         ...this.ui,
         hubGroupFilter:
-          lang === 'en' ? BUILTIN_COURSE_CATALOG.groupEn : BUILTIN_COURSE_CATALOG.groupZh,
+          lang === 'en' ? BUILTIN_POLICY_CATALOG.groupEn : BUILTIN_POLICY_CATALOG.groupZh,
       };
     }
     this.mutationRevision += 1;
     this.applyThemeToDocument();
     this.persist();
     this.notify();
+    if (
+      !getLoadedBuiltinPolicyGuide(lang) &&
+      (Boolean(getLoadedBuiltinPolicyGuide(lang === 'en' ? 'zh' : 'en')) ||
+        (this.ui.activeTab === 'materials' &&
+          (!this.ui.selectedMaterialId || this.ui.selectedMaterialId === BUILTIN_POLICY_GUIDE_ID)))
+    ) {
+      void this.ensureFullPolicyGuideLoaded().catch(() => undefined);
+    }
   }
 
   toggleTheme(): void {
@@ -1263,13 +1413,14 @@ export class AppStore {
   }
 
   jumpToKp(kpId: string): void {
-    const targetKp = BUILTIN_KP_INDEX.find((k) => k.id === kpId);
+    const courseId = courseIdFromItemId(kpId);
     this.jumpNonce += 1;
     this.mutationRevision += 1;
     this.ui = {
       ...this.ui,
+      ...this.withCourse(courseId),
       activeTab: 'notes',
-      notesModFilter: targetKp ? targetKp.mod : 'm1',
+      notesModFilter: moduleIdFromKpId(kpId),
       notesBookmarksOnly: false,
       searchQuery: '',
       highlightedKpId: kpId,
@@ -1282,10 +1433,11 @@ export class AppStore {
     this.ui = { ...this.ui, highlightedKpId: null };
   }
 
-  jumpToModuleCards(mod: ModuleId): void {
+  jumpToModuleCards(mod: ModuleId, courseId?: CourseId): void {
     this.mutationRevision += 1;
     this.ui = {
       ...this.ui,
+      ...this.withCourse(courseId),
       activeTab: 'cards',
       cardsModFilter: mod,
       cardsQueueMode: 'all',
@@ -1294,10 +1446,11 @@ export class AppStore {
     this.notify();
   }
 
-  jumpToModuleQuiz(mod: ModuleId): void {
+  jumpToModuleQuiz(mod: ModuleId, courseId?: CourseId): void {
     this.mutationRevision += 1;
     this.ui = {
       ...this.ui,
+      ...this.withCourse(courseId),
       activeTab: 'quiz',
       quizModFilter: mod,
       quizWrongOnly: false,

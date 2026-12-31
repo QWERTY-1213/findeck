@@ -274,7 +274,7 @@ export class ToolsView {
       const metrics = el('div', { className: 'metrics-grid' });
       metrics.appendChild(
         this.makeMetric(
-          pickLangText(lang, '单张合约价值(万)', 'Contract Val (Wan)'),
+          pickLangText(lang, '单张合约价值(万)', 'Contract Val (10k)'),
           d.contractValueWan.toFixed(2)
         )
       );
@@ -302,7 +302,7 @@ export class ToolsView {
     const form = el('div', { className: 'form-grid' });
     form.style.marginTop = '12px';
     form.appendChild(
-      this.makeField(pickLangText(lang, '组合市值 V_A (万元)', 'Portfolio Value (Wan)'), this.betaState.portfolioValueWan, (v) => {
+      this.makeField(pickLangText(lang, '组合市值 V_A (万元)', 'Portfolio Value (10k)'), this.betaState.portfolioValueWan, (v) => {
         this.betaState.portfolioValueWan = v;
         updateOutput();
       })
@@ -398,10 +398,16 @@ export class ToolsView {
           d.forwardPoints.toFixed(1)
         )
       );
+      const premiumLabel =
+        d.premiumStatus === 'parity'
+          ? pickLangText(lang, '平价', 'Parity')
+          : d.premiumStatus === 'quote-discount'
+            ? pickLangText(lang, '报价币远期贴水', 'Quote Discount')
+            : pickLangText(lang, '基准币远期贴水', 'Base Discount');
       metrics.appendChild(
         this.makeMetric(
           pickLangText(lang, '升贴水状态', 'Premium Status'),
-          d.premiumStatus
+          premiumLabel
         )
       );
       metrics.appendChild(

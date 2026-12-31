@@ -618,8 +618,9 @@ export class NotesView {
     card.appendChild(tableFold);
 
     // Formula
-    if (kp.formula.trim()) {
-      const formulaBox = el('pre', { className: 'formula-box', text: kp.formula });
+    const formulaText = lang === 'en' ? (kp.formulaEn ?? kp.formula) : kp.formula;
+    if (formulaText.trim()) {
+      const formulaBox = el('pre', { className: 'formula-box', text: formulaText });
       card.appendChild(formulaBox);
     }
 

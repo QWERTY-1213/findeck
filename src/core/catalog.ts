@@ -84,6 +84,13 @@ export const BUILTIN_COURSE_CATALOG = {
   updatedAt: 1_767_050_000_000,
 };
 
+export const BUILTIN_POLICY_CATALOG = {
+  id: 'builtin-policy-academic-guide',
+  section: 'academics' as CatalogSectionId,
+  groupZh: '学籍与评优',
+  groupEn: 'Academic Status & Merit',
+};
+
 const AWARDS_SIGNAL_RE =
   /(?:奖学金|助学金|评奖评优|评优|综合测评|综测|国奖|国家励志|三好学生|优秀学生|先进个人|困难认定|助学贷款|勤工助学|scholarship|stipend|merit\s*award|financial\s*aid)/i;
 
@@ -159,6 +166,47 @@ export function formatCatalogDomainLabel(
     return `${sec.labelZh} · ${cleanGroup}`.slice(0, 60);
   }
   return sec.labelZh;
+}
+
+export function formatLocalizedDomainLabel(
+  mat: MaterialRecord,
+  lang: LangMode
+): string | undefined {
+  const raw = mat.analysis.domainLabel?.trim();
+  if (!raw) return undefined;
+  if (lang !== 'en') return raw;
+  const parsed = parseEncodedDomainLabel(raw);
+  if (!parsed.section) return raw;
+  const secLabel = getCatalogSectionLabel(parsed.section, 'en');
+  if (!parsed.group) return secLabel;
+  let localizedGroup = parsed.group;
+  if (parsed.section === 'course' && isEquivalentBuiltinCourseGroup(parsed.group, BUILTIN_COURSE_CATALOG.groupZh)) {
+    localizedGroup = BUILTIN_COURSE_CATALOG.groupEn;
+  } else if (
+    parsed.section === 'academics' &&
+    isEquivalentBuiltinPolicyGroup(parsed.group, BUILTIN_POLICY_CATALOG.groupZh)
+  ) {
+    localizedGroup = BUILTIN_POLICY_CATALOG.groupEn;
+  }
+  return `${secLabel} · ${localizedGroup}`;
+}
+
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/g;
+const LATIN_CHAR_RE = /[A-Za-z]/g;
+
+/**
+ * Returns true when a user-uploaded / cloud material is predominantly Chinese so
+ * EN mode can display a quiet "Original: ZH" indicator (zero live machine translation).
+ */
+export function isChineseDominantMaterial(mat: MaterialRecord): boolean {
+  if (mat.source === 'builtin') return false;
+  const raw = mat.rawText ?? '';
+  const mid = Math.max(0, Math.floor(raw.length / 2) - 300);
+  const sample = `${mat.title} ${mat.analysis.summary} ${raw.slice(0, 600)} ${raw.slice(mid, mid + 600)} ${raw.slice(-400)}`;
+  const cjkCount = (sample.match(CJK_CHAR_RE) ?? []).length;
+  if (cjkCount < 4) return false;
+  const latinCount = (sample.match(LATIN_CHAR_RE) ?? []).length;
+  return cjkCount * 2 >= latinCount;
 }
 
 export function isCanonicalCatalogDomainLabel(domainLabel?: string): boolean {
@@ -341,7 +389,7 @@ export function buildCatalogTreeOverview(
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => {
         if (b.count !== a.count) return b.count - a.count;
-        return a.name.localeCompare(b.name, 'zh-CN');
+        return a.name.localeCompare(b.name, lang === 'en' ? 'en' : 'zh-CN');
       });
     return {
       meta,
@@ -411,6 +459,15 @@ export function isEquivalentBuiltinCourseGroup(a?: string | null, b?: string | n
   return set.has(a) && set.has(b);
 }
 
+export function isEquivalentBuiltinPolicyGroup(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false;
+  const set = new Set([
+    BUILTIN_POLICY_CATALOG.groupZh,
+    BUILTIN_POLICY_CATALOG.groupEn,
+  ]);
+  return set.has(a) && set.has(b);
+}
+
 export function matchesCatalogFilter(
   placement: ResolvedCatalogPlacement,
   visibility: 'public' | 'private',
@@ -425,7 +482,8 @@ export function matchesCatalogFilter(
   if (groupFilter) {
     const exactMatch = placement.group === groupFilter;
     const builtinAliasMatch =
-      placement.section === 'course' && isEquivalentBuiltinCourseGroup(placement.group, groupFilter);
+      (placement.section === 'course' && isEquivalentBuiltinCourseGroup(placement.group, groupFilter)) ||
+      (placement.section === 'academics' && isEquivalentBuiltinPolicyGroup(placement.group, groupFilter));
     if (!exactMatch && !builtinAliasMatch) return false;
   }
   return true;
@@ -433,11 +491,12 @@ export function matchesCatalogFilter(
 
 export function sortByCatalogMode<T extends { title: string; updatedAt: number }>(
   items: readonly T[],
-  mode: HubSortMode
+  mode: HubSortMode,
+  lang: LangMode = 'zh'
 ): T[] {
   const copy = items.slice();
   if (mode === 'title') {
-    copy.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'));
+    copy.sort((a, b) => a.title.localeCompare(b.title, lang === 'en' ? 'en' : 'zh-CN'));
   } else {
     copy.sort((a, b) => {
       if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;

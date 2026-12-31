@@ -1,4 +1,5 @@
 import type { MaterialHeading, PptxDeckMeta, PptxSlideRecord } from '../data/materialsTypes';
+import type { LangMode } from '../data/types';
 import { buildClauseAnchorId } from './documentPack';
 import {
   decodeXmlEntities,
@@ -406,7 +407,8 @@ function renderDocxBlocksFromNode(
  */
 export async function renderRichDocxHtml(
   bytes: Uint8Array,
-  inflate?: InflateFn
+  inflate?: InflateFn,
+  lang: LangMode = 'zh'
 ): Promise<RichDocxRenderResult> {
   const zip = parseSafeZipArchive(bytes);
   const mainPart = await resolveVerifiedOoxmlMainPart(zip, 'docx', inflate);
@@ -429,7 +431,9 @@ export async function renderRichDocxHtml(
     plainText: plainLines.join('\n\n'),
     warning:
       blocks.length === 0
-        ? 'DOCX 未检测到可读正文段落（可能是纯图片排版），原文件仍可下载查看。'
+        ? lang === 'en'
+          ? 'No readable paragraphs detected in this DOCX (it may be image-only). The original file can still be downloaded.'
+          : 'DOCX 未检测到可读正文段落（可能是纯图片排版），原文件仍可下载查看。'
         : undefined,
   };
 }
@@ -441,15 +445,19 @@ export async function renderRichDocxHtml(
  */
 export async function renderRichPptxHtml(
   bytes: Uint8Array,
-  inflate?: InflateFn
+  inflate?: InflateFn,
+  lang: LangMode = 'zh'
 ): Promise<RichPptxRenderResult> {
   const parsed = await parsePptxBytes(bytes, inflate);
+  const isEn = lang === 'en';
   const ratioSafe = Math.min(3.5, Math.max(0.5, parsed.meta.aspectRatio));
   const ratioCss = ratioSafe.toFixed(3);
   const cards: string[] = [];
 
   cards.push(
-    `<div class="pptx-deck-banner"><span>幻灯片内容重建视图 · ${parsed.meta.slideCount} 页 · 比例 ${escapeSafeHtml(parsed.meta.aspectLabel)}</span><span>已提取文本内检索（不含图片 OCR）</span></div>`
+    isEn
+      ? `<div class="pptx-deck-banner"><span>Slide Deck Reconstructed View · ${parsed.meta.slideCount} slides · Ratio ${escapeSafeHtml(parsed.meta.aspectLabel)}</span><span>Extracted text search (no image OCR)</span></div>`
+      : `<div class="pptx-deck-banner"><span>幻灯片内容重建视图 · ${parsed.meta.slideCount} 页 · 比例 ${escapeSafeHtml(parsed.meta.aspectLabel)}</span><span>已提取文本内检索（不含图片 OCR）</span></div>`
   );
 
   for (const slide of parsed.slides) {
@@ -482,16 +490,18 @@ export async function renderRichPptxHtml(
 
     if (!slide.hasText) {
       bodyParts.push(
-        '<p class="pptx-empty-note">本页无提取文本（可能为纯图片、图表或动画排版），请点击上方「下载原件」在 PowerPoint / WPS 中查看完整画面。</p>'
+        isEn
+          ? '<p class="pptx-empty-note">No extracted text on this slide (may contain images, charts, or animations). Click Download above to view the full deck in PowerPoint / WPS.</p>'
+          : '<p class="pptx-empty-note">本页无提取文本（可能为纯图片、图表或动画排版），请点击上方「下载原件」在 PowerPoint / WPS 中查看完整画面。</p>'
       );
     }
 
     const hiddenBadge = slide.hidden
-      ? '<span class="pptx-hidden-badge">已隐藏</span>'
+      ? `<span class="pptx-hidden-badge">${isEn ? 'Hidden' : '已隐藏'}</span>`
       : '';
 
     const notesHtml = slide.notes
-      ? `<details class="pptx-notes"><summary>讲者备注（展开/收起）</summary><div class="pptx-notes-body">${escapeSafeHtml(slide.notes).replace(/\n/g, '<br />')}</div></details>`
+      ? `<details class="pptx-notes"><summary>${isEn ? 'Speaker Notes (Expand/Collapse)' : '讲者备注（展开/收起）'}</summary><div class="pptx-notes-body">${escapeSafeHtml(slide.notes).replace(/\n/g, '<br />')}</div></details>`
       : '';
 
     cards.push(

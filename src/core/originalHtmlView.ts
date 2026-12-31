@@ -1,4 +1,5 @@
 import { escapeSafeHtml } from './markdown';
+import type { LangMode } from '../data/types';
 import { findMergedTokenIntervals, MAX_HIGHLIGHT_HITS_DEFAULT, tokenizeQuery } from './textHighlight';
 
 /**
@@ -276,15 +277,21 @@ export function buildStandaloneOriginalHtml(options: {
   formatLabel: string;
   bodyHtml: string;
   isDocxSheet?: boolean;
+  lang?: LangMode;
 }): string {
   const safeTitle = escapeSafeHtml(options.title);
   const safeFile = escapeSafeHtml(options.fileName);
   const safeFmt = escapeSafeHtml(options.formatLabel);
   const sheetClass = options.isDocxSheet ? 'sheet sheet-docx' : 'sheet';
+  const isEn = options.lang === 'en';
+  const htmlLang = isEn ? 'en' : 'zh-CN';
+  const metaRight = isEn
+    ? 'FinDeck Content View (Press Ctrl+F to search)'
+    : 'FinDeck 内容视图（按 Ctrl+F 可全页检索）';
 
   return [
     '<!doctype html>',
-    '<html lang="zh-CN">',
+    `<html lang="${htmlLang}">`,
     '<head>',
     '<meta charset="utf-8" />',
     '<meta name="viewport" content="width=device-width, initial-scale=1" />',
@@ -332,7 +339,7 @@ export function buildStandaloneOriginalHtml(options: {
     '</head>',
     '<body>',
     `<article class="${sheetClass}">`,
-    `<div class="doc-meta"><span><strong>${safeFmt}</strong> · ${safeFile}</span><span>FinDeck 内容视图（按 Ctrl+F 可全页检索）</span></div>`,
+    `<div class="doc-meta"><span><strong>${safeFmt}</strong> · ${safeFile}</span><span>${metaRight}</span></div>`,
     options.bodyHtml,
     '</article>',
     '</body>',

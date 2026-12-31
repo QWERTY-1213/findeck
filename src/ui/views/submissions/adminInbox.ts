@@ -112,7 +112,11 @@ export async function handleBatchZipDownload(ctx: SubmissionsPanelHost, targets:
             contentSha256: sub.contentSha256,
             createdAtMs: sub.createdAt,
             bytes: null,
-            errorReason: '超出单包安全体积上限，已跳过 / Skipped due to batch size guardrail',
+            errorReason: pickUiText(
+              lang,
+              '超出单包安全体积上限，已跳过',
+              'Skipped due to batch size guardrail'
+            ),
           });
           continue;
         }
@@ -145,7 +149,11 @@ export async function handleBatchZipDownload(ctx: SubmissionsPanelHost, targets:
               contentSha256: sub.contentSha256,
               createdAtMs: sub.createdAt,
               bytes: null,
-              errorReason: '原件已清理或不存在 / Original file missing or released',
+              errorReason: pickUiText(
+                lang,
+                '原件已清理或不存在',
+                'Original file missing or released'
+              ),
             });
             continue;
           }
@@ -164,7 +172,11 @@ export async function handleBatchZipDownload(ctx: SubmissionsPanelHost, targets:
               contentSha256: sub.contentSha256,
               createdAtMs: sub.createdAt,
               bytes: null,
-              errorReason: '超出单包安全体积上限，已跳过 / Skipped due to batch size guardrail',
+              errorReason: pickUiText(
+              lang,
+              '超出单包安全体积上限，已跳过',
+              'Skipped due to batch size guardrail'
+            ),
             });
             continue;
           }
@@ -322,7 +334,11 @@ export function renderAdminInbox(ctx: SubmissionsPanelHost, container: HTMLEleme
           const r = await ctx.store.getSubmissionsRepo().triggerSweep(ctx.store.getAdminToken());
           ctx.notice = {
             kind: 'info',
-            text: `扫尾完成：删队已清 ${r.deleteQueueDrained.deleted} 项（待重试 ${r.deleteQueueDrained.failed}）。`,
+            text: pickUiText(
+              lang,
+              `扫尾完成：删队已清 ${r.deleteQueueDrained.deleted} 项（待重试 ${r.deleteQueueDrained.failed}）。`,
+              `Sweep complete: drained ${r.deleteQueueDrained.deleted} queued deletions (${r.deleteQueueDrained.failed} pending retry).`
+            ),
           };
           await ctx.refreshAdminData();
         } catch (err) {
@@ -608,7 +624,7 @@ export function renderAdminSubmissionCard(ctx: SubmissionsPanelHost, sub: Submis
         previewDetails.appendChild(
           el('div', {
             className: 'submissions-meta-line',
-            text: `草稿摘要: ${sub.draftAnalysis.summary}`,
+            text: `${pickUiText(lang, '草稿摘要', 'Draft Summary')}: ${sub.draftAnalysis.summary}`,
           })
         );
       }
@@ -648,7 +664,10 @@ export function renderAdminSubmissionCard(ctx: SubmissionsPanelHost, sub: Submis
             .getSubmissionsRepo()
             .downloadAdminSubmissionFile(sub.id, ctx.store.getAdminToken());
           if (!payload) {
-            ctx.notice = { kind: 'error', text: '原件已清理或不存在。' };
+            ctx.notice = {
+              kind: 'error',
+              text: pickUiText(lang, '原件已清理或不存在。', 'Original file missing or already released.'),
+            };
             ctx.render();
             return;
           }
@@ -879,7 +898,14 @@ export function renderAdminSubmissionCard(ctx: SubmissionsPanelHost, sub: Submis
           ctx.approvePasscode = '';
           ctx.approveReviewNote = '';
           ctx.approveVerifiedRawText = '';
-          ctx.notice = { kind: 'info', text: '已原子转正并发布到正式资料库，旧隔离原件已触发清理。' };
+          ctx.notice = {
+            kind: 'info',
+            text: pickUiText(
+              lang,
+              '已原子转正并发布到正式资料库，旧隔离原件已触发清理。',
+              'Atomically promoted and published to the library; quarantined file queued for cleanup.'
+            ),
+          };
           await ctx.store.refreshMaterials();
           await ctx.refreshAdminData();
         } catch (err) {
@@ -969,7 +995,11 @@ export function renderAdminCampaigns(ctx: SubmissionsPanelHost, container: HTMLE
         );
         ctx.notice = {
           kind: 'info',
-          text: `投稿箱已创建！直达链接参数：?submit=${created.slug}，投稿码：${ctx.newCampCode.trim()}`,
+          text: pickUiText(
+            lang,
+            `投稿箱已创建！直达链接参数：?submit=${created.slug}，投稿码：${ctx.newCampCode.trim()}`,
+            `Campaign created! Direct link param: ?submit=${created.slug}, intake code: ${ctx.newCampCode.trim()}`
+          ),
         };
         ctx.newCampSlug = generateRandomCampaignSlug('inbox');
         ctx.newCampCode = generateStrongIntakeCode(10);
@@ -1008,7 +1038,14 @@ export function renderAdminCampaigns(ctx: SubmissionsPanelHost, container: HTMLE
       copyLink.addEventListener('click', () => {
         const shareUrl = `${window.location.origin}${window.location.pathname}?submit=${c.slug}`;
         void navigator.clipboard?.writeText(shareUrl);
-        ctx.notice = { kind: 'info', text: `已复制投稿链接：${shareUrl}` };
+        ctx.notice = {
+          kind: 'info',
+          text: pickUiText(
+            lang,
+            `已复制投稿链接：${shareUrl}`,
+            `Copied submission link: ${shareUrl}`
+          ),
+        };
         ctx.render();
       });
       const toggleBtn = el('button', {

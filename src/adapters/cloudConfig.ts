@@ -92,44 +92,69 @@ export function validateCloudConfig(raw: Partial<CloudBackendConfig>):
   const functionName = (raw.functionName ?? 'findeck-materials').trim() || 'findeck-materials';
 
   if (!url || !anonKey) {
-    return { ok: false, error: '请填写完整的 Supabase URL 和 Public Anon / Publishable Key。' };
+    return {
+      ok: false,
+      error:
+        '请填写完整的 Supabase URL 和 Public Anon / Publishable Key。 / Please enter both Supabase URL and Public Anon / Publishable Key.',
+    };
   }
   if (/^sb_secret_/i.test(anonKey)) {
     return {
       ok: false,
-      error: '禁止在前端填入 Supabase Secret Key（sb_secret_），请改用 Public Anon / Publishable Key。',
+      error:
+        '禁止在前端填入 Supabase Secret Key（sb_secret_），请改用 Public Anon / Publishable Key。 / Supabase Secret Key (sb_secret_) is prohibited in the browser; use the Public Anon / Publishable Key instead.',
     };
   }
   if (isServiceRoleJwt(anonKey)) {
     return {
       ok: false,
-      error: '禁止在前端填入 Supabase service_role JWT，请改用 Public Anon / Publishable Key。',
+      error:
+        '禁止在前端填入 Supabase service_role JWT，请改用 Public Anon / Publishable Key。 / Supabase service_role JWT is prohibited in the browser; use the Public Anon / Publishable Key instead.',
     };
   }
   if (!/^[\x21-\x7e]+$/.test(anonKey)) {
-    return { ok: false, error: 'Public Anon Key 包含无效字符或空白。' };
+    return {
+      ok: false,
+      error:
+        'Public Anon Key 包含无效字符或空白。 / Public Anon Key contains invalid characters or whitespace.',
+    };
   }
 
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return { ok: false, error: 'Supabase URL 格式无效，请以 https:// 开头。' };
+    return {
+      ok: false,
+      error:
+        'Supabase URL 格式无效，请以 https:// 开头。 / Invalid Supabase URL format; expected https://...',
+    };
   }
 
   if (parsed.username || parsed.password) {
-    return { ok: false, error: 'Supabase URL 不允许嵌入账号密码。' };
+    return {
+      ok: false,
+      error:
+        'Supabase URL 不允许嵌入账号密码。 / Embedded credentials are not allowed in Supabase URL.',
+    };
   }
 
   const isLocalDev =
     parsed.protocol === 'http:' &&
     (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
   if (parsed.protocol !== 'https:' && !isLocalDev) {
-    return { ok: false, error: '云端连接地址必须使用 HTTPS 协议。' };
+    return {
+      ok: false,
+      error: '云端连接地址必须使用 HTTPS 协议。 / Cloud endpoint URL must use HTTPS.',
+    };
   }
 
   if (!/^[a-zA-Z0-9_-]{2,64}$/.test(functionName)) {
-    return { ok: false, error: 'Edge Function 名称仅允许字母、数字、下划线和连字符。' };
+    return {
+      ok: false,
+      error:
+        'Edge Function 名称仅允许字母、数字、下划线和连字符。 / Edge Function name may only contain letters, digits, underscores, and hyphens.',
+    };
   }
 
   return {

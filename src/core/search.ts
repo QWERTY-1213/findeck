@@ -115,7 +115,7 @@ export function searchCurriculum(
       { text: `${kp.id} ${kp.anchor} ${kp.modLabelZh} ${kp.modLabelEn}`, weight: 6 },
       { text: `${kp.titleZh} ${kp.titleEn}`, weight: 10 },
       { text: `${kp.essenceZh} ${kp.essenceEn}`, weight: 5 },
-      { text: kp.formula, weight: 6 },
+      { text: `${kp.formula} ${kp.formulaEn ?? ''}`, weight: 6 },
       { text: `${kp.pitfallZh} ${kp.pitfallEn} ${rowsText}`, weight: 3 },
     ]);
     if (score > 0) {

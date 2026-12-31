@@ -832,15 +832,19 @@ export async function parsePptxBytes(
 
   const warnings: string[] = [];
   if (truncatedSlides) {
-    warnings.push(`演示文稿页数超过安全上限（${MAX_PPTX_SLIDES} 页），已提取前 ${MAX_PPTX_SLIDES} 页，完整原件仍可下载查看。`);
+    warnings.push(
+      `演示文稿页数超过安全上限（${MAX_PPTX_SLIDES} 页），已提取前 ${MAX_PPTX_SLIDES} 页，完整原件仍可下载查看。 / Presentation exceeds the ${MAX_PPTX_SLIDES}-slide cap; extracted the first ${MAX_PPTX_SLIDES} slides while keeping the full original downloadable.`
+    );
   }
   if (zip.hasMediaEntries) {
     warnings.push(
-      '检测到演示文稿含内嵌图片/媒体；纯前端视图已提取文字、表格与讲者备注（文内检索不含图片 OCR），如需查看原图或动画请下载原 .pptx。'
+      '检测到演示文稿含内嵌图片/媒体；纯前端视图已提取文字、表格与讲者备注（文内检索不含图片 OCR），如需查看原图或动画请下载原 .pptx。 / Embedded images/media detected; browser view extracted text, tables, and speaker notes (no image OCR). Download the original .pptx for full visuals.'
     );
   }
   if (slides.length === 0) {
-    warnings.push('PPTX 未检测到可读幻灯片文本，原文件仍可下载查看。');
+    warnings.push(
+      'PPTX 未检测到可读幻灯片文本，原文件仍可下载查看。 / No readable slide text detected in this PPTX; the original file can still be downloaded.'
+    );
   }
 
   return {
@@ -854,7 +858,7 @@ export async function parsePptxBytes(
     },
     text: mdLines.join('\n\n'),
     headings,
-    warning: warnings.length > 0 ? warnings.join(' ') : undefined,
+    warning: warnings.length > 0 ? warnings.join('\n') : undefined,
   };
 }
 
@@ -941,7 +945,7 @@ export async function parseDocxBytes(
     headings,
     warning:
       textLines.length === 0
-        ? 'DOCX 未检测到可读正文段落（可能是纯图片排版），原文件仍可下载，建议手动补充摘要。'
+        ? 'DOCX 未检测到可读正文段落（可能是纯图片排版），原文件仍可下载，建议手动补充摘要。 / No readable paragraphs detected in this DOCX (it may be image-only). The original file can still be downloaded; consider adding a manual summary.'
         : undefined,
   };
 }
@@ -1883,17 +1887,17 @@ export async function parsePdfBytes(
   const warnings: string[] = [];
   if (budgetTruncated) {
     warnings.push(
-      '该 PDF 内容流累计解压或文本提取已达 20 MB / 12 万字安全上限，已停止后续流解压以保护浏览器内存；完整原文件仍可在线预览与下载。'
+      '该 PDF 内容流累计解压或文本提取已达 20 MB / 12 万字安全上限，已停止后续流解压以保护浏览器内存；完整原文件仍可在线预览与下载。 / PDF stream extraction reached the 20 MB / 120k-char safety budget and stopped early to protect memory; full original preview and download remain available.'
     );
   }
   if (inlineImageSkipped) {
     warnings.push(
-      '该 PDF 含有内联图像内容流，为保障解析边界安全已跳过该流内联图像后续提取；完整原文件仍可在线预览与下载。'
+      '该 PDF 含有内联图像内容流，为保障解析边界安全已跳过该流内联图像后续提取；完整原文件仍可在线预览与下载。 / Inline image streams detected and skipped safely for parser bounds; full original preview and download remain available.'
     );
   }
   if (unframedStreamAborted) {
     warnings.push(
-      '该 PDF 包含间接或未定界流长度字典，为防止边界解析歧义已保守停止后续流文本提取；完整原文件仍可在线预览与下载。'
+      '该 PDF 包含间接或未定界流长度字典，为防止边界解析歧义已保守停止后续流文本提取；完整原文件仍可在线预览与下载。 / Indirect or unframed PDF stream length detected; stopped further stream extraction safely while keeping original preview and download available.'
     );
   }
   if (text.length < 40) {
@@ -1902,7 +1906,7 @@ export async function parsePdfBytes(
     );
   }
 
-  return { text, pageCount, warning: warnings.length > 0 ? warnings.join(' ') : undefined };
+  return { text, pageCount, warning: warnings.length > 0 ? warnings.join('\n') : undefined };
 }
 
 export async function parseMaterialBytes(
@@ -1947,8 +1951,8 @@ export async function parseMaterialBytes(
     headings = [];
     warning =
       format === 'doc'
-        ? '检测到旧版 Word 二进制格式（.doc / OLE2）。浏览器零依赖引擎不在线渲染旧版二进制：建议在 WPS / Microsoft Office / LibreOffice 中另存为 .docx 或 .pdf 后重传，以解锁完整正文拆解与文内检索；若暂时无法转换或文件受保护，也可直接作为原件归档保存与下载。'
-        : '检测到旧版 PowerPoint 二进制格式（.ppt / OLE2）。浏览器零依赖引擎不在线渲染旧版二进制：建议在 WPS / Microsoft PowerPoint / LibreOffice 中另存为 .pptx 或 .pdf 后重传，以解锁幻灯片拆解与检索；若暂时无法转换或文件受保护，也可直接作为原件归档保存与下载。';
+        ? '检测到旧版 Word 二进制格式（.doc / OLE2）。浏览器零依赖引擎不在线渲染旧版二进制：建议在 WPS / Microsoft Office / LibreOffice 中另存为 .docx 或 .pdf 后重传，以解锁完整正文拆解与文内检索；若暂时无法转换或文件受保护，也可直接作为原件归档保存与下载。 / Legacy Word binary (.doc / OLE2) detected. Zero-dependency browser mode does not render legacy binaries inline; save as .docx or .pdf in Office/WPS to unlock full text analysis, or archive and download as-is.'
+        : '检测到旧版 PowerPoint 二进制格式（.ppt / OLE2）。浏览器零依赖引擎不在线渲染旧版二进制：建议在 WPS / Microsoft PowerPoint / LibreOffice 中另存为 .pptx 或 .pdf 后重传，以解锁幻灯片拆解与检索；若暂时无法转换或文件受保护，也可直接作为原件归档保存与下载。 / Legacy PowerPoint binary (.ppt / OLE2) detected. Zero-dependency browser mode does not render legacy binaries inline; save as .pptx or .pdf in Office/WPS to unlock slide analysis, or archive and download as-is.';
   } else if (format === 'md') {
     const decoded = decodeUtf8Bytes(bytes).replace(/^\uFEFF/, '');
     const mdRes = renderSafeMarkdown(decoded);
@@ -1994,8 +1998,9 @@ export async function parseMaterialBytes(
 
   if (rawText.length > MAX_STORED_RAW_TEXT) {
     rawText = rawText.slice(0, MAX_STORED_RAW_TEXT);
-    const truncNote = '正文超过 12 万字上限，在线分析已截取前 12 万字，完整原件仍可下载查看。';
-    warning = warning ? `${warning} ${truncNote}` : truncNote;
+    const truncNote =
+      '正文超过 12 万字上限，在线分析已截取前 12 万字，完整原件仍可下载查看。 / Body text exceeds the 120k-char cap; online analysis truncated to the first 120k chars while the full original remains downloadable.';
+    warning = warning ? `${warning}\n${truncNote}` : truncNote;
   }
 
   return {

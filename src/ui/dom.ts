@@ -144,7 +144,7 @@ export function triggerBlobDownload(
 }
 
 export function pickLangText(lang: LangMode, zh: string, en: string): string {
-  if (lang === 'zh') return zh;
+  if (lang === 'zh' || !en) return zh;
   if (lang === 'en') return en;
   return zh === en ? zh : `${zh} · ${en}`;
 }
@@ -154,7 +154,71 @@ export function pickLangText(lang: LangMode, zh: string, en: string): string {
  * crisp and single-language in 'bi' mode (reserving dual-language pairing for study content).
  */
 export function pickUiText(lang: LangMode, zh: string, en: string): string {
-  return lang === 'en' ? en : zh;
+  return lang === 'en' && en ? en : zh;
+}
+
+const CJK_ANY_RE = /[\u4e00-\u9fff]/;
+const CJK_OR_FULLWIDTH_RE = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
+const EN_WORD_RE = /[A-Za-z]{2,}/;
+
+/** Bilingual messages are authored as "中文句末标点 / English"; only split at that exact boundary. */
+const ZH_SENTENCE_END = '。！？；）」』';
+
+function localizeDualSegment(lang: LangMode, seg: string): string {
+  const trimmed = seg.trim();
+  if (!trimmed || !CJK_ANY_RE.test(trimmed)) return seg;
+  // Single forward O(n) scan over " / " occurrences (no repeated slice/join).
+  let from = 0;
+  while (from < trimmed.length) {
+    const idx = trimmed.indexOf(' / ', from);
+    if (idx < 0) break;
+    from = idx + 3;
+    if (idx === 0 || !ZH_SENTENCE_END.includes(trimmed[idx - 1])) continue;
+    const left = trimmed.slice(0, idx).trim();
+    const right = trimmed.slice(idx + 3).trim();
+    if (
+      CJK_ANY_RE.test(left) &&
+      right.length >= 4 &&
+      !CJK_OR_FULLWIDTH_RE.test(right) &&
+      /^[A-Za-z0-9(["']/.test(right) &&
+      EN_WORD_RE.test(right)
+    ) {
+      if (lang === 'en') return right;
+      if (lang === 'zh') return left;
+      return trimmed;
+    }
+  }
+  return seg;
+}
+
+/**
+ * Splits bilingual "中文提示。 / English message." strings thrown by pure-TS parsers
+ * and adapters so EN mode renders pure English and ZH mode renders pure Chinese.
+ * Linear-time O(n) scan immune to internal " / " slashes and ReDoS.
+ */
+export function localizeDualMessage(lang: LangMode, raw: string): string {
+  if (!raw.includes('\n')) return localizeDualSegment(lang, raw);
+  return raw
+    .split('\n')
+    .map((line) => localizeDualSegment(lang, line))
+    .join('\n');
+}
+
+export function localizeErrorMessage(
+  lang: LangMode,
+  err: unknown,
+  fallbackZh: string,
+  fallbackEn: string
+): string {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : '';
+  const trimmed = raw.trim();
+  if (!trimmed) return pickUiText(lang, fallbackZh, fallbackEn);
+  return localizeDualMessage(lang, trimmed);
 }
 
 /**
@@ -194,7 +258,8 @@ export function createBiSpan(lang: LangMode, zh: string, en: string): HTMLElemen
     return wrap;
   }
   if (lang === 'en') {
-    wrap.textContent = en;
+    // Chinese-only courses leave *En fields empty -> fall back to the original Chinese text
+    wrap.textContent = en || zh;
     return wrap;
   }
   wrap.appendChild(document.createTextNode(zh));

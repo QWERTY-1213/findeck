@@ -6,6 +6,7 @@ import {
   getCatalogSectionShortLabel,
   type HubCatalogFilter,
   type HubSortMode,
+  isChineseDominantMaterial,
   matchesCatalogFilter,
   resolveMaterialCatalog,
   sortByCatalogMode,
@@ -157,7 +158,8 @@ export class HubView {
       };
     }
     const loaded = getLoadedBuiltinCurriculum();
-    if (!this.searchFilterFn || !loaded) {
+    const hasPolicy = allMaterials[0]?.rawTextLoaded !== false;
+    if (!this.searchFilterFn || !loaded || !hasPolicy) {
       this.ensureFullSearchCorpus();
     }
     if (!this.searchFilterFn) {
@@ -314,7 +316,7 @@ export class HubView {
       return Boolean(searchRes.materials[entry.id]?.matched);
     });
 
-    const sortedEntries = sortByCatalogMode(scopedEntries, ui.hubSortMode);
+    const sortedEntries = sortByCatalogMode(scopedEntries, ui.hubSortMode, lang);
 
     if (this.dirMatchBadgeEl) {
       if (searchRes.active) {
@@ -785,7 +787,7 @@ export class HubView {
       const groupKeys = Array.from(byGroup.keys()).sort((a, b) => {
         if (a === ungroupedLabel) return 1;
         if (b === ungroupedLabel) return -1;
-        return a.localeCompare(b, 'zh-CN');
+        return a.localeCompare(b, lang === 'en' ? 'en' : 'zh-CN');
       });
 
       for (const gKey of groupKeys) {
@@ -931,6 +933,18 @@ export class HubView {
         el('span', {
           className: 'hub-row-priv-tag mono',
           text: pickUiText(lang, '私密', 'PRIV'),
+        })
+      );
+    }
+    if (lang === 'en' && entry.material && isChineseDominantMaterial(entry.material)) {
+      titleBtn.appendChild(
+        el('span', {
+          className: 'hub-row-priv-tag mono',
+          text: 'ZH',
+          attrs: {
+            'data-source-lang': 'zh',
+            title: 'Original content is in Chinese (offline mode does not machine-translate uploaded files)',
+          },
         })
       );
     }

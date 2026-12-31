@@ -19,7 +19,14 @@ import {
 } from '../../../data/materialsTypes';
 import { MODULES } from '../../../data/modules';
 import type { LangMode } from '../../../data/types';
-import { el, formatBytes, pickLangText, pickUiText } from '../../dom';
+import {
+  el,
+  formatBytes,
+  localizeDualMessage,
+  localizeErrorMessage,
+  pickLangText,
+  pickUiText,
+} from '../../dom';
 import {
   downloadSamplePackFile,
   getDocTypeLabel,
@@ -46,7 +53,7 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
       text: pickLangText(lang, '下载示范 .findeck.json', 'Download Sample Pack'),
       attrs: { type: 'button' },
     });
-    dlSampleBtn.addEventListener('click', () => { void downloadSamplePackFile(); });
+    dlSampleBtn.addEventListener('click', () => { void downloadSamplePackFile(lang); });
     topRow.appendChild(dlSampleBtn);
     card.appendChild(topRow);
 
@@ -89,7 +96,7 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
           if (seq !== ctx.fileParseSeq) return;
           if (!packRes.ok) {
             ctx.draft = null;
-            ctx.statusNotice = { kind: 'error', text: packRes.error };
+            ctx.statusNotice = { kind: 'error', text: localizeDualMessage(lang, packRes.error) };
             ctx.rerender();
             return;
           }
@@ -129,15 +136,18 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
             adminTokenInput: ctx.store.getAdminToken(),
             analysis: pack.analysis,
           };
-          const policyCount = pack.analysis.policy
+          const policyCountZh = pack.analysis.policy
             ? `（${pack.analysis.policy.redLines.length} 红线 · ${pack.analysis.policy.decisionRules.length} 判定规则 · ${pack.analysis.policy.procedures.length} 步流程）`
+            : '';
+          const policyCountEn = pack.analysis.policy
+            ? ` (${pack.analysis.policy.redLines.length} red lines · ${pack.analysis.policy.decisionRules.length} rules · ${pack.analysis.policy.procedures.length} steps)`
             : '';
           ctx.statusNotice = {
             kind: 'info',
             text: pickLangText(
               lang,
-              `已通过 Schema 校验并载入 Agent 知识包《${pack.title}》${policyCount}；可额外附挂原 PDF/DOCX 文件或直接发布。`,
-              `Validated Agent pack "${pack.title}". You may attach an optional original PDF/DOCX or publish immediately.`
+              `已通过 Schema 校验并载入 Agent 知识包《${pack.title}》${policyCountZh}；可额外附挂原 PDF/DOCX 文件或直接发布。`,
+              `Validated Agent pack "${pack.title}"${policyCountEn}. You may attach an optional original PDF/DOCX or publish immediately.`
             ),
           };
           ctx.rerender();
@@ -217,7 +227,7 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
         ctx.draft = null;
         ctx.statusNotice = {
           kind: 'error',
-          text: err instanceof Error ? err.message : '解析文件失败。',
+          text: localizeErrorMessage(ctx.store.getLang(), err, '解析文件失败。', 'Failed to parse file.'),
         };
       }
       ctx.rerender();
@@ -279,7 +289,10 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
     const d = ctx.draft;
     if (d.analysis.extractionWarning) {
       card.appendChild(
-        el('div', { className: 'callout-pitfall', text: d.analysis.extractionWarning })
+        el('div', {
+          className: 'callout-pitfall',
+          text: localizeDualMessage(lang, d.analysis.extractionWarning),
+        })
       );
     }
 
@@ -347,7 +360,7 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
           if (seq !== ctx.fileParseSeq) return;
           ctx.statusNotice = {
             kind: 'error',
-            text: err instanceof Error ? err.message : '附挂原件校验失败。',
+            text: localizeErrorMessage(ctx.store.getLang(), err, '附挂原件校验失败。', 'Attachment validation failed.'),
           };
         }
         ctx.rerender();
@@ -748,7 +761,7 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
         } catch (err) {
           ctx.statusNotice = {
             kind: 'error',
-            text: err instanceof Error ? err.message : '本机保存失败。',
+            text: localizeErrorMessage(ctx.store.getLang(), err, '本机保存失败。', 'Failed to save locally.'),
           };
         } finally {
           ctx.busy = false;
@@ -793,7 +806,9 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
         } else {
           ctx.statusNotice = {
             kind: 'info',
-            text: res.message || pickLangText(lang, '已保留本地零费用确定性解析，可直接发布。', 'Kept local deterministic analysis.'),
+            text: res.message
+              ? localizeDualMessage(lang, res.message)
+              : pickLangText(lang, '已保留本地零费用确定性解析，可直接发布。', 'Kept local deterministic analysis.'),
           };
         }
         ctx.rerender();
@@ -884,7 +899,7 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
         } catch (err) {
           ctx.statusNotice = {
             kind: 'error',
-            text: err instanceof Error ? err.message : '发布失败。',
+            text: localizeErrorMessage(ctx.store.getLang(), err, '发布失败。', 'Publish failed.'),
           };
         } finally {
           ctx.busy = false;

@@ -13,7 +13,7 @@ import {
   type MaterialRecord,
 } from '../../../data/materialsTypes';
 import type { LangMode } from '../../../data/types';
-import { el, pickLangText, pickUiText } from '../../dom';
+import { el, localizeDualMessage, localizeErrorMessage, pickLangText, pickUiText } from '../../dom';
 import type { CloudFormDraft, InlineEditDraft, MaterialsViewHost } from './shared';
 
 export function renderPasscodePanel(ctx: MaterialsViewHost, lang: LangMode, currentPasscode: string): HTMLElement {
@@ -223,7 +223,7 @@ export function renderCloudPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLEl
           text: pickLangText(lang, '已成功连接 Supabase 云端资料库。', 'Connected to Supabase cloud repository.'),
         };
       } else {
-        ctx.statusNotice = { kind: 'error', text: res.error };
+        ctx.statusNotice = { kind: 'error', text: localizeDualMessage(ctx.store.getLang(), res.error) };
       }
       ctx.rerender();
     });
@@ -424,7 +424,7 @@ export function renderInlineEditCard(ctx: MaterialsViewHost,
       } catch (err) {
         ctx.statusNotice = {
           kind: 'error',
-          text: err instanceof Error ? err.message : '更新失败。',
+          text: localizeErrorMessage(ctx.store.getLang(), err, '更新失败。', 'Update failed.'),
         };
       }
       ctx.rerender();

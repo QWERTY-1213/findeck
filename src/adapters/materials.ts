@@ -665,7 +665,7 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
     } catch {
       // ignore non-json error body
     }
-    return `云端请求失败 (HTTP ${res.status})`;
+    return `云端请求失败 (HTTP ${res.status}) / Cloud request failed (HTTP ${res.status})`;
   }
 
   private hydrateRecord(raw: MaterialRecord, rawTextLoaded: boolean): MaterialRecord {
@@ -766,7 +766,7 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
   ): Promise<MaterialRecord> {
     if (!this.supportsFormat(input.format)) {
       throw new Error(
-        `当前连接的云端为 v3.1 后端，暂未启用 .${input.format} 云端同步（待 Wave 1A 云端迁移上线）。请切换回本地离线模式保存与阅读。`
+        `当前连接的云端为 v3.1 后端，暂未启用 .${input.format} 云端同步（待 Wave 1A 云端迁移上线）。请切换回本地离线模式保存与阅读。 / Connected cloud backend is v3.1 and does not yet support .${input.format} sync. Save locally in offline mode instead.`
       );
     }
     const token = options?.adminToken?.trim();
@@ -866,7 +866,8 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
         ok: false,
         aiAvailable: false,
         fallback: true,
-        message: '云端 AI 深度拆解仅限作者管理口令（Admin Token）使用，当前保留本地零费用确定性解析。',
+        message:
+          '云端 AI 深度拆解仅限作者管理口令（Admin Token）使用，当前保留本地零费用确定性解析。 / Cloud AI analysis requires an Admin Token; keeping local zero-cost deterministic analysis.',
       };
     }
 
@@ -898,7 +899,7 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
           fallback: true,
           message:
             data.message ||
-            '云端未配置 AI Key，已自动降级为纯前端零费用解析（不阻塞发布）。',
+            '云端未配置 AI Key，已自动降级为纯前端零费用解析（不阻塞发布）。 / Cloud AI key is not configured; automatically fell back to zero-cost local analysis.',
         };
       }
       return {
@@ -917,8 +918,8 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
         fallback: true,
         message:
           err instanceof Error
-            ? `${err.message}（已保留本地确定性解析）`
-            : '云端 AI 请求异常，已降级保留本地解析。',
+            ? `${err.message}（已保留本地确定性解析） / ${err.message} (local deterministic analysis preserved)`
+            : '云端 AI 请求异常，已降级保留本地解析。 / Cloud AI request failed; fell back to local analysis.',
       };
     }
   }

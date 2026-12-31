@@ -53,9 +53,9 @@ export interface InlineEditDraft {
   pitfallsText: string;
 }
 
-export function formatTimestamp(ts: number): string {
+export function formatTimestamp(ts: number, lang: LangMode = 'zh'): string {
   try {
-    return new Date(ts).toLocaleString('zh-CN', {
+    return new Date(ts).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN', {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
@@ -81,9 +81,11 @@ export function getModuleTagLabel(tag: MaterialModuleTag, lang: LangMode): strin
   return `${mod.code} · ${pickLangText(lang, mod.titleZh, mod.titleEn)}`;
 }
 
-export async function downloadSamplePackFile(): Promise<void> {
-  const json = await loadSamplePolicyPackJson();
-  triggerBlobDownload(json, 'application/octet-stream', 'lab-safety-demo.findeck.json', 30_000);
+export async function downloadSamplePackFile(lang: LangMode = 'zh'): Promise<void> {
+  const json = await loadSamplePolicyPackJson(lang);
+  const fileName =
+    lang === 'en' ? 'lab-safety-demo-en.findeck.json' : 'lab-safety-demo.findeck.json';
+  triggerBlobDownload(json, 'application/octet-stream', fileName, 30_000);
 }
 
 export interface MaterialsViewHost {

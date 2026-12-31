@@ -2,7 +2,7 @@ import { renderSafeMarkdown } from '../../../core/markdown';
 import { buildStandaloneOriginalHtml, formatPrettyJson } from '../../../core/originalHtmlView';
 import type { MaterialRecord } from '../../../data/materialsTypes';
 import type { LangMode } from '../../../data/types';
-import { pickUiText, triggerBlobDownload } from '../../dom';
+import { localizeErrorMessage, pickUiText, triggerBlobDownload } from '../../dom';
 import { MAX_INLINE_HTML_PREVIEW_BYTES, type MaterialsViewHost } from './shared';
 
 export async function openOriginalInNativeFormat(ctx: MaterialsViewHost, lang: LangMode, record: MaterialRecord): Promise<void> {
@@ -43,7 +43,9 @@ export async function openOriginalInNativeFormat(ctx: MaterialsViewHost, lang: L
           return;
         }
         const payload = await ctx.store.getMaterialFileBytes(record.id);
-        if (!payload) throw new Error('未找到 PDF 原文件数据。');
+        if (!payload) {
+          throw new Error(pickUiText(lang, '未找到 PDF 原文件数据。', 'PDF original binary not found.'));
+        }
         const copy = new Uint8Array(payload.bytes.byteLength);
         copy.set(payload.bytes);
         ctx.deliverBlobToTab(lang, new Blob([copy.buffer], { type: 'application/pdf' }), preWin, frag);
@@ -75,7 +77,7 @@ export async function openOriginalInNativeFormat(ctx: MaterialsViewHost, lang: L
               import('../../../core/originalViewer'),
               import('../../../adapters/inflate'),
             ]);
-            const rendered = await renderRichPptxHtml(payload.bytes, browserInflate);
+            const rendered = await renderRichPptxHtml(payload.bytes, browserInflate, lang);
             if (rendered.html) pptxHtml = rendered.html;
           }
         }
@@ -85,6 +87,7 @@ export async function openOriginalInNativeFormat(ctx: MaterialsViewHost, lang: L
           fileName: record.fileName,
           formatLabel: 'PPTX · SLIDE DECK',
           bodyHtml,
+          lang,
         });
         ctx.deliverBlobToTab(lang, new Blob([standalone], { type: 'text/html;charset=utf-8' }), preWin);
         return;
@@ -99,7 +102,7 @@ export async function openOriginalInNativeFormat(ctx: MaterialsViewHost, lang: L
               import('../../../core/originalViewer'),
               import('../../../adapters/inflate'),
             ]);
-            const rendered = await renderRichDocxHtml(payload.bytes, browserInflate);
+            const rendered = await renderRichDocxHtml(payload.bytes, browserInflate, lang);
             if (rendered.html) docxHtml = rendered.html;
           }
         }
@@ -110,6 +113,7 @@ export async function openOriginalInNativeFormat(ctx: MaterialsViewHost, lang: L
           formatLabel: 'DOCX · WORD ORIGINAL',
           bodyHtml,
           isDocxSheet: true,
+          lang,
         });
         ctx.deliverBlobToTab(lang, new Blob([standalone], { type: 'text/html;charset=utf-8' }), preWin);
         return;
@@ -122,6 +126,7 @@ export async function openOriginalInNativeFormat(ctx: MaterialsViewHost, lang: L
         fileName: record.fileName,
         formatLabel: 'MARKDOWN ORIGINAL',
         bodyHtml: mdHtml,
+        lang,
       });
       ctx.deliverBlobToTab(lang, new Blob([standalone], { type: 'text/html;charset=utf-8' }), preWin);
     } catch (err) {
@@ -134,7 +139,7 @@ export async function openOriginalInNativeFormat(ctx: MaterialsViewHost, lang: L
       }
       ctx.statusNotice = {
         kind: 'error',
-        text: err instanceof Error ? err.message : pickUiText(lang, '打开原格式失败。', 'Failed to open original format.'),
+        text: localizeErrorMessage(lang, err, '打开原格式失败。', 'Failed to open original format.'),
       };
       ctx.rerender();
     }
@@ -143,6 +148,7 @@ export async function openOriginalInNativeFormat(ctx: MaterialsViewHost, lang: L
 
 export async function loadBinaryPreview(ctx: MaterialsViewHost, record: MaterialRecord): Promise<void> {
     const seq = ++ctx.previewSeq;
+    const lang = ctx.store.getLang();
     ctx.loadingPreviewForId = record.id;
     ctx.failedPreviewForId = null;
     ctx.failedPreviewMessage = null;
@@ -154,7 +160,11 @@ export async function loadBinaryPreview(ctx: MaterialsViewHost, record: Material
       }
       if (!payload) {
         ctx.failedPreviewForId = record.id;
-        ctx.failedPreviewMessage = '未找到原文件二进制数据。 / Original binary not found.';
+        ctx.failedPreviewMessage = pickUiText(
+          lang,
+          '未找到原文件二进制数据。',
+          'Original binary data not found.'
+        );
         return;
       }
 
@@ -180,7 +190,7 @@ export async function loadBinaryPreview(ctx: MaterialsViewHost, record: Material
           import('../../../core/originalViewer'),
           import('../../../adapters/inflate'),
         ]);
-        const rendered = await renderRichDocxHtml(payload.bytes, browserInflate);
+        const rendered = await renderRichDocxHtml(payload.bytes, browserInflate, lang);
         if (seq !== ctx.previewSeq || ctx.lastRenderedRecordId !== record.id) return;
         ctx.loadedDocxHtml = rendered.html || null;
         ctx.loadedPreviewForId = record.id;
@@ -189,7 +199,7 @@ export async function loadBinaryPreview(ctx: MaterialsViewHost, record: Material
           import('../../../core/originalViewer'),
           import('../../../adapters/inflate'),
         ]);
-        const rendered = await renderRichPptxHtml(payload.bytes, browserInflate);
+        const rendered = await renderRichPptxHtml(payload.bytes, browserInflate, lang);
         if (seq !== ctx.previewSeq || ctx.lastRenderedRecordId !== record.id) return;
         ctx.loadedPptxHtml = rendered.html || null;
         ctx.loadedPreviewForId = record.id;
@@ -203,7 +213,12 @@ export async function loadBinaryPreview(ctx: MaterialsViewHost, record: Material
         return;
       }
       ctx.failedPreviewForId = record.id;
-      ctx.failedPreviewMessage = err instanceof Error ? err.message : '载入原文件预览失败。';
+      ctx.failedPreviewMessage = localizeErrorMessage(
+        ctx.store.getLang(),
+        err,
+        '载入原文件预览失败。',
+        'Failed to load original file preview.'
+      );
     } finally {
       if (ctx.loadingPreviewForId === record.id) {
         ctx.loadingPreviewForId = null;
@@ -216,12 +231,13 @@ export async function loadBinaryPreview(ctx: MaterialsViewHost, record: Material
 
 
 export async function triggerDownload(ctx: MaterialsViewHost, record: MaterialRecord): Promise<void> {
+    const lang = ctx.store.getLang();
     try {
       const payload = await ctx.store.getMaterialFileBytes(record.id);
       if (!payload) {
         ctx.statusNotice = {
           kind: 'error',
-          text: '未找到原文件二进制数据。 / Original file blob not found.',
+          text: pickUiText(lang, '未找到原文件二进制数据。', 'Original file blob not found.'),
         };
         ctx.rerender();
         return;
@@ -230,7 +246,7 @@ export async function triggerDownload(ctx: MaterialsViewHost, record: MaterialRe
     } catch (err) {
       ctx.statusNotice = {
         kind: 'error',
-        text: err instanceof Error ? err.message : '下载原文件失败。',
+        text: localizeErrorMessage(lang, err, '下载原文件失败。', 'Failed to download original file.'),
       };
       ctx.rerender();
     }

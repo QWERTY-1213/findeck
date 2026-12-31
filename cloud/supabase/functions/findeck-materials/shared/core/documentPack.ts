@@ -826,7 +826,8 @@ export function parseFinDeckPackJson(
   if (docTypeRaw === 'policy' && !policy) {
     return {
       ok: false,
-      error: 'docType 为 "policy" 时必须提供有效的 policy 结构（redLines / decisionRules / procedures / clauses 等）。',
+      error:
+        'docType 为 "policy" 时必须提供有效的 policy 结构（redLines / decisionRules / procedures / clauses 等）。 / Policy packs require a valid policy structure (redLines, decisionRules, procedures, or clauses).',
     };
   }
 

@@ -34,6 +34,7 @@ export const KNOWLEDGE_POINTS: readonly KnowledgePoint[] = [
       },
     ],
     formula: '多边净额效应：Exposure_CCP = |Σ Net Positions against CCP| << Σ |Gross Bilateral Exposures|',
+    formulaEn: 'Multilateral Netting: Exposure_CCP = |Σ Net Positions against CCP| << Σ |Gross Bilateral Exposures|',
     pitfallZh:
       '高频考坑：① 若选项称“多边净额结算与集中头寸轧差是双边 OTC 市场的典型特征”，直接判错——这属于 CCP/交易所特征；② OTC 市场并非“规模小于场内”，恰恰相反，OTC 衍生品与 OTC 期权名义总规模远超场内。',
     pitfallEn:
@@ -73,6 +74,8 @@ export const KNOWLEDGE_POINTS: readonly KnowledgePoint[] = [
     ],
     formula:
       'Hard Hurdle: Incentive = 20% × max(Gain_above_HWM - h, 0)\nSoft Hurdle: Incentive = (Gain_above_HWM > h) ? 20% × Gain_above_HWM : 0\n亏损年度：Management Fee = 2% 照收，Incentive Fee = 0 → Net = Gross - 2%',
+    formulaEn:
+      'Hard Hurdle: Incentive = 20% × max(Gain_above_HWM - h, 0)\nSoft Hurdle: Incentive = (Gain_above_HWM > h) ? 20% × Gain_above_HWM : 0\nLoss Year: Management Fee = 2% still charged, Incentive Fee = 0 → Net = Gross - 2%',
     pitfallZh:
       '高频考坑：① 亏损年份不能收负激励费，且 2% 管理费仍照收（毛收益 -5% 时净收益为 -7%）；② 并购套利若在收购消息后反向做空 Target、做多 Acquirer，会承受交易破裂与价差倒挂双杀；③ 封闭式基金价格不会“永久等于 NAV”。',
     pitfallEn:
@@ -269,6 +272,8 @@ export const KNOWLEDGE_POINTS: readonly KnowledgePoint[] = [
     ],
     formula:
       'Parity: c + K·exp(-rT) = p + S·exp(-qT)\n若 LHS > RHS（左边贵）：卖 Call + 借入 K·exp(-rT) + 买 Put + 买入 S·exp(-qT) 份额现货，零风险锁利 LHS - RHS',
+    formulaEn:
+      'Parity: c + K·exp(-rT) = p + S·exp(-qT)\nIf LHS > RHS (Left Overpriced): Sell Call + Borrow K·exp(-rT) + Buy Put + Buy S·exp(-qT) shares → Riskless Profit = LHS - RHS',
     pitfallZh:
       '高频考坑：① BSM 与 Put-Call Parity 均采用风险中性定价，完全不需要“股票预期收益率 μ”；② 记住“红利增加反而降低美式看跌提前行权意愿”；③ 构造平价套利永远坚持“卖贵买便宜”。',
     pitfallEn:
@@ -308,6 +313,8 @@ export const KNOWLEDGE_POINTS: readonly KnowledgePoint[] = [
     ],
     formula:
       'BSM Call = S·e^(-qT)·Φ(d1) - K·e^(-rT)·Φ(d2)\nPut-Call Delta Link: Δ_call - Δ_put = e^(-qT)  (无股息时 Δ_call - Δ_put = 1)',
+    formulaEn:
+      'BSM Call = S·e^(-qT)·Φ(d1) - K·e^(-rT)·Φ(d2)\nPut-Call Delta Link: Δ_call - Δ_put = e^(-qT)  (When q = 0: Δ_call - Δ_put = 1)',
     pitfallZh:
       '高频考坑：① 若选项说“所有期权多头 Vega 永远为正”，立刻想到敲出障碍期权（Knock-out）的负 Vega 反例；② Short Straddle 盈利封顶、上行亏损无限；③ 篮子资产相关性上升放大组合波动率，从而推高篮子期权价格。',
     pitfallEn:
@@ -466,6 +473,8 @@ export const KNOWLEDGE_POINTS: readonly KnowledgePoint[] = [
     ],
     formula:
       '终止净额结算 (Close-out Netting): Single Net Claim = Σ(Positive MTM Contracts) - Σ(Negative MTM Contracts)\n防范三层闭环：Exchange Look-Through + Corporate Grade/Liquidity Match + Regulatory TR Oversight',
+    formulaEn:
+      'Close-out Netting: Single Net Claim = Σ(Positive MTM Contracts) - Σ(Negative MTM Contracts)\n3-Layer Safeguard: Exchange Look-Through + Corporate Grade/Liquidity Match + Regulatory TR Oversight',
     pitfallZh:
       '高频考坑：① 案例大题严禁脱离事实空背口号！必须点出“高冰镍/镍铁不符 LME 电解镍交割标准”、“OTC 隐性分散空头”与“极端追保流动性枯竭”；② 涉事企业初衷为套期保值而非纯高频套利；③ 《期货和衍生品法》核心亮点之一是确认终止净额结算不受破产挑拣履行侵害。',
     pitfallEn:

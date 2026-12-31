@@ -23,7 +23,7 @@ import type {
   SubmissionRecordAdmin,
   SubmissionStatusPublic,
 } from '../../data/submissionsTypes';
-import { clearEl, el, pickLangText, pickUiText } from '../dom';
+import { clearEl, el, localizeDualMessage, pickLangText, pickUiText } from '../dom';
 import type { AppStore } from '../store';
 import {
   handleBatchZipDownload as runBatchZipDownload,
@@ -105,12 +105,22 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
   keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
   constructor(readonly store: AppStore) {
+    let lastLang = this.store.getLang();
     this.store.subscribe(() => {
       if (
         this.mode === 'admin-inbox' &&
         (!this.store.isAdminVerified() || !this.store.isInboxEnabled())
       ) {
         this.close();
+        return;
+      }
+      const nextLang = this.store.getLang();
+      if (nextLang !== lastLang) {
+        lastLang = nextLang;
+        this.notice = null;
+        if (this.isOpen()) {
+          this.render();
+        }
       }
     });
   }
@@ -433,7 +443,8 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
   }
 
   formatError(err: unknown): string {
-    const isEn = this.store.getLang() === 'en';
+    const lang = this.store.getLang();
+    const isEn = lang === 'en';
     if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: string }).code === 'string') {
       return describeSubmissionErrorCode((err as { code: string }).code, isEn);
     }
@@ -442,7 +453,7 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
     if (codeMatch) {
       return describeSubmissionErrorCode(codeMatch[1], isEn);
     }
-    return describeSubmissionErrorCode(msg, isEn);
+    return localizeDualMessage(lang, describeSubmissionErrorCode(msg, isEn));
   }
 
   render(): void {

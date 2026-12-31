@@ -1315,7 +1315,9 @@ export async function resolveVerifiedOoxmlMainPart(
     const expectedCt = expectedKind === 'docx' ? DOCX_MAIN_CT : PPTX_MAIN_CT;
     candidatePath = await resolveFromContentTypes(zip, expectedCt, inflate);
     if (candidatePath && !zip.entries.has(candidatePath)) {
-      throw new Error(`[Content_Types].xml 指向的主部件不存在：${candidatePath}。`);
+      throw new Error(
+        `[Content_Types].xml 指向的主部件不存在：${candidatePath}。 / Main part referenced by [Content_Types].xml is missing: ${candidatePath}.`
+      );
     }
   }
 
@@ -1352,7 +1354,7 @@ export async function resolveVerifiedOoxmlMainPart(
 
   const mainBytes = await zip.extractEntry(candidatePath, MAX_SINGLE_EXTRACTED_ENTRY_BYTES, inflate);
   if (!mainBytes) {
-    throw new Error(`无法读取主部件：${candidatePath}。`);
+    throw new Error(`无法读取主部件：${candidatePath}。 / Failed to extract main part: ${candidatePath}.`);
   }
   const xmlText = decodeUtf8Strict(mainBytes, true);
   const root = parseBoundedXml(xmlText);
@@ -1410,7 +1412,7 @@ export function inspectLegacyOfficeBinary(bytes: Uint8Array): LegacyBinaryInspec
       kind: 'spoofed_ooxml_zip',
       code: 'ERR_LEGACY_FORMAT_MISMATCH',
       message:
-        'ERR_LEGACY_FORMAT_MISMATCH: 该文件实际是新版 ZIP/OOXML 格式（.docx / .pptx），只是后缀被改成了旧版 .doc / .ppt。请将后缀改回 .docx 或 .pptx 后重新导入以解锁完整解析。',
+        'ERR_LEGACY_FORMAT_MISMATCH: 该文件实际是新版 ZIP/OOXML 格式（.docx / .pptx），只是后缀被改成了旧版 .doc / .ppt。请将后缀改回 .docx 或 .pptx 后重新导入以解锁完整解析。 / ERR_LEGACY_FORMAT_MISMATCH: This file is actually modern ZIP/OOXML (.docx/.pptx) renamed to .doc/.ppt. Rename the extension back to .docx or .pptx and re-import.',
     };
   }
 
@@ -1424,7 +1426,7 @@ export function inspectLegacyOfficeBinary(bytes: Uint8Array): LegacyBinaryInspec
       kind: 'spoofed_rtf',
       code: 'ERR_LEGACY_FORMAT_MISMATCH',
       message:
-        'ERR_LEGACY_FORMAT_MISMATCH: 检测到该 .doc 实际是旧系统导出的 RTF 富文本格式，并非标准 Word 二进制（OLE2）。请用 WPS / Office 另存为 .docx 后再导入。',
+        'ERR_LEGACY_FORMAT_MISMATCH: 检测到该 .doc 实际是旧系统导出的 RTF 富文本格式，并非标准 Word 二进制（OLE2）。请用 WPS / Office 另存为 .docx 后再导入。 / ERR_LEGACY_FORMAT_MISMATCH: This .doc file is actually RTF text rather than legacy Word OLE2 binary. Save it as .docx in Office/WPS and re-import.',
     };
   }
 
@@ -1441,7 +1443,7 @@ export function inspectLegacyOfficeBinary(bytes: Uint8Array): LegacyBinaryInspec
       kind: 'spoofed_html',
       code: 'ERR_LEGACY_FORMAT_MISMATCH',
       message:
-        'ERR_LEGACY_FORMAT_MISMATCH: 检测到该 .doc/.ppt 实际是旧教务/办公系统导出的 HTML/MHTML 文件（非标准 OLE2 二进制）。为防安全风险已拒绝按旧版二进制归档，请用 Office/WPS 另存为 .docx，或将后缀改为 .html 后走零脚本安全沙盒导入。',
+        'ERR_LEGACY_FORMAT_MISMATCH: 检测到该 .doc/.ppt 实际是旧教务/办公系统导出的 HTML/MHTML 文件（非标准 OLE2 二进制）。为防安全风险已拒绝按旧版二进制归档，请用 Office/WPS 另存为 .docx，或将后缀改为 .html 后走零脚本安全沙盒导入。 / ERR_LEGACY_FORMAT_MISMATCH: This .doc/.ppt is actually an HTML/MHTML export rather than legacy OLE2 binary. Save as .docx in Office/WPS or rename to .html for sandboxed import.',
     };
   }
 
@@ -1449,6 +1451,6 @@ export function inspectLegacyOfficeBinary(bytes: Uint8Array): LegacyBinaryInspec
     kind: 'unknown_binary',
     code: 'ERR_LEGACY_FORMAT_MISMATCH',
     message:
-      'ERR_LEGACY_FORMAT_MISMATCH: 文件头不符合标准旧版 Office 复合文档（OLE2 CFB v3/v4）结构，已拒绝导入。请确认原文件未损坏，或使用 Office/WPS 另存为 .docx / .pptx / .pdf 后重传。',
+      'ERR_LEGACY_FORMAT_MISMATCH: 文件头不符合标准旧版 Office 复合文档（OLE2 CFB v3/v4）结构，已拒绝导入。请确认原文件未损坏，或使用 Office/WPS 另存为 .docx / .pptx / .pdf 后重传。 / ERR_LEGACY_FORMAT_MISMATCH: File header does not match legacy Office OLE2 binary format. Verify the file is intact or save as .docx/.pptx/.pdf and re-import.',
   };
 }
