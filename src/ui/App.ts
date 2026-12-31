@@ -2,26 +2,35 @@ import {
   buildCatalogTreeOverview,
   type HubCatalogFilter,
 } from '../core/catalog';
-import { computeQuizAnalytics } from '../core/quiz';
-import { searchCurriculum, searchMaterials } from '../core/search';
-import { parseSubmitSlugFromQuery } from '../core/submissionProtocol';
 import { buildSessionQueue } from '../core/sm2';
-import { SAMPLE_FINDECK_POLICY_PACK_JSON } from '../data/builtinPolicyGuide';
-import { FLASHCARDS } from '../data/flashcards';
-import { KNOWLEDGE_POINTS } from '../data/knowledgePoints';
+import {
+  BUILTIN_FLASHCARD_COUNT,
+  BUILTIN_FLASHCARD_INDEX,
+  BUILTIN_KP_COUNT,
+  BUILTIN_POLICY_GUIDE_ID,
+  BUILTIN_QUIZ_COUNT,
+  getLoadedBuiltinCurriculum,
+  loadBuiltinCurriculum,
+  loadSamplePolicyPackJson,
+} from '../data/builtinCatalogIndex';
 import type { CatalogSectionId } from '../data/materialsTypes';
-import { QUIZZES } from '../data/quizzes';
 import type { LangMode } from '../data/types';
-import { clearEl, el, pickLangText, pickUiText, svgEl } from './dom';
+import {
+  clearEl,
+  createChevronSvg,
+  el,
+  pickLangText,
+  pickUiText,
+  triggerBlobDownload,
+} from './dom';
 import type { AppStore, WorkspaceTab } from './store';
-import { renderMasteryRingSvg } from './svgCharts';
-import { FlashcardsView } from './views/FlashcardsView';
+import type { FlashcardsView } from './views/FlashcardsView';
 import { HubView } from './views/HubView';
-import { MaterialsView } from './views/MaterialsView';
-import { NotesView } from './views/NotesView';
-import { QuizView } from './views/QuizView';
-import { SubmissionsPanel } from './views/SubmissionsPanel';
-import { ToolsView } from './views/ToolsView';
+import type { MaterialsView } from './views/MaterialsView';
+import type { NotesView } from './views/NotesView';
+import type { QuizView } from './views/QuizView';
+import type { SubmissionsPanel } from './views/SubmissionsPanel';
+import type { ToolsView } from './views/ToolsView';
 
 interface TabMeta {
   key: WorkspaceTab;
@@ -41,45 +50,23 @@ const TABS: readonly TabMeta[] = [
   { key: 'materials', zh: '文档与规章', en: 'Docs & Policy', shortZh: '文档', shortEn: 'Docs', group: 'docs' },
 ];
 
-function createChevronSvg(expanded: boolean): SVGSVGElement {
-  const svg = svgEl('svg', {
-    class: `chevron-icon${expanded ? ' is-open' : ''}`,
-    viewBox: '0 0 12 12',
-    width: 11,
-    height: 11,
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': 1.7,
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-    'aria-hidden': 'true',
-  });
-  svg.appendChild(svgEl('polyline', { points: '4 2.5 8 6 4 9.5' }));
-  return svg;
+async function downloadSamplePack(): Promise<void> {
+  const json = await loadSamplePolicyPackJson();
+  triggerBlobDownload(json, 'application/octet-stream', 'lab-safety-demo.findeck.json', 30_000);
 }
 
-function downloadSamplePack(): void {
-  const blob = new Blob([SAMPLE_FINDECK_POLICY_PACK_JSON], {
-    type: 'application/octet-stream',
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'lab-safety-demo.findeck.json';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-}
+type LazyStageTab = Exclude<WorkspaceTab, 'hub'>;
 
 export class FinDeckApp {
   private readonly hubView: HubView;
-  private readonly notesView: NotesView;
-  private readonly cardsView: FlashcardsView;
-  private readonly quizView: QuizView;
-  private readonly toolsView: ToolsView;
-  private readonly materialsView: MaterialsView;
-  private readonly submissionsPanel: SubmissionsPanel;
+  private notesView: NotesView | null = null;
+  private cardsView: FlashcardsView | null = null;
+  private quizView: QuizView | null = null;
+  private toolsView: ToolsView | null = null;
+  private materialsView: MaterialsView | null = null;
+  private submissionsPanel: SubmissionsPanel | null = null;
+  private searchMod: typeof import('../core/search') | null = null;
+  private renderMasteryRingFn: typeof import('./svgCharts').renderMasteryRingSvg | null = null;
 
   private sidebarEl!: HTMLElement;
   private mobileHeaderEl!: HTMLElement;
@@ -90,63 +77,247 @@ export class FinDeckApp {
   private stageEl!: HTMLElement;
   private mobileBottomNavEl!: HTMLElement;
   private mobileHeaderObserver: ResizeObserver | null = null;
+  private desktopMediaQuery: MediaQueryList | null = null;
+  private lastMobileHeaderH = 49;
   private collapsedSidebarSections = new Set<string>();
   private lastChromeKey = '';
   private lastStageKey = '';
   private lastActiveTab: WorkspaceTab | null = null;
+  private stageLoadSeq = 0;
+  private modalLoadSeq = 0;
+  private searchLoadSeq = 0;
+  private prefetchedTabs = new Set<string>();
 
   constructor(
     private readonly root: HTMLElement,
     private readonly store: AppStore
   ) {
     this.hubView = new HubView(store);
-    this.notesView = new NotesView(store);
-    this.cardsView = new FlashcardsView(store);
-    this.quizView = new QuizView(store);
-    this.toolsView = new ToolsView(store);
-    this.materialsView = new MaterialsView(store);
-    this.submissionsPanel = new SubmissionsPanel(store);
   }
 
-  mount(): void {
-    this.buildShell();
-    this.bindGlobalShortcuts();
-    this.store.onSubmissionsDialogRequest((req) => {
+  private prefetchTab(tab: WorkspaceTab): void {
+    if (tab === 'hub' || this.prefetchedTabs.has(tab)) return;
+    this.prefetchedTabs.add(tab);
+    if (tab === 'notes') void import('./views/NotesView');
+    else if (tab === 'cards') void import('./views/FlashcardsView');
+    else if (tab === 'quiz') void import('./views/QuizView');
+    else if (tab === 'tools') void import('./views/ToolsView');
+    else if (tab === 'materials') {
+      void import('./views/MaterialsView');
+      void this.store.ensureFullPolicyGuideLoaded();
+    }
+  }
+
+  private async ensureViewForTab(tab: LazyStageTab): Promise<{ render(container: HTMLElement): void }> {
+    if (tab === 'notes') {
+      if (!this.notesView) {
+        const m = await import('./views/NotesView');
+        this.notesView = new m.NotesView(this.store);
+      }
+      return this.notesView;
+    }
+    if (tab === 'cards') {
+      if (!this.cardsView) {
+        const m = await import('./views/FlashcardsView');
+        this.cardsView = new m.FlashcardsView(this.store);
+      }
+      return this.cardsView;
+    }
+    if (tab === 'quiz') {
+      if (!this.quizView) {
+        const m = await import('./views/QuizView');
+        this.quizView = new m.QuizView(this.store);
+      }
+      return this.quizView;
+    }
+    if (tab === 'tools') {
+      if (!this.toolsView) {
+        const m = await import('./views/ToolsView');
+        this.toolsView = new m.ToolsView(this.store);
+      }
+      return this.toolsView;
+    }
+    const needPolicyGuide =
+      !this.store.getUi().selectedMaterialId ||
+      this.store.getUi().selectedMaterialId === BUILTIN_POLICY_GUIDE_ID;
+    if (!this.materialsView) {
+      const [m] = await Promise.all([
+        import('./views/MaterialsView'),
+        needPolicyGuide
+          ? this.store.ensureFullPolicyGuideLoaded().catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
+      this.materialsView = new m.MaterialsView(this.store);
+    } else if (needPolicyGuide) {
+      await this.store.ensureFullPolicyGuideLoaded().catch(() => undefined);
+    }
+    return this.materialsView;
+  }
+
+  private async openSubmissionsModal(req: { mode: 'submit' | 'admin-inbox'; slug?: string }): Promise<void> {
+    const seq = ++this.modalLoadSeq;
+    try {
+      const [mod] = await Promise.all([
+        import('./views/SubmissionsPanel'),
+        this.store.ensureSubmissionsRepo(),
+      ]);
+      if (seq !== this.modalLoadSeq) return;
+      if (!this.submissionsPanel) {
+        this.submissionsPanel = new mod.SubmissionsPanel(this.store);
+      }
       if (req.mode === 'admin-inbox') {
         this.submissionsPanel.openAdminInbox();
       } else {
         this.submissionsPanel.openSubmit(req.slug);
       }
-    });
-    this.store.subscribe(() => this.render());
-    this.render();
-    this.observeMobileHeaderHeight();
-    void this.store.ensureMaterialsLoaded();
-
-    const submitSlug = parseSubmitSlugFromQuery(window.location.search);
-    if (submitSlug) {
-      this.submissionsPanel.openSubmit(submitSlug);
+    } catch (err) {
+      if (seq !== this.modalLoadSeq) return;
+      this.renderChunkErrorBanner(err, () => void this.openSubmissionsModal(req));
     }
   }
 
-  private syncMobileHeaderHeight(): void {
-    const h = Math.round(this.mobileHeaderEl.getBoundingClientRect().height);
-    if (h > 0) {
-      document.documentElement.style.setProperty('--mobile-header-h', `${h}px`);
+  private renderChunkErrorBanner(err: unknown, onRetry: () => void): void {
+    const lang = this.store.getLang();
+    const banner = el('div', {
+      className: 'error-banner chunk-error-banner',
+      attrs: { role: 'alert', 'data-chunk-error': 'true' },
+    });
+    const detail = err instanceof Error ? err.message : '';
+    const isDeployMismatch = /dynamically imported module|Failed to fetch|Loading chunk/i.test(detail);
+    banner.appendChild(
+      el('p', {
+        text: isDeployMismatch
+          ? pickUiText(
+              lang,
+              '模块加载失败（可能网络中断或站点刚更新发版）。请重试或刷新页面加载最新版本。',
+              'Module failed to load (network error or new deployment). Retry or reload for the latest version.'
+            )
+          : pickUiText(lang, `视图模块加载失败：${detail}`, `Failed to load view module: ${detail}`),
+      })
+    );
+    const acts = el('div', { className: 'kp-actions' });
+    const retryBtn = el('button', {
+      className: 'btn btn-sm btn-primary',
+      text: pickUiText(lang, '重试加载', 'Retry'),
+      attrs: { type: 'button', 'data-action': 'retry-chunk-load' },
+    });
+    retryBtn.addEventListener('click', () => onRetry());
+    const reloadBtn = el('button', {
+      className: 'btn btn-sm',
+      text: pickUiText(lang, '刷新页面', 'Reload Page'),
+      attrs: { type: 'button', 'data-action': 'reload-page' },
+    });
+    reloadBtn.addEventListener('click', () => window.location.reload());
+    acts.appendChild(retryBtn);
+    acts.appendChild(reloadBtn);
+    banner.appendChild(acts);
+    clearEl(this.stageEl);
+    this.stageEl.appendChild(banner);
+  }
+
+  mount(): void {
+    this.buildShell();
+    this.bindGlobalShortcuts();
+    window.addEventListener('vite:preloadError', (ev) => {
+      ev.preventDefault();
+      this.renderChunkErrorBanner(
+        new Error('Failed to fetch dynamically imported module'),
+        () => {
+          this.lastStageKey = '';
+          this.render();
+        }
+      );
+    });
+    this.store.onSubmissionsDialogRequest((req) => {
+      void this.openSubmissionsModal(req);
+    });
+    this.store.subscribe(() => this.render());
+    if (typeof window.matchMedia === 'function') {
+      this.desktopMediaQuery = window.matchMedia('(min-width: 960px)');
+      const onViewportChange = () => {
+        this.lastChromeKey = '';
+        this.render();
+      };
+      if (typeof this.desktopMediaQuery.addEventListener === 'function') {
+        this.desktopMediaQuery.addEventListener('change', onViewportChange);
+      } else if (typeof this.desktopMediaQuery.addListener === 'function') {
+        this.desktopMediaQuery.addListener(onViewportChange);
+      }
+    }
+    this.render();
+    this.observeMobileHeaderHeight();
+    // Zero-chunk startup probe:
+    // - If cloud config or saved-materials hint exists, hydrate right after first paint.
+    // - Else probe native indexedDB.databases() (zero JS chunks, ~1ms) so returning users
+    //   with legacy IndexedDB data hydrate immediately while clean cold visits load 0 extra chunks.
+    const scheduleBgHydration = () => {
+      if (this.store.hasCloudOrSavedMaterialsHint()) {
+        window.requestAnimationFrame(() => {
+          void this.store.ensureMaterialsLoaded(true);
+        });
+        return;
+      }
+      if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+        void indexedDB
+          .databases()
+          .then((dbs) => {
+            if (dbs.some((d) => d.name === 'findeck_materials_db_v1')) {
+              void this.store.ensureMaterialsLoaded(true);
+            }
+          })
+          .catch(() => {
+            // Restricted privacy context where databases() throws: treat uncertainty safely
+            window.setTimeout(() => {
+              void this.store.ensureMaterialsLoaded(true);
+            }, 2500);
+          });
+        return;
+      }
+      window.setTimeout(() => {
+        void this.store.ensureMaterialsLoaded(true);
+      }, 2500);
+    };
+    if (document.readyState === 'complete') {
+      scheduleBgHydration();
+    } else {
+      window.addEventListener('load', scheduleBgHydration, { once: true });
+    }
+
+    if (window.location.search.includes('submit=')) {
+      void import('../core/submissionProtocol').then((mod) => {
+        const submitSlug = mod.parseSubmitSlugFromQuery(window.location.search);
+        if (submitSlug) {
+          void this.openSubmissionsModal({ mode: 'submit', slug: submitSlug });
+        }
+      });
     }
   }
 
   private observeMobileHeaderHeight(): void {
-    this.syncMobileHeaderHeight();
     if (typeof ResizeObserver !== 'undefined') {
       this.mobileHeaderObserver?.disconnect();
-      this.mobileHeaderObserver = new ResizeObserver(() => this.syncMobileHeaderHeight());
+      this.mobileHeaderObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        const rawH = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height ?? 0;
+        const h = Math.round(rawH);
+        if (h > 0 && Math.abs(h - this.lastMobileHeaderH) > 1) {
+          this.lastMobileHeaderH = h;
+          document.documentElement.style.setProperty('--mobile-header-h', `${h}px`);
+        }
+      });
       this.mobileHeaderObserver.observe(this.mobileHeaderEl);
     }
   }
 
   private buildShell(): void {
     clearEl(this.root);
+
+    const skipLink = el('a', {
+      className: 'skip-link',
+      text: '跳到主内容',
+      attrs: { href: '#main-stage' },
+    });
+    this.root.appendChild(skipLink);
 
     const shell = el('div', { className: 'app-shell' });
     this.sidebarEl = el('aside', {
@@ -174,6 +345,7 @@ export class FinDeckApp {
       this.store.setSearchQuery(this.searchInputEl.value);
     });
     this.searchInputEl.addEventListener('focus', () => {
+      void this.ensureGlobalSearchReady();
       if (this.searchInputEl.value.trim()) {
         this.searchDropdownEl.hidden = false;
       }
@@ -275,19 +447,19 @@ export class FinDeckApp {
   private getTabCounts(): Record<WorkspaceTab, string> {
     const progress = this.store.getProgress();
     const dueCount = buildSessionQueue(
-      FLASHCARDS,
+      BUILTIN_FLASHCARD_INDEX,
       progress.cards,
       'all',
       'due',
       Date.now()
     ).length;
-    const quizStats = computeQuizAnalytics(QUIZZES, progress.quizAnswers);
+    const quizAnswered = Object.keys(progress.quizAnswers).length;
     const matCount = this.store.getMaterialsState().items.length;
     return {
       hub: String(1 + matCount),
-      notes: String(KNOWLEDGE_POINTS.length),
-      cards: `${dueCount}/${FLASHCARDS.length}`,
-      quiz: `${quizStats.answered}/${quizStats.total}`,
+      notes: String(BUILTIN_KP_COUNT),
+      cards: `${dueCount}/${BUILTIN_FLASHCARD_COUNT}`,
+      quiz: `${quizAnswered}/${BUILTIN_QUIZ_COUNT}`,
       tools: '5',
       materials: String(matCount),
     };
@@ -330,15 +502,18 @@ export class FinDeckApp {
       : theme === 'light'
         ? `☾ ${pickUiText(lang, '夜间', 'Dark')}`
         : `☀ ${pickUiText(lang, '日间', 'Light')}`;
+    const attrs: Record<string, string> = {
+      type: 'button',
+      'data-action': 'toggle-theme',
+      title: pickUiText(lang, '切换深浅主题', 'Toggle theme'),
+    };
+    if (iconOnly) {
+      attrs['aria-label'] = pickUiText(lang, '切换深浅主题', 'Toggle theme');
+    }
     const btn = el('button', {
       className: iconOnly ? 'btn btn-sm theme-icon-btn' : 'btn btn-sm',
       text: label,
-      attrs: {
-        type: 'button',
-        'data-action': 'toggle-theme',
-        'aria-label': pickUiText(lang, '切换深浅主题', 'Toggle theme'),
-        title: pickUiText(lang, '切换深浅主题', 'Toggle theme'),
-      },
+      attrs,
     });
     btn.addEventListener('click', () => this.store.toggleTheme());
     return btn;
@@ -365,7 +540,7 @@ export class FinDeckApp {
     const brand = el('div', { className: 'sidebar-brand' });
     const brandBtn = el('button', {
       className: 'sidebar-brand-btn',
-      attrs: { type: 'button', 'aria-label': pickUiText(lang, '返回资料架', 'Return to Library') },
+      attrs: { type: 'button', title: pickUiText(lang, '返回资料架', 'Return to Library') },
     });
     brandBtn.appendChild(el('span', { className: 'masthead-title-text', text: 'FinDeck' }));
     brandBtn.appendChild(el('span', { className: 'masthead-ver mono', text: '3.3' }));
@@ -416,7 +591,9 @@ export class FinDeckApp {
       text: pickUiText(lang, '示例包', 'Sample'),
       attrs: { type: 'button', 'data-action': 'hub-download-sample' },
     });
-    sampleLink.addEventListener('click', () => downloadSamplePack());
+    sampleLink.addEventListener('click', () => {
+      void downloadSamplePack();
+    });
     utilRow.appendChild(sampleLink);
     controls.appendChild(utilRow);
 
@@ -606,18 +783,29 @@ export class FinDeckApp {
     const cardStates = Object.values(progress.cards);
     const masteredCards = cardStates.filter((c) => c.status === 'mastered').length;
     const learningCards = cardStates.filter((c) => c.status === 'learning').length;
-    const quizStats = computeQuizAnalytics(QUIZZES, progress.quizAnswers);
+    const quizAnswered = Object.keys(progress.quizAnswers).length;
+    const quizCorrect = Math.max(0, quizAnswered - progress.wrongQuizIds.length);
 
     const masteryCard = el('div', { className: 'sidebar-card mastery-widget' });
-    masteryCard.appendChild(
-      renderMasteryRingSvg({
-        masteredCards,
-        learningCards,
-        totalCards: FLASHCARDS.length,
-        quizCorrect: quizStats.correct,
-        quizTotal: quizStats.total,
-      })
-    );
+    const ringHost = el('div', { className: 'mastery-ring-slot' });
+    const ringData = {
+      masteredCards,
+      learningCards,
+      totalCards: BUILTIN_FLASHCARD_COUNT,
+      quizCorrect,
+      quizTotal: BUILTIN_QUIZ_COUNT,
+    };
+    if (this.renderMasteryRingFn) {
+      ringHost.appendChild(this.renderMasteryRingFn(ringData));
+    } else {
+      void import('./svgCharts').then((m) => {
+        this.renderMasteryRingFn = m.renderMasteryRingSvg;
+        if (ringHost.isConnected && ringHost.childElementCount === 0) {
+          ringHost.appendChild(m.renderMasteryRingSvg(ringData));
+        }
+      });
+    }
+    masteryCard.appendChild(ringHost);
     const stats = el('div', { className: 'mastery-stats' });
     stats.appendChild(
       el('strong', {
@@ -629,8 +817,8 @@ export class FinDeckApp {
         className: 'mono',
         text: pickUiText(
           lang,
-          `闪卡 ${masteredCards}/${FLASHCARDS.length}`,
-          `Cards ${masteredCards}/${FLASHCARDS.length}`
+          `闪卡 ${masteredCards}/${BUILTIN_FLASHCARD_COUNT}`,
+          `Cards ${masteredCards}/${BUILTIN_FLASHCARD_COUNT}`
         ),
       })
     );
@@ -639,8 +827,8 @@ export class FinDeckApp {
         className: 'mono',
         text: pickUiText(
           lang,
-          `测验 ${quizStats.correct}/${quizStats.total}`,
-          `Quiz ${quizStats.correct}/${quizStats.total}`
+          `测验 ${quizCorrect}/${BUILTIN_QUIZ_COUNT}`,
+          `Quiz ${quizCorrect}/${BUILTIN_QUIZ_COUNT}`
         ),
       })
     );
@@ -668,6 +856,7 @@ export class FinDeckApp {
       });
       btn.appendChild(el('span', { text: pickUiText(lang, tab.zh, tab.en) }));
       btn.appendChild(el('span', { className: 'tab-count-pill', text: counts[tab.key] }));
+      btn.addEventListener('pointerenter', () => this.prefetchTab(tab.key), { passive: true });
       btn.addEventListener('click', () => this.store.setTab(tab.key));
       nav.appendChild(btn);
     };
@@ -824,7 +1013,7 @@ export class FinDeckApp {
     const top = el('div', { className: 'mobile-header-top' });
     const brandBtn = el('button', {
       className: 'mobile-brand-btn',
-      attrs: { type: 'button', 'aria-label': pickUiText(lang, '返回资料架', 'Return to Library') },
+      attrs: { type: 'button', title: pickUiText(lang, '返回资料架', 'Return to Library') },
     });
     brandBtn.appendChild(el('span', { className: 'mobile-brand-word', text: 'FinDeck' }));
     brandBtn.appendChild(el('span', { className: 'masthead-ver mono', text: '3.3' }));
@@ -883,8 +1072,31 @@ export class FinDeckApp {
           text: lang === 'en' ? tab.en : tab.zh,
         })
       );
+      btn.addEventListener('pointerenter', () => this.prefetchTab(tab.key), { passive: true });
       btn.addEventListener('click', () => this.store.setTab(tab.key));
       this.mobileBottomNavEl.appendChild(btn);
+    }
+  }
+
+  private async ensureGlobalSearchReady(): Promise<void> {
+    if (this.searchMod && getLoadedBuiltinCurriculum()) return;
+    const seq = ++this.searchLoadSeq;
+    try {
+      const [mod] = await Promise.all([
+        import('../core/search'),
+        loadBuiltinCurriculum(),
+        this.store.ensureFullPolicyGuideLoaded(),
+        this.store.ensureMaterialsLoaded(true),
+      ]);
+      this.searchMod = mod;
+      if (seq === this.searchLoadSeq) {
+        const ui = this.store.getUi();
+        if (ui.activeTab !== 'hub' && ui.searchQuery.trim()) {
+          this.renderSearchDropdown(this.store.getLang(), ui.searchQuery);
+        }
+      }
+    } catch {
+      // ignore transient search preload failure; renderSearchDropdown displays fallback
     }
   }
 
@@ -905,12 +1117,28 @@ export class FinDeckApp {
     }
 
     this.searchDropdownEl.hidden = false;
-    const hits = searchCurriculum(query, {
-      knowledgePoints: KNOWLEDGE_POINTS,
-      flashcards: FLASHCARDS,
-      quizzes: QUIZZES,
+    const corpus = getLoadedBuiltinCurriculum();
+    if (!this.searchMod || !corpus) {
+      this.searchDropdownEl.appendChild(
+        el('div', {
+          className: 'search-hit-meta',
+          text: pickUiText(lang, '正在载入全库索引…', 'Loading library index…'),
+        })
+      );
+      void this.ensureGlobalSearchReady();
+      return;
+    }
+
+    const hits = this.searchMod.searchCurriculum(query, {
+      knowledgePoints: corpus.knowledgePoints,
+      flashcards: corpus.flashcards,
+      quizzes: corpus.quizzes,
     });
-    const materialHits = searchMaterials(query, this.store.getMaterialsState().items, lang);
+    const materialHits = this.searchMod.searchMaterials(
+      query,
+      this.store.getMaterialsState().items,
+      lang
+    );
 
     const totalHits =
       hits.knowledgePoints.length +
@@ -1075,7 +1303,12 @@ export class FinDeckApp {
       this.renderSearchDropdown(lang, ui.searchQuery);
     }
 
+    const isDesktop =
+      this.desktopMediaQuery?.matches ??
+      (typeof window !== 'undefined' ? window.innerWidth >= 960 : true);
+
     const chromeKey = JSON.stringify([
+      isDesktop,
       ui.activeTab,
       ui.hubDomainFilter,
       ui.hubGroupFilter,
@@ -1086,9 +1319,15 @@ export class FinDeckApp {
     ]);
     if (chromeKey !== this.lastChromeKey) {
       this.lastChromeKey = chromeKey;
-      const counts = this.getTabCounts();
-      this.renderSidebar(lang, ui.activeTab, counts);
-      this.renderMobileChrome(lang, ui.activeTab);
+      if (isDesktop) {
+        clearEl(this.mobileHeaderEl);
+        clearEl(this.mobileBottomNavEl);
+        const counts = this.getTabCounts();
+        this.renderSidebar(lang, ui.activeTab, counts);
+      } else {
+        clearEl(this.sidebarEl);
+        this.renderMobileChrome(lang, ui.activeTab);
+      }
       this.renderBreadcrumb(lang, ui.activeTab);
     }
 
@@ -1122,24 +1361,61 @@ export class FinDeckApp {
     this.lastActiveTab = ui.activeTab;
 
     if (ui.activeTab !== 'materials') {
-      this.materialsView.dispose();
+      this.materialsView?.dispose();
     }
     if (ui.activeTab !== 'notes') {
-      this.notesView.dispose();
+      this.notesView?.dispose();
     }
 
     if (ui.activeTab === 'hub') {
+      this.stageLoadSeq += 1;
       this.hubView.render(this.stageEl);
-    } else if (ui.activeTab === 'notes') {
-      this.notesView.render(this.stageEl);
-    } else if (ui.activeTab === 'cards') {
-      this.cardsView.render(this.stageEl);
-    } else if (ui.activeTab === 'quiz') {
-      this.quizView.render(this.stageEl);
-    } else if (ui.activeTab === 'materials') {
-      this.materialsView.render(this.stageEl);
     } else {
-      this.toolsView.render(this.stageEl);
+      const targetTab: LazyStageTab = ui.activeTab;
+      const syncView =
+        targetTab === 'notes'
+          ? this.notesView
+          : targetTab === 'cards'
+            ? this.cardsView
+            : targetTab === 'quiz'
+              ? this.quizView
+              : targetTab === 'materials'
+                ? this.materialsView
+                : this.toolsView;
+
+      const isBuiltinSelected =
+        !ui.selectedMaterialId || ui.selectedMaterialId === BUILTIN_POLICY_GUIDE_ID;
+      if (
+        syncView &&
+        (targetTab !== 'materials' ||
+          !isBuiltinSelected ||
+          this.store.getAllCatalogMaterials()[0]?.rawTextLoaded !== false)
+      ) {
+        this.stageLoadSeq += 1;
+        syncView.render(this.stageEl);
+      } else {
+        const seq = ++this.stageLoadSeq;
+        clearEl(this.stageEl);
+        this.stageEl.appendChild(
+          el('div', {
+            className: 'view-loading-shell',
+            text: pickUiText(lang, '正在载入工作台模块…', 'Loading workspace module…'),
+            attrs: { 'data-view-loading': 'true', role: 'status', 'aria-live': 'polite' },
+          })
+        );
+        void this.ensureViewForTab(targetTab)
+          .then((view) => {
+            if (seq !== this.stageLoadSeq || this.store.getUi().activeTab !== targetTab) return;
+            view.render(this.stageEl);
+          })
+          .catch((err) => {
+            if (seq !== this.stageLoadSeq || this.store.getUi().activeTab !== targetTab) return;
+            this.renderChunkErrorBanner(err, () => {
+              this.lastStageKey = '';
+              this.render();
+            });
+          });
+      }
     }
 
     if (tabChanged && !ui.highlightedKpId && ui.activeTab !== 'materials') {

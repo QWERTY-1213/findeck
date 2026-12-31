@@ -1,3 +1,4 @@
+import '../../styles/course.css';
 import { buildSessionQueue, createInitialCardState, previewIntervals } from '../../core/sm2';
 import type { DeckQueueMode } from '../../core/sm2';
 import { FLASHCARDS } from '../../data/flashcards';

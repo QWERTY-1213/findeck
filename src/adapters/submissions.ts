@@ -1,4 +1,3 @@
-import { defaultMimeForFormat } from '../core/fileParsers';
 import { normalizeMaterialAnalysis } from '../core/materialsAnalyzer';
 import {
   CAMPAIGN_SLUG_RE,
@@ -7,11 +6,12 @@ import {
   mapInternalToPublicStatus,
   UUID_RE,
 } from '../core/submissionProtocol';
-import type {
-  CloudBackendConfig,
-  MaterialFilePayload,
-  MaterialFormat,
-  MaterialsRepository,
+import {
+  type CloudBackendConfig,
+  defaultMimeForFormat,
+  type MaterialFilePayload,
+  type MaterialFormat,
+  type MaterialsRepository,
 } from '../data/materialsTypes';
 import type {
   AdminSubmissionsPage,
@@ -29,7 +29,7 @@ import type {
   SweepResult,
   UpdateCampaignPatch,
 } from '../data/submissionsTypes';
-import { buildSupabaseApiHeaders, validateCloudConfig } from './materials';
+import { buildSupabaseApiHeaders, validateCloudConfig } from './cloudConfig';
 
 const CLOUD_TIMEOUT_MS = 25_000;
 const DEFAULT_LOCAL_CAP_BYTES = 300 * 1024 * 1024;

@@ -1,14 +1,5 @@
-import { splitTextByQuery } from '../core/originalViewer';
+import { splitTextByQuery } from '../core/textHighlight';
 import type { LangMode } from '../data/types';
-
-export function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 export function clearEl(node: Element): void {
   while (node.firstChild) {
@@ -65,6 +56,91 @@ export function svgEl<K extends keyof SVGElementTagNameMap>(
     node.textContent = text;
   }
   return node;
+}
+
+export function createChevronSvg(expanded: boolean): SVGSVGElement {
+  const svg = svgEl('svg', {
+    class: `chevron-icon${expanded ? ' is-open' : ''}`,
+    viewBox: '0 0 12 12',
+    width: 11,
+    height: 11,
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.7,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  });
+  svg.appendChild(svgEl('polyline', { points: '4 2.5 8 6 4 9.5' }));
+  return svg;
+}
+
+export function createSearchIconSvg(className = 'hub-search-icon'): SVGSVGElement {
+  const svg = svgEl('svg', {
+    class: className,
+    viewBox: '0 0 20 20',
+    width: 15,
+    height: 15,
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.8,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  });
+  svg.appendChild(svgEl('circle', { cx: 9, cy: 9, r: 6 }));
+  svg.appendChild(svgEl('line', { x1: 13.5, y1: 13.5, x2: 17.5, y2: 17.5 }));
+  return svg;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function toZeroCopyBlobPart(bytes: Uint8Array): BlobPart {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return bytes.buffer;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+export function triggerBlobPartsDownload(
+  parts: readonly BlobPart[],
+  mimeType: string,
+  fileName: string,
+  revokeDelayMs = 15_000
+): void {
+  const blob = new Blob(parts as BlobPart[], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), revokeDelayMs);
+  }
+}
+
+export function triggerBlobDownload(
+  payload: Uint8Array | string,
+  mimeType: string,
+  fileName: string,
+  revokeDelayMs = 15_000
+): void {
+  const part: BlobPart = typeof payload === 'string' ? payload : toZeroCopyBlobPart(payload);
+  triggerBlobPartsDownload([part], mimeType, fileName, revokeDelayMs);
 }
 
 export function pickLangText(lang: LangMode, zh: string, en: string): string {

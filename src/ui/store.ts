@@ -1,15 +1,9 @@
 import {
   clearCloudConfig,
   loadCloudConfig,
-  LocalIndexedDBMaterialsAdapter,
   saveCloudConfig,
-  SupabaseMaterialsAdapter,
   validateCloudConfig,
-} from '../adapters/materials';
-import {
-  LocalIndexedDBSubmissionsAdapter,
-  SupabaseSubmissionsAdapter,
-} from '../adapters/submissions';
+} from '../adapters/cloudConfig';
 import { WebLocalStorageAdapter } from '../adapters/storage';
 import {
   BUILTIN_COURSE_CATALOG,
@@ -28,8 +22,13 @@ import {
 import { gradeQuizAnswer } from '../core/quiz';
 import { createInitialCardState, rateCard } from '../core/sm2';
 import type { DeckQueueMode } from '../core/sm2';
-import { BUILTIN_POLICY_GUIDE, BUILTIN_POLICY_GUIDE_ID } from '../data/builtinPolicyGuide';
-import { KNOWLEDGE_POINTS } from '../data/knowledgePoints';
+import {
+  BUILTIN_KP_INDEX,
+  BUILTIN_POLICY_GUIDE_ID,
+  BUILTIN_POLICY_GUIDE_STUB,
+  getLoadedBuiltinPolicyGuide,
+  loadBuiltinPolicyGuide,
+} from '../data/builtinCatalogIndex';
 import type {
   AdminVerifyResult,
   CatalogSectionId,
@@ -47,14 +46,15 @@ import type {
   MaterialUploadInput,
 } from '../data/materialsTypes';
 import type { SubmissionsRepository } from '../data/submissionsTypes';
-import type {
-  LangMode,
-  ModuleId,
-  QuizQuestion,
-  SM2Rating,
-  StorageAdapter,
-  ThemeMode,
-  UserProgressState,
+import {
+  FORBIDDEN_OBJECT_KEYS as FORBIDDEN_STORE_KEYS,
+  type LangMode,
+  type ModuleId,
+  type QuizQuestion,
+  type SM2Rating,
+  type StorageAdapter,
+  type ThemeMode,
+  type UserProgressState,
 } from '../data/types';
 
 export type WorkspaceTab = 'hub' | 'notes' | 'cards' | 'quiz' | 'tools' | 'materials';
@@ -63,6 +63,7 @@ export type ReaderLayoutMode = 'split' | 'analysis' | 'original';
 export type OriginalViewMode = 'original' | 'clauses' | 'source';
 
 const POLICY_CHECKLIST_STORAGE_KEY = 'findeck_policy_checklist_v1';
+const LOCAL_MATERIALS_HINT_KEY = 'findeck_has_local_materials_v1';
 
 export interface UiSessionState {
   activeTab: WorkspaceTab;
@@ -125,8 +126,6 @@ function readEnvCloudDefaults(): {
   };
 }
 
-const FORBIDDEN_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 function createEmptyChecklistMap(): Record<string, string[]> {
   return Object.create(null) as Record<string, string[]>;
 }
@@ -160,10 +159,12 @@ export class AppStore {
   private mutationRevision = 0;
   private jumpNonce = 0;
 
-  private readonly localMaterialsRepo: MaterialsRepository;
-  private materialsRepo: MaterialsRepository;
-  private readonly localSubmissionsRepo: SubmissionsRepository;
-  private submissionsRepo: SubmissionsRepository;
+  private localMaterialsRepo: MaterialsRepository | null = null;
+  private materialsRepo: MaterialsRepository | null = null;
+  private localSubmissionsRepo: SubmissionsRepository | null = null;
+  private submissionsRepo: SubmissionsRepository | null = null;
+  private repoInitPromise: Promise<void> | null = null;
+  private submissionsInitPromise: Promise<SubmissionsRepository> | null = null;
   private cloudConfig: CloudBackendConfig | null = null;
   private userMaterialsList: MaterialRecord[] = [];
   // Local-only records (e.g., Wave 0 .pptx/.doc/.ppt) retained seamlessly when connected to a v3.1 cloud backend
@@ -226,24 +227,95 @@ export class AppStore {
       selectedMaterialId: BUILTIN_POLICY_GUIDE_ID,
     };
 
-    this.localMaterialsRepo = customLocalMaterialsRepo ?? new LocalIndexedDBMaterialsAdapter();
-    this.localSubmissionsRepo = new LocalIndexedDBSubmissionsAdapter(this.localMaterialsRepo);
     this.cloudConfig = loadCloudConfig(this.storage, readEnvCloudDefaults());
-    if (this.cloudConfig) {
-      try {
-        this.materialsRepo = new SupabaseMaterialsAdapter(this.cloudConfig);
-        this.submissionsRepo = new SupabaseSubmissionsAdapter(this.cloudConfig);
-      } catch {
-        this.cloudConfig = null;
-        this.materialsRepo = this.localMaterialsRepo;
-        this.submissionsRepo = this.localSubmissionsRepo;
+    if (customLocalMaterialsRepo) {
+      this.localMaterialsRepo = customLocalMaterialsRepo;
+      if (!this.cloudConfig) {
+        this.materialsRepo = customLocalMaterialsRepo;
       }
-    } else {
-      this.materialsRepo = this.localMaterialsRepo;
-      this.submissionsRepo = this.localSubmissionsRepo;
     }
 
     this.applyThemeToDocument();
+  }
+
+  private getCurrentMode(): 'cloud' | 'local' {
+    if (this.materialsRepo) return this.materialsRepo.mode;
+    return this.cloudConfig ? 'cloud' : 'local';
+  }
+
+  private async ensureMaterialsRepoReady(): Promise<{
+    active: MaterialsRepository;
+    local: MaterialsRepository;
+  }> {
+    if (this.materialsRepo && this.localMaterialsRepo) {
+      return { active: this.materialsRepo, local: this.localMaterialsRepo };
+    }
+    if (!this.repoInitPromise) {
+      this.repoInitPromise = import('../adapters/materials')
+        .then((mod) => {
+          if (!this.localMaterialsRepo) {
+            this.localMaterialsRepo = new mod.LocalIndexedDBMaterialsAdapter();
+          }
+          if (!this.materialsRepo) {
+            if (this.cloudConfig) {
+              try {
+                this.materialsRepo = new mod.SupabaseMaterialsAdapter(this.cloudConfig);
+              } catch {
+                this.cloudConfig = null;
+                this.materialsRepo = this.localMaterialsRepo;
+              }
+            } else {
+              this.materialsRepo = this.localMaterialsRepo;
+            }
+          }
+        })
+        .catch((err) => {
+          this.repoInitPromise = null;
+          throw err;
+        });
+    }
+    await this.repoInitPromise;
+    return { active: this.materialsRepo!, local: this.localMaterialsRepo! };
+  }
+
+  async ensureSubmissionsRepo(): Promise<SubmissionsRepository> {
+    if (this.submissionsRepo) return this.submissionsRepo;
+    if (!this.submissionsInitPromise) {
+      this.submissionsInitPromise = (async () => {
+        const { local } = await this.ensureMaterialsRepoReady();
+        const mod = await import('../adapters/submissions');
+        if (!this.localSubmissionsRepo) {
+          this.localSubmissionsRepo = new mod.LocalIndexedDBSubmissionsAdapter(local);
+        }
+        if (!this.submissionsRepo) {
+          if (this.cloudConfig) {
+            try {
+              this.submissionsRepo = new mod.SupabaseSubmissionsAdapter(this.cloudConfig);
+            } catch {
+              this.submissionsRepo = this.localSubmissionsRepo;
+            }
+          } else {
+            this.submissionsRepo = this.localSubmissionsRepo;
+          }
+        }
+        return this.submissionsRepo;
+      })().catch((err) => {
+        this.submissionsInitPromise = null;
+        throw err;
+      });
+    }
+    return this.submissionsInitPromise;
+  }
+
+  async ensureFullPolicyGuideLoaded(silent = false): Promise<MaterialRecord> {
+    const existing = getLoadedBuiltinPolicyGuide();
+    if (existing) return existing;
+    const full = await loadBuiltinPolicyGuide();
+    if (!silent) {
+      this.mutationRevision += 1;
+      this.notify();
+    }
+    return full;
   }
 
   subscribe(listener: StoreListener): () => void {
@@ -304,24 +376,26 @@ export class AppStore {
 
   private isLocalOnlyRecord(id: string): boolean {
     return (
-      this.materialsRepo.mode === 'cloud' &&
+      this.getCurrentMode() === 'cloud' &&
       !this.userMaterialsList.some((m) => m.id === id) &&
       this.localOnlyMaterialsList.some((m) => m.id === id)
     );
   }
 
   getAllCatalogMaterials(): MaterialRecord[] {
-    if (this.materialsRepo.mode === 'cloud' && this.localOnlyMaterialsList.length > 0) {
+    const builtinPolicy = getLoadedBuiltinPolicyGuide() ?? BUILTIN_POLICY_GUIDE_STUB;
+    if (this.getCurrentMode() === 'cloud' && this.localOnlyMaterialsList.length > 0) {
       const cloudIds = new Set(this.userMaterialsList.map((m) => m.id));
       const extraLocal = this.localOnlyMaterialsList.filter((m) => !cloudIds.has(m.id));
-      return [BUILTIN_POLICY_GUIDE, ...extraLocal, ...this.userMaterialsList];
+      return [builtinPolicy, ...extraLocal, ...this.userMaterialsList];
     }
-    return [BUILTIN_POLICY_GUIDE, ...this.userMaterialsList];
+    return [builtinPolicy, ...this.userMaterialsList];
   }
 
   getMaterialsState(): MaterialsRuntimeState {
+    const mode = this.getCurrentMode();
     const combinedUser =
-      this.materialsRepo.mode === 'cloud' && this.localOnlyMaterialsList.length > 0
+      mode === 'cloud' && this.localOnlyMaterialsList.length > 0
         ? [
             ...this.localOnlyMaterialsList.filter(
               (lm) => !this.userMaterialsList.some((cm) => cm.id === lm.id)
@@ -330,7 +404,7 @@ export class AppStore {
           ]
         : this.userMaterialsList;
     return {
-      mode: this.materialsRepo.mode,
+      mode,
       items: this.getAllCatalogMaterials(),
       userItems: combinedUser,
       loading: this.materialsLoading,
@@ -346,6 +420,9 @@ export class AppStore {
   }
 
   getSubmissionsRepo(): SubmissionsRepository {
+    if (!this.submissionsRepo) {
+      throw new Error('Submissions repository not initialized. Call ensureSubmissionsRepo() first.');
+    }
     return this.submissionsRepo;
   }
 
@@ -365,7 +442,7 @@ export class AppStore {
   }
 
   isInboxEnabled(): boolean {
-    if (this.materialsRepo.mode !== 'cloud') return true;
+    if (this.getCurrentMode() !== 'cloud') return true;
     return this.cloudHealth?.inboxEnabled === true;
   }
 
@@ -382,7 +459,8 @@ export class AppStore {
       return;
     }
     try {
-      const page = await this.submissionsRepo.listAdminSubmissions(
+      const repo = await this.ensureSubmissionsRepo();
+      const page = await repo.listAdminSubmissions(
         { status: 'pending', limit: 1 },
         this.adminToken || undefined
       );
@@ -395,8 +473,8 @@ export class AppStore {
   }
 
   cloudSupportsFormat(format: MaterialFormat): boolean {
-    if (this.materialsRepo.mode !== 'cloud') return true;
-    if (this.materialsRepo.supportsFormat) {
+    if (this.getCurrentMode() !== 'cloud') return true;
+    if (this.materialsRepo?.supportsFormat) {
       return this.materialsRepo.supportsFormat(format);
     }
     return format !== 'pptx' && format !== 'doc' && format !== 'ppt';
@@ -498,7 +576,7 @@ export class AppStore {
       this.notify();
       return { ok: false, inboxEnabled: false, status: 401, error: 'Missing admin token.' };
     }
-    const targetRepo = this.materialsRepo;
+    const { active: targetRepo } = await this.ensureMaterialsRepoReady();
     const verifyFn = targetRepo.verifyAdminToken?.bind(targetRepo);
     if (targetRepo.mode !== 'cloud' || !verifyFn) {
       // Local offline demo mode allows local inbox testing when user explicitly switches to local review
@@ -527,12 +605,33 @@ export class AppStore {
     return res;
   }
 
-  async ensureMaterialsLoaded(): Promise<void> {
+  hasCloudOrSavedMaterialsHint(): boolean {
+    if (this.cloudConfig) return true;
+    try {
+      return this.storage.getItem(LOCAL_MATERIALS_HINT_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  private markLocalMaterialsHint(hasAny: boolean): void {
+    try {
+      if (hasAny) {
+        this.storage.setItem(LOCAL_MATERIALS_HINT_KEY, '1');
+      } else {
+        this.storage.removeItem(LOCAL_MATERIALS_HINT_KEY);
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  async ensureMaterialsLoaded(silentIfEmpty = false): Promise<void> {
     if (this.materialsLoadedOnce || this.materialsLoading) return;
     if (this.lastRefreshFailedAt > 0 && Date.now() - this.lastRefreshFailedAt < 30_000) {
       return;
     }
-    await this.refreshMaterials();
+    await this.refreshMaterials(silentIfEmpty);
   }
 
   async setPasscode(passcode: string): Promise<void> {
@@ -543,20 +642,34 @@ export class AppStore {
     await this.refreshMaterials();
   }
 
-  async refreshMaterials(): Promise<void> {
+  async refreshMaterials(silentIfEmpty = false): Promise<void> {
     const seq = ++this.refreshSeq;
     this.detailSeq += 1;
-    const targetRepo = this.materialsRepo;
+    const prevUserCount = this.userMaterialsList.length;
+    const prevLocalCount = this.localOnlyMaterialsList.length;
+    const prevError = this.materialsError;
+    const quietMode = silentIfEmpty && prevUserCount === 0 && prevLocalCount === 0 && !prevError;
     this.materialsLoading = true;
     this.materialsError = null;
-    this.mutationRevision += 1;
-    this.notify();
+    if (!quietMode) {
+      this.mutationRevision += 1;
+      this.notify();
+    }
 
+    let targetRepo: MaterialsRepository | null = null;
+    let localRepo: MaterialsRepository | null = null;
+    let didChange = false;
     try {
+      const repos = await this.ensureMaterialsRepoReady();
+      targetRepo = repos.active;
+      localRepo = repos.local;
+      if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
+
       if (targetRepo.mode === 'cloud' && targetRepo.checkHealth && !this.cloudHealth) {
         const health = await targetRepo.checkHealth();
         if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
         this.cloudHealth = health;
+        didChange = true;
       }
       const items = await targetRepo.listMaterials({
         passcode: this.activePasscode || undefined,
@@ -565,9 +678,9 @@ export class AppStore {
       if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
 
       let localSupplement: MaterialRecord[] = [];
-      if (targetRepo.mode === 'cloud') {
+      if (targetRepo.mode === 'cloud' && localRepo) {
         try {
-          localSupplement = await this.localMaterialsRepo.listMaterials({
+          localSupplement = await localRepo.listMaterials({
             passcode: this.activePasscode || undefined,
           });
         } catch {
@@ -576,6 +689,18 @@ export class AppStore {
         if (seq !== this.refreshSeq || targetRepo !== this.materialsRepo) return;
       }
 
+      if (targetRepo.mode === 'local') {
+        this.markLocalMaterialsHint(items.length > 0);
+      } else if (localSupplement.length > 0) {
+        this.markLocalMaterialsHint(true);
+      }
+
+      didChange =
+        didChange ||
+        items.length !== prevUserCount ||
+        localSupplement.length !== prevLocalCount ||
+        items.length > 0 ||
+        localSupplement.length > 0;
       this.userMaterialsList = items;
       this.localOnlyMaterialsList = localSupplement;
       this.materialsLoadedOnce = true;
@@ -587,8 +712,10 @@ export class AppStore {
         !allItems.some((m) => m.id === this.ui.selectedMaterialId)
       ) {
         this.ui = { ...this.ui, selectedMaterialId: allItems[0]?.id ?? null };
+        didChange = true;
       } else if (!this.ui.selectedMaterialId && allItems.length > 0) {
         this.ui = { ...this.ui, selectedMaterialId: allItems[0].id };
+        didChange = true;
       }
       this.materialsError = null;
     } catch (err) {
@@ -603,23 +730,26 @@ export class AppStore {
         this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
       }
       this.materialsError = err instanceof Error ? err.message : '加载资料列表失败。';
+      didChange = true;
     } finally {
       if (seq === this.refreshSeq) {
         this.materialsLoading = false;
-        this.mutationRevision += 1;
-        this.notify();
+        if (!quietMode || didChange) {
+          this.mutationRevision += 1;
+          this.notify();
+        }
       }
     }
   }
 
   async loadMaterialDetail(id: string): Promise<MaterialRecord | null> {
-    if (id === BUILTIN_POLICY_GUIDE_ID) return BUILTIN_POLICY_GUIDE;
+    if (id === BUILTIN_POLICY_GUIDE_ID) return this.ensureFullPolicyGuideLoaded();
     if (this.isLocalOnlyRecord(id)) {
       return this.localOnlyMaterialsList.find((m) => m.id === id) ?? null;
     }
     const existing = this.userMaterialsList.find((m) => m.id === id);
     if (existing?.rawTextLoaded) return existing;
-    const targetRepo = this.materialsRepo;
+    const { active: targetRepo } = await this.ensureMaterialsRepoReady();
     if (!targetRepo.getMaterialDetail) return existing ?? null;
 
     const seq = ++this.detailSeq;
@@ -639,8 +769,10 @@ export class AppStore {
   }
 
   async uploadMaterialLocalOnly(input: MaterialUploadInput): Promise<MaterialRecord> {
-    const created = await this.localMaterialsRepo.uploadMaterial(input);
-    if (this.materialsRepo.mode === 'cloud') {
+    const { active, local } = await this.ensureMaterialsRepoReady();
+    const created = await local.uploadMaterial(input);
+    this.markLocalMaterialsHint(true);
+    if (active.mode === 'cloud') {
       this.localOnlyMaterialsList = [
         created,
         ...this.localOnlyMaterialsList.filter((m) => m.id !== created.id),
@@ -680,10 +812,14 @@ export class AppStore {
         this.pendingInboxCount = 0;
       }
     }
-    const created = await this.materialsRepo.uploadMaterial(input, {
-      adminToken: this.materialsRepo.mode === 'cloud' ? this.adminToken || undefined : undefined,
+    const { active } = await this.ensureMaterialsRepoReady();
+    const created = await active.uploadMaterial(input, {
+      adminToken: active.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
-    if (this.materialsRepo.mode === 'cloud' && this.adminToken && !this.adminVerified) {
+    if (active.mode === 'local') {
+      this.markLocalMaterialsHint(true);
+    }
+    if (active.mode === 'cloud' && this.adminToken && !this.adminVerified) {
       void this.verifyAdminSession();
     }
     // Insert created record immediately so transient refresh errors never make it vanish
@@ -710,8 +846,9 @@ export class AppStore {
     if (id === BUILTIN_POLICY_GUIDE_ID) {
       throw new Error('内置旗舰示范规章为只读，可导出示例包或导入自己的新规章文件。');
     }
+    const { active, local } = await this.ensureMaterialsRepoReady();
     const localOnly = this.isLocalOnlyRecord(id);
-    const repo = localOnly ? this.localMaterialsRepo : this.materialsRepo;
+    const repo = localOnly ? local : active;
     const updated = await repo.updateMaterial(id, patch, {
       adminToken: !localOnly && repo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
@@ -726,8 +863,9 @@ export class AppStore {
     if (id === BUILTIN_POLICY_GUIDE_ID) {
       throw new Error('内置旗舰示范规章不可删除。');
     }
+    const { active, local } = await this.ensureMaterialsRepoReady();
     const localOnly = this.isLocalOnlyRecord(id);
-    const repo = localOnly ? this.localMaterialsRepo : this.materialsRepo;
+    const repo = localOnly ? local : active;
     await repo.deleteMaterial(id, {
       adminToken: !localOnly && repo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
@@ -739,14 +877,16 @@ export class AppStore {
 
   async getMaterialFileBytes(id: string): Promise<MaterialFilePayload | null> {
     if (id === BUILTIN_POLICY_GUIDE_ID) {
+      const fullGuide = await this.ensureFullPolicyGuideLoaded();
       return {
-        bytes: new TextEncoder().encode(BUILTIN_POLICY_GUIDE.rawText),
+        bytes: new TextEncoder().encode(fullGuide.rawText),
         mimeType: 'text/markdown',
         fileName: 'university-academic-policy-guide.md',
       };
     }
+    const { active, local } = await this.ensureMaterialsRepoReady();
     const localOnly = this.isLocalOnlyRecord(id);
-    const repo = localOnly ? this.localMaterialsRepo : this.materialsRepo;
+    const repo = localOnly ? local : active;
     return repo.getFileBytes(id, {
       passcode: this.activePasscode || undefined,
       adminToken: !localOnly && repo.mode === 'cloud' ? this.adminToken || undefined : undefined,
@@ -757,7 +897,8 @@ export class AppStore {
     payload: CloudAiAnalyzeRequest,
     overrideAdminToken?: string
   ): Promise<CloudAiAnalyzeResult> {
-    if (!this.materialsRepo.analyzeWithCloudAi) {
+    const { active } = await this.ensureMaterialsRepoReady();
+    if (!active.analyzeWithCloudAi) {
       return {
         ok: false,
         aiAvailable: false,
@@ -766,7 +907,7 @@ export class AppStore {
       };
     }
     const token = (overrideAdminToken ?? this.adminToken).trim();
-    return this.materialsRepo.analyzeWithCloudAi(payload, { adminToken: token });
+    return active.analyzeWithCloudAi(payload, { adminToken: token });
   }
 
   async configureCloudBackend(
@@ -778,7 +919,9 @@ export class AppStore {
 
     const cfgSeq = ++this.configSeq;
     try {
-      const nextRepo = new SupabaseMaterialsAdapter(valid.config);
+      const { local } = await this.ensureMaterialsRepoReady();
+      const matMod = await import('../adapters/materials');
+      const nextRepo = new matMod.SupabaseMaterialsAdapter(valid.config);
       // Probe connectivity & Wave 1A capabilities strictly WITHOUT sending activePasscode or adminToken
       const [items, health] = await Promise.all([
         nextRepo.listMaterials({}),
@@ -794,7 +937,8 @@ export class AppStore {
       this.cloudConfig = valid.config;
       this.cloudHealth = health;
       this.materialsRepo = nextRepo;
-      this.submissionsRepo = new SupabaseSubmissionsAdapter(valid.config);
+      this.submissionsRepo = null;
+      this.submissionsInitPromise = null;
       saveCloudConfig(this.storage, valid.config);
       this.adminVerified = false;
       this.pendingInboxCount = 0;
@@ -813,7 +957,7 @@ export class AppStore {
       }
       this.userMaterialsList = items;
       try {
-        this.localOnlyMaterialsList = await this.localMaterialsRepo.listMaterials({
+        this.localOnlyMaterialsList = await local.listMaterials({
           passcode: this.activePasscode || undefined,
         });
       } catch {
@@ -856,6 +1000,7 @@ export class AppStore {
     this.lastRefreshFailedAt = 0;
     this.materialsRepo = this.localMaterialsRepo;
     this.submissionsRepo = this.localSubmissionsRepo;
+    this.submissionsInitPromise = null;
     this.userMaterialsList = [];
     this.localOnlyMaterialsList = [];
     this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
@@ -955,6 +1100,9 @@ export class AppStore {
     this.mutationRevision += 1;
     this.notify();
     void this.ensureMaterialsLoaded();
+    if (id === BUILTIN_POLICY_GUIDE_ID) {
+      void this.ensureFullPolicyGuideLoaded();
+    }
   }
 
   openMaterialUploader(preset?: { section?: CatalogSectionId; group?: string | null }): void {
@@ -1012,6 +1160,9 @@ export class AppStore {
     this.notify();
     if (tab === 'materials' || tab === 'hub') {
       void this.ensureMaterialsLoaded();
+    }
+    if (tab === 'materials') {
+      void this.ensureFullPolicyGuideLoaded();
     }
   }
 
@@ -1112,7 +1263,7 @@ export class AppStore {
   }
 
   jumpToKp(kpId: string): void {
-    const targetKp = KNOWLEDGE_POINTS.find((k) => k.id === kpId);
+    const targetKp = BUILTIN_KP_INDEX.find((k) => k.id === kpId);
     this.jumpNonce += 1;
     this.mutationRevision += 1;
     this.ui = {

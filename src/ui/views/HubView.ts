@@ -10,23 +10,33 @@ import {
   resolveMaterialCatalog,
   sortByCatalogMode,
 } from '../../core/catalog';
-import {
-  filterHubDirectory,
-  type HubDirectorySearchResult,
-  type HubMaterialSearchMatch,
+import type {
+  HubDirectorySearchResult,
+  HubMaterialSearchMatch,
 } from '../../core/search';
 import { buildSessionQueue } from '../../core/sm2';
-import { FLASHCARDS } from '../../data/flashcards';
-import { KNOWLEDGE_POINTS } from '../../data/knowledgePoints';
+import {
+  BUILTIN_FLASHCARD_INDEX,
+  BUILTIN_KP_INDEX,
+  BUILTIN_POLICY_GUIDE_ID,
+  getLoadedBuiltinCurriculum,
+  loadBuiltinCurriculum,
+} from '../../data/builtinCatalogIndex';
 import {
   type CatalogSectionId,
   type MaterialRecord,
   MIN_PASSCODE_LENGTH,
 } from '../../data/materialsTypes';
 import { MODULES } from '../../data/modules';
-import { QUIZZES } from '../../data/quizzes';
 import type { LangMode } from '../../data/types';
-import { appendHighlightedText, clearEl, el, pickUiText, svgEl } from '../dom';
+import {
+  appendHighlightedText,
+  clearEl,
+  createChevronSvg,
+  createSearchIconSvg,
+  el,
+  pickUiText,
+} from '../dom';
 import type { AppStore } from '../store';
 
 interface CatalogIndexEntry {
@@ -59,41 +69,6 @@ function formatMaterialFormatLabel(mat: MaterialRecord, lang: LangMode): string 
   return mat.format.toUpperCase();
 }
 
-function createSearchIconSvg(): SVGSVGElement {
-  const svg = svgEl('svg', {
-    class: 'hub-search-icon',
-    viewBox: '0 0 20 20',
-    width: 15,
-    height: 15,
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': 1.8,
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-    'aria-hidden': 'true',
-  });
-  svg.appendChild(svgEl('circle', { cx: 9, cy: 9, r: 6 }));
-  svg.appendChild(svgEl('line', { x1: 13.5, y1: 13.5, x2: 17.5, y2: 17.5 }));
-  return svg;
-}
-
-function createChevronSvg(expanded: boolean): SVGSVGElement {
-  const svg = svgEl('svg', {
-    class: `chevron-icon${expanded ? ' is-open' : ''}`,
-    viewBox: '0 0 12 12',
-    width: 11,
-    height: 11,
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': 1.7,
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-    'aria-hidden': 'true',
-  });
-  svg.appendChild(svgEl('polyline', { points: '4 2.5 8 6 4 9.5' }));
-  return svg;
-}
-
 export class HubView {
   private directoryQuery = '';
   private lastNormalizedQuery = '';
@@ -102,6 +77,10 @@ export class HubView {
   private collapsedGroupHeaders = new Set<string>();
   private lastScopeKey = '';
   private lastContainer: HTMLElement | null = null;
+  private searchDebounceTimer: number | null = null;
+  private fullCorpusLoading = false;
+  private lastCorpusFailAt = 0;
+  private searchFilterFn: typeof import('../../core/search').filterHubDirectory | null = null;
 
   // Live DOM refs so typing in the Hub directory search never destroys input focus
   private contextBarEl: HTMLElement | null = null;
@@ -112,6 +91,39 @@ export class HubView {
 
   constructor(private readonly store: AppStore) {}
 
+  private ensureFullSearchCorpus(): void {
+    if (this.fullCorpusLoading) return;
+    if (this.lastCorpusFailAt > 0 && Date.now() - this.lastCorpusFailAt < 30_000) return;
+    const hasSearch = Boolean(this.searchFilterFn);
+    const hasCurr = Boolean(getLoadedBuiltinCurriculum());
+    const hasPolicy = this.store.getAllCatalogMaterials()[0]?.rawTextLoaded !== false;
+    if (hasSearch && hasCurr && hasPolicy) return;
+    this.fullCorpusLoading = true;
+    // Trigger remote/IndexedDB catalog hydration independently so slow cloud latency never blocks built-in search upgrade
+    void this.store.ensureMaterialsLoaded(true);
+    void Promise.allSettled([
+      hasSearch ? Promise.resolve(null) : import('../../core/search'),
+      hasCurr ? Promise.resolve(null) : loadBuiltinCurriculum(),
+      hasPolicy ? Promise.resolve(null) : this.store.ensureFullPolicyGuideLoaded(true),
+    ])
+      .then(([searchRes, currRes, polRes]) => {
+        if (searchRes.status === 'fulfilled' && searchRes.value) {
+          this.searchFilterFn = searchRes.value.filterHubDirectory;
+        }
+        const anyRejected =
+          searchRes.status === 'rejected' ||
+          currRes.status === 'rejected' ||
+          polRes.status === 'rejected';
+        this.lastCorpusFailAt = anyRejected ? Date.now() : 0;
+      })
+      .finally(() => {
+        this.fullCorpusLoading = false;
+        if (this.directoryQuery.trim() && this.lastContainer?.isConnected) {
+          this.updateSearchableRegions();
+        }
+      });
+  }
+
   private rerender(): void {
     if (this.lastContainer) {
       this.render(this.lastContainer);
@@ -121,7 +133,7 @@ export class HubView {
   private getCourseDueCount(): number {
     const progress = this.store.getProgress();
     return buildSessionQueue(
-      FLASHCARDS,
+      BUILTIN_FLASHCARD_INDEX,
       progress.cards,
       'all',
       'due',
@@ -133,13 +145,91 @@ export class HubView {
     allMaterials: readonly MaterialRecord[],
     lang: LangMode
   ): HubDirectorySearchResult {
-    return filterHubDirectory(
+    const trimmed = this.directoryQuery.trim();
+    if (!trimmed) {
+      return {
+        active: false,
+        normalizedQuery: '',
+        course: { matched: false, kpIds: [], moduleIds: [], flashcardCount: 0, quizCount: 0, snippets: [] },
+        materials: Object.create(null) as Record<string, HubMaterialSearchMatch>,
+        totalMatchedDocs: 0,
+        totalMatchedNodes: 0,
+      };
+    }
+    const loaded = getLoadedBuiltinCurriculum();
+    if (!this.searchFilterFn || !loaded) {
+      this.ensureFullSearchCorpus();
+    }
+    if (!this.searchFilterFn) {
+      // Lightweight instant substring fallback while lazy search.ts chunk resolves (<10ms)
+      const qLower = trimmed.toLowerCase();
+      const materialsMap: Record<string, HubMaterialSearchMatch> = Object.create(null);
+      let totalDocs = 0;
+      let totalNodes = 0;
+      for (const mat of allMaterials) {
+        const hay = `${mat.title}\n${mat.analysis.summary}\n${(mat.analysis.tags ?? []).join(' ')}`.toLowerCase();
+        if (hay.includes(qLower)) {
+          materialsMap[mat.id] = {
+            matched: true,
+            score: 10,
+            matchedClauseIds: [],
+            matchedOutlineAnchors: [],
+            matchLabels: [{ text: mat.title, readerMode: 'split' }],
+            hitNodeCount: 1,
+          };
+          totalDocs += 1;
+          totalNodes += 1;
+        }
+      }
+      const kpIds = BUILTIN_KP_INDEX.filter(
+        (k) => k.titleZh.toLowerCase().includes(qLower) || k.titleEn.toLowerCase().includes(qLower)
+      ).map((k) => k.id);
+      const courseMatched =
+        kpIds.length > 0 || '金融市场与衍生品 financial markets'.includes(qLower);
+      if (courseMatched) {
+        totalDocs += 1;
+        totalNodes += Math.max(1, kpIds.length);
+      }
+      return {
+        active: true,
+        normalizedQuery: qLower,
+        course: {
+          matched: courseMatched,
+          kpIds,
+          moduleIds: [],
+          flashcardCount: 0,
+          quizCount: 0,
+          snippets: [],
+        },
+        materials: materialsMap,
+        totalMatchedDocs: totalDocs,
+        totalMatchedNodes: totalNodes,
+      };
+    }
+    const stubKps = BUILTIN_KP_INDEX.map((k) => ({
+      id: k.id,
+      mod: k.mod,
+      modLabelZh: '',
+      modLabelEn: '',
+      anchor: '',
+      titleZh: k.titleZh,
+      titleEn: k.titleEn,
+      essenceZh: '',
+      essenceEn: '',
+      headersZh: [],
+      headersEn: [],
+      rows: [],
+      formula: '',
+      pitfallZh: '',
+      pitfallEn: '',
+    }));
+    return this.searchFilterFn(
       this.directoryQuery,
       {
         modules: MODULES,
-        knowledgePoints: KNOWLEDGE_POINTS,
-        flashcards: FLASHCARDS,
-        quizzes: QUIZZES,
+        knowledgePoints: loaded ? loaded.knowledgePoints : stubKps,
+        flashcards: loaded ? loaded.flashcards : [],
+        quizzes: loaded ? loaded.quizzes : [],
         materials: allMaterials,
       },
       lang
@@ -239,18 +329,23 @@ export class HubView {
         const isFilteredSubset =
           (ui.hubDomainFilter !== 'all' || Boolean(ui.hubGroupFilter)) &&
           scopedDocs !== searchRes.totalMatchedDocs;
+        const loadingSuffix = this.fullCorpusLoading
+          ? pickUiText(lang, ' · 载入全文索引…', ' · indexing…')
+          : '';
         if (isFilteredSubset) {
-          this.dirMatchBadgeEl.textContent = pickUiText(
-            lang,
-            `${scopedDocs} 份（全库 ${searchRes.totalMatchedDocs} 份）`,
-            `${scopedDocs} here (${searchRes.totalMatchedDocs} total)`
-          );
+          this.dirMatchBadgeEl.textContent =
+            pickUiText(
+              lang,
+              `${scopedDocs} 份（全库 ${searchRes.totalMatchedDocs} 份）`,
+              `${scopedDocs} here (${searchRes.totalMatchedDocs} total)`
+            ) + loadingSuffix;
         } else {
-          this.dirMatchBadgeEl.textContent = pickUiText(
-            lang,
-            `找到 ${scopedDocs} 份 · ${scopedHits} 处`,
-            `${scopedDocs} docs · ${scopedHits} hits`
-          );
+          this.dirMatchBadgeEl.textContent =
+            pickUiText(
+              lang,
+              `找到 ${scopedDocs} 份 · ${scopedHits} 处`,
+              `${scopedDocs} docs · ${scopedHits} hits`
+            ) + loadingSuffix;
         }
         this.dirMatchBadgeEl.className = `hub-index-stat mono${scopedDocs === 0 ? ' is-empty' : ' is-hit'}`;
       } else {
@@ -346,10 +441,22 @@ export class HubView {
     });
     this.dirClearBtnEl = clearBtn;
 
+    dirInput.addEventListener('focus', () => {
+      this.ensureFullSearchCorpus();
+    });
     dirInput.addEventListener('input', () => {
       this.directoryQuery = dirInput.value;
       this.searchCollapsedRowIds.clear();
-      this.updateSearchableRegions();
+      if (this.directoryQuery.trim()) {
+        this.ensureFullSearchCorpus();
+      }
+      if (this.searchDebounceTimer !== null) {
+        window.clearTimeout(this.searchDebounceTimer);
+      }
+      this.searchDebounceTimer = window.setTimeout(() => {
+        this.searchDebounceTimer = null;
+        this.updateSearchableRegions();
+      }, 45);
     });
     dirInput.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
@@ -457,7 +564,7 @@ export class HubView {
     this.contextBarEl = contextBar;
     const ctxLeft = el('div', { className: 'hub-context-left' });
 
-    const scopeHeading = el('h2', { className: 'hub-context-title' });
+    const scopeHeading = el('h1', { className: 'hub-context-title' });
     if (ui.hubDomainFilter === 'all') {
       scopeHeading.textContent = pickUiText(lang, '全部资料', 'All Library');
     } else if (ui.hubDomainFilter === 'private') {
@@ -768,12 +875,15 @@ export class HubView {
         this.expandedRowIds.delete(entry.id);
       } else {
         this.expandedRowIds.add(entry.id);
+        if (entry.id === BUILTIN_POLICY_GUIDE_ID) {
+          void this.store.ensureFullPolicyGuideLoaded();
+        }
       }
       this.updateSearchableRegions();
     });
     row.appendChild(toggleBtn);
 
-    // Col 2: Main Title button (clicking jumps straight into Notes / Split Analysis)
+    // Col 2: Main Title button (clicking jumps straight into Notes / Split or Mobile Analysis)
     const openPrimary = () => {
       if (entry.kind === 'course') {
         this.store.setTab('notes');
@@ -781,7 +891,7 @@ export class HubView {
         const isPolicy = entry.material.docType === 'policy' && Boolean(entry.material.analysis.policy);
         this.store.jumpToMaterial(entry.material.id, {
           anchor: isPolicy ? getPolicyPrimaryAnchor(entry.material) : 'analysis-summary',
-          readerMode: 'split',
+          readerMode: window.innerWidth >= 1180 ? 'split' : 'analysis',
           originalSearchQuery: q || undefined,
         });
       }
@@ -922,9 +1032,10 @@ export class HubView {
     });
     box.appendChild(quickBar);
 
+    const kpSource = getLoadedBuiltinCurriculum()?.knowledgePoints ?? BUILTIN_KP_INDEX;
     const kps = searchRes.active
-      ? KNOWLEDGE_POINTS.filter((k) => searchRes.course.kpIds.includes(k.id))
-      : KNOWLEDGE_POINTS;
+      ? kpSource.filter((k) => searchRes.course.kpIds.includes(k.id))
+      : kpSource;
 
     if (kps.length > 0) {
       const ul = el('ul', { className: 'hub-child-list' });
@@ -996,7 +1107,7 @@ export class HubView {
         b.addEventListener('click', () =>
           this.store.jumpToMaterial(mat.id, {
             anchor: pn.anchor,
-            readerMode: 'split',
+            readerMode: window.innerWidth >= 1180 ? 'split' : 'analysis',
             originalSearchQuery: q || undefined,
           })
         );
@@ -1044,7 +1155,7 @@ export class HubView {
           btn.addEventListener('click', () =>
             this.store.jumpToMaterial(mat.id, {
               anchor: cl.id,
-              readerMode: 'split',
+              readerMode: window.innerWidth >= 1180 ? 'split' : 'original',
               originalViewMode: 'clauses',
               originalSearchQuery: q || undefined,
             })
@@ -1060,7 +1171,10 @@ export class HubView {
             attrs: { type: 'button' },
           });
           moreBtn.addEventListener('click', () =>
-            this.store.jumpToMaterial(mat.id, { anchor: 'policy-clauses', readerMode: 'split' })
+            this.store.jumpToMaterial(mat.id, {
+              anchor: 'policy-clauses',
+              readerMode: window.innerWidth >= 1180 ? 'split' : 'original',
+            })
           );
           moreLi.appendChild(moreBtn);
           ul.appendChild(moreLi);
@@ -1096,7 +1210,7 @@ export class HubView {
         btn.addEventListener('click', () =>
           this.store.jumpToMaterial(mat.id, {
             anchor: supportsAnchor ? h.anchor : 'analysis-summary',
-            readerMode: 'split',
+            readerMode: window.innerWidth >= 1180 ? 'split' : supportsAnchor ? 'original' : 'analysis',
             originalSearchQuery: q || undefined,
           })
         );
@@ -1111,7 +1225,9 @@ export class HubView {
           attrs: { type: 'button' },
         });
         moreBtn.addEventListener('click', () =>
-          this.store.jumpToMaterial(mat.id, { readerMode: 'split' })
+          this.store.jumpToMaterial(mat.id, {
+            readerMode: window.innerWidth >= 1180 ? 'split' : 'analysis',
+          })
         );
         moreLi.appendChild(moreBtn);
         ul.appendChild(moreLi);
@@ -1125,7 +1241,7 @@ export class HubView {
       });
       openBtn.addEventListener('click', () =>
         this.store.jumpToMaterial(mat.id, {
-          readerMode: 'split',
+          readerMode: window.innerWidth >= 1180 ? 'split' : 'analysis',
           originalSearchQuery: q || undefined,
         })
       );

@@ -5,21 +5,63 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; base-uri 'self'; form-action 'none';"
-    />
-    <meta
-      name="description"
-      content="FinDeck — Course notes, policy handbooks, and local document library with offline parsing and structured review."
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src blob:; worker-src 'self'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; base-uri 'self'; form-action 'none';"
     />
     <title>FinDeck · 文档拆解与复习手账</title>
+    <meta
+      name="description"
+      content="FinDeck — 零运行时依赖、离线优先的高校多类型文档拆解与交互知识工作台，支持学科课件精讲、SM-2 记忆卡、实战测验、量化公式沙盒、规章红线与 10 秒条件判定、跨库全文搜索与原格式对照。"
+    />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://qwerty-1213.github.io/findeck/" />
+    <meta name="theme-color" content="#f7f3ea" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121822" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:site_name" content="FinDeck" />
+    <meta property="og:title" content="FinDeck · 文档拆解与复习手账" />
+    <meta
+      property="og:description"
+      content="高校多类型文档拆解与交互知识工作台：学科复习、规章红线与 10 秒条件判定、跨库检索与离线原件阅读。"
+    />
+    <meta property="og:url" content="https://qwerty-1213.github.io/findeck/" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="FinDeck · 文档拆解与复习手账" />
+    <meta
+      name="twitter:description"
+      content="离线优先的高校文档拆解与复习手账：跨库搜索、学科精讲、SM-2 闪卡、规章判定与原件对照。"
+    />
     <link
       rel="icon"
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%239A3F25'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='Georgia,serif' font-size='18' font-weight='bold' fill='%23FFFDF9'%3EF%3C/text%3E%3C/svg%3E"
     />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "FinDeck",
+        "url": "https://qwerty-1213.github.io/findeck/",
+        "applicationCategory": "EducationalApplication",
+        "operatingSystem": "Web",
+        "inLanguage": ["zh-CN", "en"],
+        "description": "Zero-runtime-dependency, offline-first polymorphic academic document decomposition and interactive knowledge workbench."
+      }
+    </script>
   </head>
   <body>
     <div id="app"></div>
+    <noscript>
+      <main style="max-width:720px;margin:24px auto;padding:16px;font-family:sans-serif;line-height:1.65">
+        <h1>FinDeck · 文档拆解与复习手账</h1>
+        <p>本知识工作台需启用 JavaScript 以运行离线文档解析、跨库全文搜索、SM-2 记忆卡、量化公式沙盒与规章条件判定引擎。</p>
+        <ul>
+          <li>学科课程旗舰：双语金融市场与衍生品核心笔记、24 张 SM-2 闪卡、24 道诊断测验与 5 套量化公式沙盒。</li>
+          <li>规章制度旗舰：通用高校学籍与评奖评优指南、红线禁区、10 秒条件判定矩阵与原文条款对照。</li>
+          <li>本地与云端资料库：支持 .findeck.json 知识包与 .md / .pdf / .docx / .pptx / .html / .txt 离线解析。</li>
+        </ul>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

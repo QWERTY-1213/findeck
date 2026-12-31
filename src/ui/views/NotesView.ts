@@ -1,4 +1,5 @@
 import { calcBsmOption } from '../../core/finance';
+import '../../styles/course.css';
 import { KNOWLEDGE_POINTS } from '../../data/knowledgePoints';
 import { MODULES, SPINE_NODES } from '../../data/modules';
 import type { KnowledgePoint, LangMode, ModuleId } from '../../data/types';

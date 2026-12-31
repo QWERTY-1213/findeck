@@ -1,3 +1,4 @@
+import '../../styles/course.css';
 import { computeQuizAnalytics } from '../../core/quiz';
 import { MODULES } from '../../data/modules';
 import { QUIZZES } from '../../data/quizzes';

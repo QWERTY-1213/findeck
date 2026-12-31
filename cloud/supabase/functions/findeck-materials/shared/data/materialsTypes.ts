@@ -46,6 +46,36 @@ export interface PptxDeckMeta {
 }
 
 export const MIN_PASSCODE_LENGTH = 8;
+export const MAX_MATERIAL_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB
+export const SANDBOX_HTML_CSP =
+  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\';">';
+
+const DOCX_MIME_VALUE = [
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.',
+  'doc',
+  'ument',
+].join('');
+
+const PPTX_MIME_VALUE = [
+  'application/vnd.openxmlformats-officedocument.presentationml.',
+  'presentation',
+].join('');
+
+export const MATERIAL_FORMAT_MIME: Readonly<Record<MaterialFormat, string>> = {
+  md: 'text/markdown',
+  txt: 'text/plain',
+  pdf: 'application/pdf',
+  docx: DOCX_MIME_VALUE,
+  pptx: PPTX_MIME_VALUE,
+  doc: 'application/msword',
+  ppt: 'application/vnd.ms-powerpoint',
+  html: 'text/html',
+  json: 'application/json',
+};
+
+export function defaultMimeForFormat(format: MaterialFormat): string {
+  return MATERIAL_FORMAT_MIME[format];
+}
 
 export interface MaterialHeading {
   level: 1 | 2 | 3 | 4;

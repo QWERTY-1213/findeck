@@ -1,0 +1,249 @@
+/* ==========================================================================
+   FinDeck Submissions Quarantine & Admin Review Modal Styles
+   ========================================================================== */
+
+/* ==========================================================================
+   Wave 1A-Inbox: Submission Portal & Quarantine Review Inbox Modal
+   ========================================================================== */
+
+.submissions-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(10, 12, 16, 0.68);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.submissions-modal {
+  width: min(860px, 100%);
+  max-height: 88dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--rule-strong);
+  background: var(--card-elevated);
+  color: var(--ink);
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+}
+
+.submissions-modal-header {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.submissions-modal-header .section-title {
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+.submissions-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.submissions-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 4px;
+}
+
+.submissions-modal-body > * {
+  flex-shrink: 0;
+}
+
+.submissions-seg {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (max-width: 639px) {
+  .submissions-backdrop {
+    padding: 10px;
+  }
+
+  .submissions-modal {
+    max-height: 92dvh;
+    padding: 14px;
+    gap: 10px;
+  }
+
+  .submissions-modal-header {
+    padding-bottom: 8px;
+    gap: 6px;
+  }
+
+  .submissions-modal-header .section-title {
+    font-size: 1.05rem;
+  }
+}
+
+.submissions-grid-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+@media (min-width: 640px) {
+  .submissions-grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.submissions-inline-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.submissions-inline-row .field-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.submissions-inline-row .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.submissions-camp-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.submissions-meta-line {
+  font-size: 0.8rem;
+  color: var(--ink-2);
+  word-break: break-word;
+}
+
+.submissions-checkbox-row,
+.submissions-checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.submissions-receipt-card,
+.submissions-saved-box,
+.submissions-recover-box,
+.submissions-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.submissions-receipt-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule);
+  background: var(--card-soft);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.submissions-stats-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule);
+  background: var(--card-soft);
+}
+
+.submissions-untrusted-tag {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  border: 1px solid var(--rule);
+}
+
+.submissions-approve-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--rule-strong);
+  background: var(--card-soft);
+}
+
+.submissions-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule-strong);
+  background: var(--card-soft);
+}
+
+.submissions-batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.submissions-batch-progress {
+  font-size: 0.76rem;
+  color: var(--ink-2);
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.submissions-card-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.submissions-card-title-wrap input[type='checkbox'] {
+  flex-shrink: 0;
+}
+
+.submissions-load-more-row {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 2px;
+}
+

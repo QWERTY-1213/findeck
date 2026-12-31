@@ -13,13 +13,14 @@ import type {
   SubmissionReceiptLocal,
 } from '../data/submissionsTypes';
 
+import { FORBIDDEN_OBJECT_KEYS as FORBIDDEN_KEYS } from '../data/types';
+
 export const RECEIPT_BOOK_STORAGE_KEY = 'findeck_submission_receipts_optin_v1';
 export const CAMPAIGN_SLUG_RE = /^[a-z0-9][a-z0-9-]{3,47}$/;
 export const HEX64_RE = /^[0-9a-f]{64}$/;
 export const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const UNAMBIGUOUS_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const WEAK_CODES = new Set([
   '12345678',
@@ -58,10 +59,6 @@ export function parseSubmitSlugFromQuery(rawSearch: string): string | null {
     return CAMPAIGN_SLUG_RE.test(slug) ? slug : null;
   }
   return null;
-}
-
-export function isValidCampaignSlug(slug: string): boolean {
-  return CAMPAIGN_SLUG_RE.test((slug ?? '').trim().toLowerCase());
 }
 
 export function isWeakIntakeCode(code: string): boolean {

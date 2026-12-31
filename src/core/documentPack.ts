@@ -14,9 +14,9 @@ import type {
   PolicyProcedureStep,
   PolicyRedLine,
 } from '../data/materialsTypes';
+import { FORBIDDEN_OBJECT_KEYS as FORBIDDEN_KEYS, isPlainObject } from '../data/types';
 import { slugifyHeading } from './markdown';
 
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_DOC_TYPES = new Set<DocumentType>(['course', 'policy', 'general']);
 const ALLOWED_CATALOG_SECTIONS = new Set<CatalogSectionId>([
   'course',
@@ -88,10 +88,6 @@ export interface ParsedDocumentPack {
   visibility: MaterialVisibility;
   analysis: MaterialAnalysis;
   rawText: string;
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function pad2(n: number): string {

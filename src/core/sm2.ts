@@ -124,7 +124,7 @@ export function previewIntervals(
 }
 
 export function buildSessionQueue(
-  cards: readonly Flashcard[],
+  cards: readonly Pick<Flashcard, 'id' | 'mod'>[],
   cardStates: Record<string, SM2CardState>,
   modFilter: ModuleId | 'all',
   mode: DeckQueueMode,

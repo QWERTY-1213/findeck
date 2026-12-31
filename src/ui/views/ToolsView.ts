@@ -1,3 +1,4 @@
+import '../../styles/course.css';
 import {
   calcBetaHedge,
   calcBsmOption,
@@ -6,7 +7,7 @@ import {
   calcMarginPath,
 } from '../../core/finance';
 import type { LangMode } from '../../data/types';
-import { clearEl, el, pickLangText } from '../dom';
+import { clearEl, el, pickLangText, triggerBlobDownload } from '../dom';
 import type { AppStore } from '../store';
 import { renderBsmPayoffSvg, renderMarginPathSvg } from '../svgCharts';
 
@@ -1008,13 +1009,11 @@ export class ToolsView {
     exportBtn.addEventListener('click', () => {
       const json = this.store.exportJson();
       this.importDraft = json;
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `findeck-progress-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(
+        json,
+        'application/json',
+        `findeck-progress-${new Date().toISOString().slice(0, 10)}.json`
+      );
       this.dataStatusMsg = {
         ok: true,
         text: pickLangText(lang, '已导出并填入下方预览框。', 'Exported JSON backup successfully.'),

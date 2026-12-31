@@ -50,6 +50,7 @@
   --radius-lg: 14px;
   --sidebar-w: 248px;
   --stage-max: 1180px;
+  --mobile-header-h: calc(49px + env(safe-area-inset-top, 0px));
 }
 
 :root[data-theme='dark'] {

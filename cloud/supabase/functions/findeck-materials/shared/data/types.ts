@@ -104,3 +104,14 @@ export interface SyncRepository {
   pushProgress(state: UserProgressState): Promise<{ syncedAt: number }>;
   pullProgress(): Promise<UserProgressState | null>;
 }
+
+/** Shared prototype-pollution key guard & plain-object check (Edge-shared closure safe). */
+export const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}

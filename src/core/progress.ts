@@ -1,8 +1,10 @@
-import type {
-  LangMode,
-  SM2CardState,
-  ThemeMode,
-  UserProgressState,
+import {
+  FORBIDDEN_OBJECT_KEYS as FORBIDDEN_KEYS,
+  isPlainObject,
+  type LangMode,
+  type SM2CardState,
+  type ThemeMode,
+  type UserProgressState,
 } from '../data/types';
 import { DAY_MS } from './sm2';
 
@@ -11,11 +13,6 @@ export const LEGACY_STORAGE_KEY = 'frm_bilingual_demo_v1';
 
 const VALID_CARD_ID_RE = /^c(0[1-9]|1[0-9]|2[0-4])$/;
 const VALID_QUIZ_ID_RE = /^q(0[1-9]|1[0-9]|2[0-4])$/;
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isValidLang(value: unknown): value is LangMode {
   return value === 'zh' || value === 'bi' || value === 'en';

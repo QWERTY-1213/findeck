@@ -1,11 +1,16 @@
-import type {
-  MaterialFormat,
-  MaterialHeading,
-  MaterialIndexingPolicy,
-  MaterialParseStatus,
-  PptxDeckMeta,
-  PptxSlideRecord,
+import {
+  defaultMimeForFormat,
+  MATERIAL_FORMAT_MIME,
+  MAX_MATERIAL_SIZE_BYTES,
+  type MaterialFormat,
+  type MaterialHeading,
+  type MaterialIndexingPolicy,
+  type MaterialParseStatus,
+  type PptxDeckMeta,
+  type PptxSlideRecord,
+  SANDBOX_HTML_CSP,
 } from '../data/materialsTypes';
+export { defaultMimeForFormat, MAX_MATERIAL_SIZE_BYTES, SANDBOX_HTML_CSP };
 import { renderSafeMarkdown, slugifyHeading } from './markdown';
 import {
   collectDescendants,
@@ -36,7 +41,6 @@ import {
   type XmlNode,
 } from './ooxmlSecurity';
 
-export const MAX_MATERIAL_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB
 export const MAX_DECOMPRESSED_BYTES = 20 * 1024 * 1024; // 20 MB zip-bomb cap
 const MAX_STORED_RAW_TEXT = 120_000;
 
@@ -73,31 +77,10 @@ const EXT_TO_FORMAT: Record<string, MaterialFormat> = {
   json: 'json',
 };
 
-const DOCX_MIME = [
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.',
-  'doc',
-  'ument',
-].join('');
-
-const PPTX_MIME = [
-  'application/vnd.openxmlformats-officedocument.presentationml.',
-  'presentation',
-].join('');
-
-const DOC_LEGACY_MIME = 'application/msword';
-const PPT_LEGACY_MIME = 'application/vnd.ms-powerpoint';
-
-const FORMAT_TO_MIME: Record<MaterialFormat, string> = {
-  md: 'text/markdown',
-  txt: 'text/plain',
-  pdf: 'application/pdf',
-  docx: DOCX_MIME,
-  pptx: PPTX_MIME,
-  doc: DOC_LEGACY_MIME,
-  ppt: PPT_LEGACY_MIME,
-  html: 'text/html',
-  json: 'application/json',
-};
+const DOCX_MIME = MATERIAL_FORMAT_MIME.docx;
+const PPTX_MIME = MATERIAL_FORMAT_MIME.pptx;
+const DOC_LEGACY_MIME = MATERIAL_FORMAT_MIME.doc;
+const PPT_LEGACY_MIME = MATERIAL_FORMAT_MIME.ppt;
 
 /**
  * Portable UTF-8 decoder (uses TextDecoder fast path with ES2015 fallback for older Mini Programs).
@@ -170,10 +153,6 @@ export function detectMaterialFormat(fileName: string, mimeType?: string): Mater
   if (mime === 'text/plain') return 'txt';
   if (mime === 'application/json') return 'json';
   return null;
-}
-
-export function defaultMimeForFormat(format: MaterialFormat): string {
-  return FORMAT_TO_MIME[format];
 }
 
 export function guessTitleFromFileName(fileName: string): string {
@@ -255,9 +234,6 @@ function stripHtmlCommentsLinear(html: string): string {
   }
   return out;
 }
-
-export const SANDBOX_HTML_CSP =
-  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\';">';
 
 function findPrologueTagEnd(src: string, startLt: number): number {
   let i = startLt + 1;
