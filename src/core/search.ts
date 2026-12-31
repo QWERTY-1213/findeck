@@ -1,6 +1,6 @@
 import type { MaterialRecord } from '../data/materialsTypes';
 import type { Flashcard, KnowledgePoint, LangMode, ModuleId, ModuleMeta, QuizQuestion } from '../data/types';
-import { getCatalogSectionLabel, resolveMaterialCatalog } from './catalog';
+import { BUILTIN_COURSE_CATALOG, getCatalogSectionLabel, resolveMaterialCatalog } from './catalog';
 
 export interface SearchHit<T> {
   item: T;
@@ -358,7 +358,7 @@ export function filterHubDirectory(
   }
 
   const courseMetaText =
-    '金融市场与衍生品 金融市场与金融产品 双语衍生品工作台 期货 远期 期权定价 风险对冲 Financial Markets & Derivatives Risk Workbench SM-2 闪卡 记忆卡 量化沙盒 BSM IRP HWM Beta Margin';
+    `金融市场与衍生品 金融市场与金融产品 ${BUILTIN_COURSE_CATALOG.groupZh} 精算学(FRM) 精算学 FRM ${BUILTIN_COURSE_CATALOG.groupEn} 双语衍生品工作台 期货 远期 期权定价 风险对冲 Financial Markets & Derivatives Risk Workbench SM-2 闪卡 记忆卡 量化沙盒 BSM IRP HWM Beta Margin`;
   const courseHeaderMatched = tokensMatchText(tokens, courseMetaText);
   const courseMatched =
     courseHeaderMatched ||

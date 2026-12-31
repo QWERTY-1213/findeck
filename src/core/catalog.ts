@@ -24,8 +24,8 @@ export const CATALOG_SECTIONS: readonly CatalogSectionMeta[] = [
     shortZh: '学科',
     shortEn: 'Courses',
     defaultDocType: 'course',
-    groupPlaceholderZh: '如：金融学、概率论、会计学',
-    groupPlaceholderEn: 'e.g. Finance, Probability, Accounting',
+    groupPlaceholderZh: '如：精算学（FRM）、金融学、概率论、会计学',
+    groupPlaceholderEn: 'e.g. Actuarial Science (FRM), Finance, Probability',
   },
   {
     id: 'academics',
@@ -79,8 +79,8 @@ export type HubSortMode = 'grouped' | 'updated' | 'title';
 export const BUILTIN_COURSE_CATALOG = {
   id: 'builtin-course-finance',
   section: 'course' as CatalogSectionId,
-  groupZh: '金融学',
-  groupEn: 'Finance',
+  groupZh: '精算学（FRM）',
+  groupEn: 'Actuarial Science (FRM)',
   updatedAt: 1_767_050_000_000,
 };
 
@@ -378,14 +378,14 @@ export function collectGroupSuggestions(
   const presets: Record<CatalogSectionId, string[]> =
     lang === 'en'
       ? {
-          course: ['Finance', 'Mathematics', 'Economics', 'Accounting', 'General Ed'],
+          course: ['Actuarial Science (FRM)', 'Finance', 'Mathematics', 'Economics', 'Accounting', 'General Ed'],
           academics: ['Academic Status', 'Exams & Deferral', 'Major Transfer', 'Graduation'],
           awards: ['National Scholarship', 'Merit Evaluation', 'Financial Aid'],
           second_class: ['Volunteering', 'Social Practice', 'Competitions', 'Clubs'],
           general: ['Campus Guides', 'Lab Safety', 'Reference Notes'],
         }
       : {
-          course: ['金融学', '数理统计', '会计与经济', '专业核心课', '通识公共课'],
+          course: ['精算学（FRM）', '金融学', '数理统计', '会计与经济', '专业核心课', '通识公共课'],
           academics: ['学籍与评优', '选课与缓考', '转专业', '毕业与学位'],
           awards: ['国家奖学金', '校级奖学金', '综合测评', '助学金与认定'],
           second_class: ['志愿服务', '社会实践', '竞赛认定', '社团与素拓'],
@@ -403,7 +403,11 @@ export function collectGroupSuggestions(
 
 export function isEquivalentBuiltinCourseGroup(a?: string | null, b?: string | null): boolean {
   if (!a || !b) return false;
-  const set = new Set([BUILTIN_COURSE_CATALOG.groupZh, BUILTIN_COURSE_CATALOG.groupEn]);
+  const set = new Set([
+    BUILTIN_COURSE_CATALOG.groupZh,
+    '精算学(FRM)',
+    BUILTIN_COURSE_CATALOG.groupEn,
+  ]);
   return set.has(a) && set.has(b);
 }
 

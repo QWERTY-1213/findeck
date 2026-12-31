@@ -129,20 +129,22 @@ describe('v3.1 Homepage Directory Search, Original-Format Viewer & In-Document S
     expect(defer.totalMatchedDocs).toBe(1);
     expect(defer.totalMatchedNodes).toBeGreaterThanOrEqual(1);
 
-    // Regression: searching the visible Hub course title must match the flagship course
-    const courseByTitle = filterHubDirectory(
-      '金融市场与衍生品',
-      {
-        modules: MODULES,
-        knowledgePoints: KNOWLEDGE_POINTS,
-        flashcards: FLASHCARDS,
-        quizzes: QUIZZES,
-        materials: [BUILTIN_POLICY_GUIDE],
-      },
-      'zh'
-    );
-    expect(courseByTitle.course.matched).toBe(true);
-    expect(courseByTitle.totalMatchedDocs).toBe(1);
+    // Regression: searching the visible Hub course title & Actuarial Science (FRM) subgroup aliases must match
+    for (const q of ['金融市场与衍生品', '精算学（FRM）', '精算学(FRM)', 'FRM', 'Actuarial Science (FRM)']) {
+      const courseByMeta = filterHubDirectory(
+        q,
+        {
+          modules: MODULES,
+          knowledgePoints: KNOWLEDGE_POINTS,
+          flashcards: FLASHCARDS,
+          quizzes: QUIZZES,
+          materials: [BUILTIN_POLICY_GUIDE],
+        },
+        q.startsWith('Actuarial') ? 'en' : 'zh'
+      );
+      expect(courseByMeta.course.matched).toBe(true);
+      expect(courseByMeta.totalMatchedDocs).toBe(1);
+    }
 
     // Regression: EN mode search snippets must not leak Chinese prefixes
     const bsmEn = filterHubDirectory(

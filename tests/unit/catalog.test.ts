@@ -189,7 +189,7 @@ describe('University Catalog Taxonomy (src/core/catalog.ts)', () => {
 
     const courseSec = tree.sections.find((s) => s.meta.id === 'course')!;
     expect(courseSec.totalCount).toBe(2);
-    expect(courseSec.groups.map((g) => g.name)).toEqual(['金融学', '数理统计']);
+    expect(courseSec.groups.map((g) => g.name)).toEqual(['精算学（FRM）', '数理统计']);
 
     const secondSec = tree.sections.find((s) => s.meta.id === 'second_class')!;
     expect(secondSec.totalCount).toBe(0);
@@ -212,6 +212,8 @@ describe('University Catalog Taxonomy (src/core/catalog.ts)', () => {
 
     const suggestions = collectGroupSuggestions(items, 'awards', 'zh');
     expect(suggestions[0]).toBe('国家奖学金');
+    expect(collectGroupSuggestions([], 'course', 'zh')[0]).toBe('精算学（FRM）');
+    expect(collectGroupSuggestions([], 'course', 'en')[0]).toBe('Actuarial Science (FRM)');
   });
 
   it('guards against R1 edge cases: custom slash domainLabel, builtin lang-switch group equivalence, and canonical check', () => {
@@ -236,19 +238,45 @@ describe('University Catalog Taxonomy (src/core/catalog.ts)', () => {
     expect(resolvedCustom.section).toBe('course');
     expect(resolvedCustom.group).toBeUndefined(); // never blindly chopped at '/'
 
-    expect(isEquivalentBuiltinCourseGroup('金融学', 'Finance')).toBe(true);
+    expect(isEquivalentBuiltinCourseGroup('精算学（FRM）', 'Actuarial Science (FRM)')).toBe(true);
+    expect(isEquivalentBuiltinCourseGroup('精算学(FRM)', 'Actuarial Science (FRM)')).toBe(true);
+    expect(isEquivalentBuiltinCourseGroup('精算学(FRM)', '精算学（FRM）')).toBe(true);
+    expect(isEquivalentBuiltinCourseGroup('金融学', 'Finance')).toBe(false);
     expect(
-      matchesCatalogFilter({ section: 'course', group: 'Finance' }, 'public', 'course', '金融学')
+      matchesCatalogFilter(
+        { section: 'course', group: 'Actuarial Science (FRM)' },
+        'public',
+        'course',
+        '精算学（FRM）'
+      )
     ).toBe(true);
     expect(
-      matchesCatalogFilter({ section: 'course', group: '金融学' }, 'public', 'course', 'Finance')
+      matchesCatalogFilter(
+        { section: 'course', group: '精算学（FRM）' },
+        'public',
+        'course',
+        'Actuarial Science (FRM)'
+      )
+    ).toBe(true);
+    expect(
+      matchesCatalogFilter(
+        { section: 'course', group: '精算学(FRM)' },
+        'public',
+        'course',
+        '精算学（FRM）'
+      )
     ).toBe(true);
     // Non-course section with same group name MUST NOT trigger built-in course aliasing
     expect(
-      matchesCatalogFilter({ section: 'awards', group: '金融学' }, 'public', 'awards', 'Finance')
+      matchesCatalogFilter(
+        { section: 'awards', group: '精算学（FRM）' },
+        'public',
+        'awards',
+        'Actuarial Science (FRM)'
+      )
     ).toBe(false);
     expect(
-      matchesCatalogFilter({ section: 'awards', group: '金融学' }, 'public', 'awards', '金融学')
+      matchesCatalogFilter({ section: 'awards', group: '精算学（FRM）' }, 'public', 'awards', '精算学（FRM）')
     ).toBe(true);
   });
 });

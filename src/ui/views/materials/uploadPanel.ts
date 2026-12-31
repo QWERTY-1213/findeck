@@ -490,7 +490,7 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
     formGrid.appendChild(grpGroup);
 
     const modGroup = el('div', { className: 'field-group' });
-    modGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '归属模块（金融课关联）', 'Course Module Tag') }));
+    modGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '归属模块（内置课程关联）', 'Course Module Tag') }));
     const modSelect = el('select', { className: 'field-select' }) as HTMLSelectElement;
     const modChoices: Array<{ value: MaterialModuleTag; label: string }> = [
       { value: 'general', label: pickLangText(lang, '跨模块 / 独立资料', 'General / Independent') },

@@ -1292,8 +1292,8 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     document.querySelector('[data-hub-sort="grouped"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
 
-    // R1 regression: switching lang while builtin subgroup '金融学' is active keeps course visible!
-    document.querySelector('[data-hub-nav="sidebar"] [data-hub-group="金融学"]')?.click();
+    // R1 regression: switching lang while builtin subgroup '精算学（FRM）' is active keeps course visible!
+    document.querySelector('[data-hub-nav="sidebar"] [data-hub-group="精算学（FRM）"]')?.click();
     await new Promise((r) => setTimeout(r, 100));
     document.querySelector('.workbench-sidebar [data-lang="en"]')?.click();
     await new Promise((r) => setTimeout(r, 120));

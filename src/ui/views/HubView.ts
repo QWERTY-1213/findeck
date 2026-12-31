@@ -184,8 +184,12 @@ export class HubView {
       const kpIds = BUILTIN_KP_INDEX.filter(
         (k) => k.titleZh.toLowerCase().includes(qLower) || k.titleEn.toLowerCase().includes(qLower)
       ).map((k) => k.id);
+      const qTokens = qLower.split(/\s+/).filter(Boolean);
+      const courseFallbackHay =
+        `金融市场与衍生品 金融市场与金融产品 ${BUILTIN_COURSE_CATALOG.groupZh} 精算学(frm) 精算学 frm ${BUILTIN_COURSE_CATALOG.groupEn} financial markets derivatives`.toLowerCase();
       const courseMatched =
-        kpIds.length > 0 || '金融市场与衍生品 financial markets'.includes(qLower);
+        kpIds.length > 0 ||
+        (qTokens.length > 0 && qTokens.every((tok) => courseFallbackHay.includes(tok)));
       if (courseMatched) {
         totalDocs += 1;
         totalNodes += Math.max(1, kpIds.length);
