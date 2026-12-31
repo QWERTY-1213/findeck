@@ -1,4 +1,5 @@
 import type {
+  CatalogSectionId,
   CoursePackQuizItem,
   DocumentType,
   MaterialAnalysis,
@@ -17,6 +18,13 @@ import { slugifyHeading } from './markdown';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_DOC_TYPES = new Set<DocumentType>(['course', 'policy', 'general']);
+const ALLOWED_CATALOG_SECTIONS = new Set<CatalogSectionId>([
+  'course',
+  'academics',
+  'awards',
+  'second_class',
+  'general',
+]);
 const ALLOWED_MODULES = new Set<MaterialModuleTag>([
   'general',
   'm1',
@@ -60,6 +68,8 @@ function makeUniqueId(candidate: string, seen: Set<string>): string {
 
 export interface ParsedFrontmatter {
   docType?: DocumentType;
+  catalogSection?: CatalogSectionId;
+  catalogGroup?: string;
   title?: string;
   domainLabel?: string;
   moduleTag?: MaterialModuleTag;
@@ -225,6 +235,11 @@ export function parseMarkdownFrontmatter(rawMarkdown: string): ParsedFrontmatter
       if (ALLOWED_DOC_TYPES.has(lowered)) out.docType = lowered;
     } else if (key === 'title') {
       out.title = val.slice(0, 140);
+    } else if (key === 'catalogsection' || key === 'catalog_section' || key === 'section') {
+      const sec = val.toLowerCase() as CatalogSectionId;
+      if (ALLOWED_CATALOG_SECTIONS.has(sec)) out.catalogSection = sec;
+    } else if (key === 'cataloggroup' || key === 'catalog_group' || key === 'group' || key === 'subject') {
+      out.catalogGroup = val.slice(0, 32);
     } else if (key === 'domain' || key === 'domainlabel' || key === 'domain_label' || key === 'category') {
       out.domainLabel = val.slice(0, 60);
     } else if (key === 'module' || key === 'moduletag' || key === 'module_tag') {
@@ -798,6 +813,11 @@ export function parseFinDeckPackJson(
       };
     }
   }
+  const rawCatalogSec = safeStr(parsed.catalogSection, 24).toLowerCase() as CatalogSectionId;
+  const catalogSection: CatalogSectionId | undefined = ALLOWED_CATALOG_SECTIONS.has(rawCatalogSec)
+    ? rawCatalogSec
+    : undefined;
+  const catalogGroup = safeStr(parsed.catalogGroup, 32) || undefined;
   const domainLabel = safeStr(parsed.domainLabel, 60) || undefined;
   const tags = Array.isArray(parsed.tags)
     ? parsed.tags.map((t) => safeStr(t, 28)).filter(Boolean).slice(0, 8)
@@ -889,6 +909,8 @@ export function parseFinDeckPackJson(
 
   const analysis: MaterialAnalysis = {
     docType: docTypeRaw,
+    catalogSection,
+    catalogGroup,
     domainLabel,
     tags,
     summary,

@@ -1,12 +1,18 @@
+import {
+  buildCatalogTreeOverview,
+  type HubCatalogFilter,
+} from '../core/catalog';
 import { computeQuizAnalytics } from '../core/quiz';
 import { searchCurriculum, searchMaterials } from '../core/search';
 import { parseSubmitSlugFromQuery } from '../core/submissionProtocol';
 import { buildSessionQueue } from '../core/sm2';
+import { SAMPLE_FINDECK_POLICY_PACK_JSON } from '../data/builtinPolicyGuide';
 import { FLASHCARDS } from '../data/flashcards';
 import { KNOWLEDGE_POINTS } from '../data/knowledgePoints';
+import type { CatalogSectionId } from '../data/materialsTypes';
 import { QUIZZES } from '../data/quizzes';
 import type { LangMode } from '../data/types';
-import { clearEl, el, pickLangText, pickUiText } from './dom';
+import { clearEl, el, pickLangText, pickUiText, svgEl } from './dom';
 import type { AppStore, WorkspaceTab } from './store';
 import { renderMasteryRingSvg } from './svgCharts';
 import { FlashcardsView } from './views/FlashcardsView';
@@ -35,6 +41,37 @@ const TABS: readonly TabMeta[] = [
   { key: 'materials', zh: '文档与规章', en: 'Docs & Policy', shortZh: '文档', shortEn: 'Docs', group: 'docs' },
 ];
 
+function createChevronSvg(expanded: boolean): SVGSVGElement {
+  const svg = svgEl('svg', {
+    class: `chevron-icon${expanded ? ' is-open' : ''}`,
+    viewBox: '0 0 12 12',
+    width: 11,
+    height: 11,
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.7,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  });
+  svg.appendChild(svgEl('polyline', { points: '4 2.5 8 6 4 9.5' }));
+  return svg;
+}
+
+function downloadSamplePack(): void {
+  const blob = new Blob([SAMPLE_FINDECK_POLICY_PACK_JSON], {
+    type: 'application/octet-stream',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'lab-safety-demo.findeck.json';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
 export class FinDeckApp {
   private readonly hubView: HubView;
   private readonly notesView: NotesView;
@@ -53,6 +90,7 @@ export class FinDeckApp {
   private stageEl!: HTMLElement;
   private mobileBottomNavEl!: HTMLElement;
   private mobileHeaderObserver: ResizeObserver | null = null;
+  private collapsedSidebarSections = new Set<string>();
   private lastChromeKey = '';
   private lastStageKey = '';
   private lastActiveTab: WorkspaceTab | null = null;
@@ -188,7 +226,6 @@ export class FinDeckApp {
         ) {
           return;
         }
-        // Do not hijack `/` while a modal or fullscreen reader overlay is active
         if (document.querySelector('.orig-modal-backdrop, [role="dialog"][aria-modal="true"]')) {
           return;
         }
@@ -256,13 +293,22 @@ export class FinDeckApp {
     };
   }
 
-  private createLangSegmented(lang: LangMode): HTMLElement {
-    const seg = el('div', { className: 'segmented', attrs: { role: 'group', 'aria-label': 'Language Mode' } });
-    const modes: Array<{ key: LangMode; label: string }> = [
-      { key: 'zh', label: '中文' },
-      { key: 'bi', label: '双语' },
-      { key: 'en', label: 'EN' },
-    ];
+  private createLangSegmented(lang: LangMode, compact = false): HTMLElement {
+    const seg = el('div', {
+      className: `segmented${compact ? ' segmented-compact' : ''}`,
+      attrs: { role: 'group', 'aria-label': 'Language Mode' },
+    });
+    const modes: Array<{ key: LangMode; label: string }> = compact
+      ? [
+          { key: 'zh', label: '中' },
+          { key: 'bi', label: '双' },
+          { key: 'en', label: 'EN' },
+        ]
+      : [
+          { key: 'zh', label: '中文' },
+          { key: 'bi', label: '双语' },
+          { key: 'en', label: 'EN' },
+        ];
     for (const m of modes) {
       const btn = el('button', {
         className: `seg-btn${lang === m.key ? ' active' : ''}`,
@@ -275,46 +321,287 @@ export class FinDeckApp {
     return seg;
   }
 
-  private createThemeButton(lang: LangMode): HTMLElement {
+  private createThemeButton(lang: LangMode, iconOnly = false): HTMLElement {
     const theme = this.store.getTheme();
-    const label =
-      theme === 'light'
+    const label = iconOnly
+      ? theme === 'light'
+        ? '☾'
+        : '☀'
+      : theme === 'light'
         ? `☾ ${pickUiText(lang, '夜间', 'Dark')}`
         : `☀ ${pickUiText(lang, '日间', 'Light')}`;
     const btn = el('button', {
-      className: 'btn btn-sm',
+      className: iconOnly ? 'btn btn-sm theme-icon-btn' : 'btn btn-sm',
       text: label,
       attrs: {
         type: 'button',
         'data-action': 'toggle-theme',
         'aria-label': pickUiText(lang, '切换深浅主题', 'Toggle theme'),
+        title: pickUiText(lang, '切换深浅主题', 'Toggle theme'),
       },
     });
     btn.addEventListener('click', () => this.store.toggleTheme());
     return btn;
   }
 
-  private renderSidebar(lang: LangMode, activeTab: WorkspaceTab, counts: Record<WorkspaceTab, string>): void {
-    clearEl(this.sidebarEl);
+  private getActiveImportPreset(): { section?: CatalogSectionId; group?: string | null } | undefined {
+    const ui = this.store.getUi();
+    if (ui.hubDomainFilter !== 'all' && ui.hubDomainFilter !== 'private') {
+      return { section: ui.hubDomainFilter, group: ui.hubGroupFilter };
+    }
+    return undefined;
+  }
 
+  private renderSidebar(
+    lang: LangMode,
+    activeTab: WorkspaceTab,
+    counts: Record<WorkspaceTab, string>
+  ): void {
+    clearEl(this.sidebarEl);
+    const ui = this.store.getUi();
+    const matState = this.store.getMaterialsState();
+
+    // Quiet Editorial Wordmark
     const brand = el('div', { className: 'sidebar-brand' });
-    const title = el('h1', { className: 'masthead-title' });
-    title.appendChild(document.createTextNode('FinDeck'));
-    title.appendChild(el('span', { className: 'masthead-badge', text: '3.2' }));
-    brand.appendChild(title);
-    brand.appendChild(
-      el('p', {
-        className: 'masthead-sub',
-        text: pickUiText(
-          lang,
-          '文档拆解与复习手账',
-          'Course & Policy Library'
-        ),
-      })
-    );
+    const brandBtn = el('button', {
+      className: 'sidebar-brand-btn',
+      attrs: { type: 'button', 'aria-label': pickUiText(lang, '返回资料架', 'Return to Library') },
+    });
+    brandBtn.appendChild(el('span', { className: 'masthead-title-text', text: 'FinDeck' }));
+    brandBtn.appendChild(el('span', { className: 'masthead-ver mono', text: '3.3' }));
+    brandBtn.addEventListener('click', () => this.store.jumpToHub());
+    brand.appendChild(brandBtn);
     this.sidebarEl.appendChild(brand);
 
-    // Mastery Ring Widget
+    // Unified Context-Switching Body:
+    // On Hub -> Single University Catalog Tree (zero double-sidebar!)
+    // On Course/Materials -> Contextual Workspace Navigation with clear return to Catalog
+    if (activeTab === 'hub') {
+      this.renderSidebarCatalogTree(lang, ui.hubDomainFilter, ui.hubGroupFilter, matState);
+    } else if (activeTab === 'materials') {
+      this.renderSidebarMaterialsNav(lang, counts);
+    } else {
+      this.renderSidebarCourseNav(lang, activeTab, counts);
+    }
+
+    // Bottom Quiet Utility Footer
+    const controls = el('div', { className: 'sidebar-controls' });
+
+    const importQuickBtn = el('button', {
+      className: 'sidebar-import-link',
+      text: pickUiText(lang, '+ 导入文档', '+ Import Document'),
+      attrs: { type: 'button', 'data-action': 'sidebar-import' },
+    });
+    importQuickBtn.addEventListener('click', () =>
+      this.store.openMaterialUploader(activeTab === 'hub' ? this.getActiveImportPreset() : undefined)
+    );
+    controls.appendChild(importQuickBtn);
+
+    const compactRow = el('div', { className: 'sidebar-compact-controls' });
+    compactRow.appendChild(this.createLangSegmented(lang, true));
+    compactRow.appendChild(this.createThemeButton(lang, true));
+    controls.appendChild(compactRow);
+
+    const utilRow = el('div', { className: 'sidebar-util-links' });
+    const backupLink = el('button', {
+      className: 'sidebar-text-link',
+      text: pickUiText(lang, '数据备份', 'Backup'),
+      attrs: { type: 'button', 'data-action': 'sidebar-backup' },
+    });
+    backupLink.addEventListener('click', () => this.store.setTab('tools'));
+    utilRow.appendChild(backupLink);
+    utilRow.appendChild(el('span', { className: 'sidebar-util-dot', text: '·' }));
+    const sampleLink = el('button', {
+      className: 'sidebar-text-link',
+      text: pickUiText(lang, '示例包', 'Sample'),
+      attrs: { type: 'button', 'data-action': 'hub-download-sample' },
+    });
+    sampleLink.addEventListener('click', () => downloadSamplePack());
+    utilRow.appendChild(sampleLink);
+    controls.appendChild(utilRow);
+
+    this.sidebarEl.appendChild(controls);
+  }
+
+  private renderSidebarCatalogTree(
+    lang: LangMode,
+    activeFilter: HubCatalogFilter,
+    activeGroup: string | null,
+    matState: ReturnType<AppStore['getMaterialsState']>
+  ): void {
+    const overview = buildCatalogTreeOverview(matState.items, lang);
+    const nav = el('nav', {
+      className: 'sidebar-catalog-tree',
+      attrs: {
+        role: 'navigation',
+        'aria-label': pickUiText(lang, '大学事项目录', 'Library catalog'),
+        'data-hub-nav': 'sidebar',
+      },
+    });
+
+    // All Documents entry
+    const allActive = activeFilter === 'all' && !activeGroup;
+    const allBtn = el('button', {
+      className: `sidebar-tree-btn sidebar-tree-all${allActive ? ' active' : ''}`,
+      attrs: {
+        type: 'button',
+        'data-hub-filter': 'all',
+        'aria-pressed': String(allActive),
+      },
+    });
+    allBtn.appendChild(
+      el('span', {
+        className: 'sidebar-tree-label',
+        text: pickUiText(lang, '全部资料', 'All Library'),
+      })
+    );
+    allBtn.appendChild(
+      el('span', { className: 'sidebar-tree-count mono', text: String(overview.totalAllCount) })
+    );
+    allBtn.addEventListener('click', () => this.store.setHubCatalogScope('all', null));
+    nav.appendChild(allBtn);
+
+    nav.appendChild(
+      el('div', {
+        className: 'sidebar-group-label',
+        text: pickUiText(lang, '分类目录', 'SECTIONS'),
+      })
+    );
+
+    // 5 University Top-Level Sections + Collapsible 2nd-Level Subgroups
+    for (const sec of overview.sections) {
+      const secId = sec.meta.id;
+      const hasGroups = sec.groups.length > 0;
+      const isCollapsed = this.collapsedSidebarSections.has(secId);
+      const isSectionActive = activeFilter === secId && !activeGroup;
+
+      const row = el('div', { className: 'sidebar-tree-row' });
+      if (hasGroups) {
+        const caret = el('button', {
+          className: 'sidebar-tree-caret',
+          attrs: {
+            type: 'button',
+            'data-sidebar-toggle': secId,
+            'aria-expanded': String(!isCollapsed),
+            'aria-label': isCollapsed
+              ? pickUiText(lang, '展开二级分组', 'Expand subgroups')
+              : pickUiText(lang, '收起二级分组', 'Collapse subgroups'),
+          },
+        });
+        caret.appendChild(createChevronSvg(!isCollapsed));
+        caret.addEventListener('click', () => {
+          if (this.collapsedSidebarSections.has(secId)) {
+            this.collapsedSidebarSections.delete(secId);
+          } else {
+            this.collapsedSidebarSections.add(secId);
+          }
+          this.lastChromeKey = '';
+          this.render();
+        });
+        row.appendChild(caret);
+      } else {
+        row.appendChild(el('span', { className: 'sidebar-tree-spacer', attrs: { 'aria-hidden': 'true' } }));
+      }
+
+      const secBtn = el('button', {
+        className: `sidebar-tree-btn${isSectionActive ? ' active' : ''}${sec.totalCount === 0 ? ' is-empty' : ''}`,
+        attrs: {
+          type: 'button',
+          'data-hub-filter': secId,
+          'aria-pressed': String(isSectionActive),
+        },
+      });
+      secBtn.appendChild(
+        el('span', {
+          className: 'sidebar-tree-label',
+          text: pickUiText(lang, sec.meta.labelZh, sec.meta.labelEn),
+        })
+      );
+      secBtn.appendChild(
+        el('span', {
+          className: `sidebar-tree-count mono${sec.totalCount === 0 ? ' is-zero' : ''}`,
+          text: String(sec.totalCount),
+        })
+      );
+      secBtn.addEventListener('click', () => {
+        if (hasGroups && this.collapsedSidebarSections.has(secId)) {
+          this.collapsedSidebarSections.delete(secId);
+        }
+        this.store.setHubCatalogScope(secId, null);
+      });
+      row.appendChild(secBtn);
+      nav.appendChild(row);
+
+      if (hasGroups && !isCollapsed) {
+        const subList = el('ul', { className: 'sidebar-tree-sublist' });
+        for (const grp of sec.groups) {
+          const isGrpActive = activeFilter === secId && activeGroup === grp.name;
+          const li = el('li');
+          const subBtn = el('button', {
+            className: `sidebar-tree-subbtn${isGrpActive ? ' active' : ''}`,
+            attrs: {
+              type: 'button',
+              'data-hub-section': secId,
+              'data-hub-group': grp.name,
+              'aria-pressed': String(isGrpActive),
+              title: grp.name,
+            },
+          });
+          subBtn.appendChild(el('span', { className: 'sidebar-tree-label', text: grp.name }));
+          subBtn.appendChild(
+            el('span', { className: 'sidebar-tree-count mono', text: String(grp.count) })
+          );
+          subBtn.addEventListener('click', () => this.store.setHubCatalogScope(secId, grp.name));
+          li.appendChild(subBtn);
+          subList.appendChild(li);
+        }
+        nav.appendChild(subList);
+      }
+    }
+
+    nav.appendChild(el('div', { className: 'sidebar-divider' }));
+
+    // Private Passcode Zone below hairline divider
+    const privActive = activeFilter === 'private';
+    const privBtn = el('button', {
+      className: `sidebar-tree-btn sidebar-tree-private${privActive ? ' active' : ''}${overview.privateCount === 0 ? ' is-empty' : ''}`,
+      attrs: {
+        type: 'button',
+        'data-hub-filter': 'private',
+        'aria-pressed': String(privActive),
+      },
+    });
+    const privLabelWrap = el('span', { className: 'sidebar-tree-label' });
+    privLabelWrap.textContent = matState.activePasscode
+      ? pickUiText(lang, '口令私密 · 已解锁', 'Private · Unlocked')
+      : pickUiText(lang, '口令私密', 'Private');
+    privBtn.appendChild(privLabelWrap);
+    privBtn.appendChild(
+      el('span', {
+        className: `sidebar-tree-count mono${overview.privateCount === 0 ? ' is-zero' : ''}`,
+        text: String(overview.privateCount),
+      })
+    );
+    privBtn.addEventListener('click', () => this.store.setHubCatalogScope('private', null));
+    nav.appendChild(privBtn);
+
+    this.sidebarEl.appendChild(nav);
+  }
+
+  private renderSidebarCourseNav(
+    lang: LangMode,
+    activeTab: WorkspaceTab,
+    counts: Record<WorkspaceTab, string>
+  ): void {
+    const backBtn = el('button', {
+      className: 'sidebar-back-btn',
+      text: `← ${pickUiText(lang, '返回资料架', 'All Library')}`,
+      attrs: { type: 'button', 'data-tab': 'hub', 'data-action': 'sidebar-back-hub' },
+    });
+    backBtn.addEventListener('click', () => this.store.jumpToHub());
+    this.sidebarEl.appendChild(backBtn);
+
+    // Course Mastery Widget (strictly scoped inside the Course workspace)
     const progress = this.store.getProgress();
     const cardStates = Object.values(progress.cards);
     const masteredCards = cardStates.filter((c) => c.status === 'mastered').length;
@@ -334,7 +621,7 @@ export class FinDeckApp {
     const stats = el('div', { className: 'mastery-stats' });
     stats.appendChild(
       el('strong', {
-        text: pickUiText(lang, '课程掌握指数', 'Course Mastery'),
+        text: pickUiText(lang, '金融市场与衍生品', 'Financial Markets'),
       })
     );
     stats.appendChild(
@@ -360,8 +647,14 @@ export class FinDeckApp {
     masteryCard.appendChild(stats);
     this.sidebarEl.appendChild(masteryCard);
 
-    // Grouped Navigation Tabs
     const nav = el('nav', { className: 'sidebar-nav', attrs: { role: 'tablist' } });
+    nav.appendChild(
+      el('div', {
+        className: 'sidebar-group-label',
+        text: pickUiText(lang, '课程工作台', 'COURSE WORKBENCH'),
+      })
+    );
+
     const renderTabBtn = (tab: TabMeta) => {
       const isActive = activeTab === tab.key;
       const btn = el('button', {
@@ -379,64 +672,97 @@ export class FinDeckApp {
       nav.appendChild(btn);
     };
 
-    renderTabBtn(TABS[0]); // Hub
-
-    nav.appendChild(
-      el('div', {
-        className: 'sidebar-group-label',
-        text: pickUiText(lang, '示范课程', 'COURSE'),
-      })
-    );
     for (const tab of TABS.filter((t) => t.group === 'course')) {
       renderTabBtn(tab);
     }
 
-    nav.appendChild(
-      el('div', {
-        className: 'sidebar-group-label',
-        text: pickUiText(lang, '资料与规章', 'DOCUMENTS'),
-      })
-    );
+    nav.appendChild(el('div', { className: 'sidebar-divider' }));
     for (const tab of TABS.filter((t) => t.group === 'docs')) {
       renderTabBtn(tab);
     }
 
     this.sidebarEl.appendChild(nav);
+  }
 
-    // Bottom Controls
-    const controls = el('div', { className: 'sidebar-controls' });
-
-    const importQuickBtn = el('button', {
-      className: 'btn btn-sm sidebar-import-btn',
-      text: pickUiText(lang, '+ 导入文档', '+ Import'),
-      attrs: { type: 'button' },
+  private renderSidebarMaterialsNav(
+    lang: LangMode,
+    counts: Record<WorkspaceTab, string>
+  ): void {
+    const backBtn = el('button', {
+      className: 'sidebar-back-btn',
+      text: `← ${pickUiText(lang, '返回资料架', 'All Library')}`,
+      attrs: { type: 'button', 'data-tab': 'hub', 'data-action': 'sidebar-back-hub' },
     });
-    importQuickBtn.addEventListener('click', () => this.store.openMaterialUploader());
-    controls.appendChild(importQuickBtn);
+    backBtn.addEventListener('click', () => this.store.jumpToHub());
+    this.sidebarEl.appendChild(backBtn);
 
-    const langRow = el('div', { className: 'control-row' });
-    langRow.appendChild(
-      el('span', { className: 'field-label', text: pickUiText(lang, '语言', 'Lang') })
+    const nav = el('nav', { className: 'sidebar-nav', attrs: { role: 'tablist' } });
+    nav.appendChild(
+      el('div', {
+        className: 'sidebar-group-label',
+        text: pickUiText(lang, '文档工作台', 'DOCUMENT READER'),
+      })
     );
-    langRow.appendChild(this.createLangSegmented(lang));
-    controls.appendChild(langRow);
 
-    const themeRow = el('div', { className: 'control-row' });
-    themeRow.appendChild(
-      el('span', { className: 'field-label', text: pickUiText(lang, '主题', 'Theme') })
-    );
-    themeRow.appendChild(this.createThemeButton(lang));
-    controls.appendChild(themeRow);
-
-    const backupBtn = el('button', {
-      className: 'btn btn-sm',
-      text: pickUiText(lang, 'JSON 备份 / 导入', 'JSON Backup / Import'),
-      attrs: { type: 'button' },
+    const docsTab = TABS.find((t) => t.key === 'materials')!;
+    const activeDocBtn = el('button', {
+      className: 'sidebar-tab-btn active',
+      attrs: {
+        type: 'button',
+        role: 'tab',
+        'data-tab': 'materials',
+        'aria-selected': 'true',
+      },
     });
-    backupBtn.addEventListener('click', () => this.store.setTab('tools'));
-    controls.appendChild(backupBtn);
+    activeDocBtn.appendChild(el('span', { text: pickUiText(lang, docsTab.zh, docsTab.en) }));
+    activeDocBtn.appendChild(el('span', { className: 'tab-count-pill', text: counts.materials }));
+    nav.appendChild(activeDocBtn);
 
-    this.sidebarEl.appendChild(controls);
+    // Quick section directory links back into Hub
+    const overview = buildCatalogTreeOverview(this.store.getMaterialsState().items, lang);
+    nav.appendChild(
+      el('div', {
+        className: 'sidebar-group-label',
+        text: pickUiText(lang, '快速切回分类', 'JUMP TO SECTION'),
+      })
+    );
+    for (const sec of overview.sections) {
+      const sBtn = el('button', {
+        className: `sidebar-tree-btn${sec.totalCount === 0 ? ' is-empty' : ''}`,
+        attrs: { type: 'button' },
+      });
+      sBtn.appendChild(
+        el('span', {
+          className: 'sidebar-tree-label',
+          text: pickUiText(lang, sec.meta.labelZh, sec.meta.labelEn),
+        })
+      );
+      sBtn.appendChild(
+        el('span', {
+          className: `sidebar-tree-count mono${sec.totalCount === 0 ? ' is-zero' : ''}`,
+          text: String(sec.totalCount),
+        })
+      );
+      sBtn.addEventListener('click', () => {
+        this.store.setHubCatalogScope(sec.meta.id, null);
+        this.store.jumpToHub();
+      });
+      nav.appendChild(sBtn);
+    }
+
+    nav.appendChild(el('div', { className: 'sidebar-divider' }));
+    const courseJump = el('button', {
+      className: 'sidebar-tab-btn',
+      attrs: { type: 'button', 'data-tab': 'notes' },
+    });
+    courseJump.appendChild(
+      el('span', { text: pickUiText(lang, '金融市场与衍生品', 'Financial Markets') })
+    );
+    courseJump.appendChild(el('span', { className: 'tab-count-pill', text: counts.notes }));
+    courseJump.addEventListener('click', () => this.store.setTab('notes'));
+    nav.appendChild(courseJump);
+
+    this.sidebarEl.appendChild(nav);
   }
 
   private renderBreadcrumb(lang: LangMode, activeTab: WorkspaceTab): void {
@@ -500,22 +826,47 @@ export class FinDeckApp {
       className: 'mobile-brand-btn',
       attrs: { type: 'button', 'aria-label': pickUiText(lang, '返回资料架', 'Return to Library') },
     });
-    const title = el('span', { className: 'masthead-title' });
-    title.style.fontSize = '1.08rem';
-    title.appendChild(document.createTextNode('FinDeck'));
-    title.appendChild(el('span', { className: 'masthead-badge', text: '3.2' }));
-    brandBtn.appendChild(title);
+    brandBtn.appendChild(el('span', { className: 'mobile-brand-word', text: 'FinDeck' }));
+    brandBtn.appendChild(el('span', { className: 'masthead-ver mono', text: '3.3' }));
     brandBtn.addEventListener('click', () => this.store.jumpToHub());
     top.appendChild(brandBtn);
 
     const controls = el('div', { className: 'mobile-header-controls' });
-    controls.appendChild(this.createLangSegmented(lang));
-    controls.appendChild(this.createThemeButton(lang));
+    controls.appendChild(this.createLangSegmented(lang, true));
+    controls.appendChild(this.createThemeButton(lang, true));
     top.appendChild(controls);
     this.mobileHeaderEl.appendChild(top);
 
+    // Context-Aware Mobile Bottom Nav (Zero crowding & zero overlap at 360px/390px!)
     clearEl(this.mobileBottomNavEl);
-    for (const tab of TABS) {
+    const isCourseWorkspace =
+      activeTab === 'notes' ||
+      activeTab === 'cards' ||
+      activeTab === 'quiz' ||
+      activeTab === 'tools';
+
+    const mobileTabs: Array<{
+      key: WorkspaceTab;
+      zh: string;
+      en: string;
+    }> = isCourseWorkspace
+      ? [
+          { key: 'hub', zh: '目录', en: 'Index' },
+          { key: 'notes', zh: '笔记', en: 'Notes' },
+          { key: 'cards', zh: '闪卡', en: 'Cards' },
+          { key: 'quiz', zh: '测验', en: 'Quiz' },
+          { key: 'tools', zh: '沙盒', en: 'Tools' },
+        ]
+      : [
+          { key: 'hub', zh: '资料架', en: 'Library' },
+          { key: 'materials', zh: '文档', en: 'Docs' },
+          { key: 'notes', zh: '课程', en: 'Course' },
+          { key: 'tools', zh: '工具', en: 'Tools' },
+        ];
+
+    this.mobileBottomNavEl.className = `mobile-bottom-nav ${isCourseWorkspace ? 'cols-5' : 'cols-4'}`;
+
+    for (const tab of mobileTabs) {
       const isActive = activeTab === tab.key;
       const btn = el('button', {
         className: `mobile-nav-btn${isActive ? ' active' : ''}`,
@@ -526,12 +877,12 @@ export class FinDeckApp {
           'aria-selected': String(isActive),
         },
       });
-      if (lang === 'bi') {
-        btn.appendChild(el('span', { text: tab.shortZh }));
-        btn.appendChild(el('span', { className: 'mobile-nav-sub', text: tab.shortEn }));
-      } else {
-        btn.appendChild(el('span', { text: lang === 'en' ? tab.shortEn : tab.shortZh }));
-      }
+      btn.appendChild(
+        el('span', {
+          className: 'mobile-nav-label',
+          text: lang === 'en' ? tab.en : tab.zh,
+        })
+      );
       btn.addEventListener('click', () => this.store.setTab(tab.key));
       this.mobileBottomNavEl.appendChild(btn);
     }
@@ -721,12 +1072,13 @@ export class FinDeckApp {
     if (isHub) {
       this.searchDropdownEl.hidden = true;
     } else {
-      // Always keep search dropdown responsive without tearing down sidebar/chrome on pure typing
       this.renderSearchDropdown(lang, ui.searchQuery);
     }
 
     const chromeKey = JSON.stringify([
       ui.activeTab,
+      ui.hubDomainFilter,
+      ui.hubGroupFilter,
       ui.selectedMaterialId,
       this.store.getMutationRevision(),
       progress.lang,
@@ -743,6 +1095,8 @@ export class FinDeckApp {
     const stageKey = JSON.stringify([
       ui.activeTab,
       ui.hubDomainFilter,
+      ui.hubGroupFilter,
+      ui.hubSortMode,
       ui.notesModFilter,
       ui.notesBookmarksOnly,
       ui.cardsModFilter,

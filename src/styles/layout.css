@@ -22,18 +22,17 @@
   background: var(--paper);
 }
 
-/* Mobile Sticky Header (<960px) */
+/* Mobile Sticky Header (<960px) — Razor-sharp single line, zero wrap/overlap */
 .mobile-header {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: var(--card);
+  background: var(--paper);
   border-bottom: 1px solid var(--rule);
-  padding: 10px 14px;
+  padding: 8px 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  box-shadow: var(--shadow-sm);
+  gap: 0;
 }
 
 .mobile-header-top {
@@ -42,13 +41,15 @@
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  flex-wrap: nowrap;
 }
 
 .mobile-header-controls {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 /* Main Stage */
@@ -57,7 +58,7 @@
   width: 100%;
   max-width: var(--stage-max);
   margin: 0 auto;
-  padding: 16px 14px calc(88px + env(safe-area-inset-bottom));
+  padding: 12px 14px calc(76px + env(safe-area-inset-bottom));
   min-width: 0;
 }
 
@@ -94,7 +95,7 @@
   }
 }
 
-/* Mobile Bottom Nav (<960px) */
+/* Mobile Bottom Nav (<960px) — Context-aware 3-col / 5-col hairline bar */
 .mobile-bottom-nav {
   position: fixed;
   left: 0;
@@ -102,28 +103,51 @@
   bottom: 0;
   z-index: 45;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   background: var(--card);
   border-top: 1px solid var(--rule);
-  padding: 6px 2px calc(6px + env(safe-area-inset-bottom));
-  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+  padding: 0 4px env(safe-area-inset-bottom);
+}
+
+.mobile-bottom-nav.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.mobile-bottom-nav.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.mobile-bottom-nav.cols-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .mobile-nav-btn {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 1px;
-  padding: 6px 1px;
+  min-height: 46px;
+  padding: 8px 4px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-top: 2px solid transparent;
+  margin-top: -1px;
+  border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 0.72rem;
-  font-weight: 600;
+  font-size: 0.78rem;
+  font-weight: 500;
   line-height: 1.2;
   min-width: 0;
+  overflow: hidden;
+}
+
+.mobile-nav-label {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -135,7 +159,9 @@
 
 .mobile-nav-btn.active {
   color: var(--accent);
-  background: var(--accent-soft);
+  border-top-color: var(--accent);
+  background: transparent;
+  font-weight: 600;
 }
 
 /* Grids inside views */
@@ -192,7 +218,7 @@
     position: sticky;
     top: 0;
     height: 100dvh;
-    overflow-y: auto;
+    overflow: hidden;
     padding: 16px 14px;
     background: var(--card);
     border-right: 1px solid var(--rule);

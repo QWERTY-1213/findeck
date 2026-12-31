@@ -687,6 +687,19 @@ export function sanitizeAnalysisPayload(
     glossary,
     flashcardDrafts,
   };
+  const allowedCatalogSections = new Set([
+    'course',
+    'academics',
+    'awards',
+    'second_class',
+    'general',
+  ]);
+  const rawCatalogSec = safeStr(src.catalogSection, 24).toLowerCase();
+  if (allowedCatalogSections.has(rawCatalogSec)) {
+    sanitized.catalogSection = rawCatalogSec;
+  }
+  const catalogGroup = safeStr(src.catalogGroup, 32);
+  if (catalogGroup) sanitized.catalogGroup = catalogGroup;
   const domainLabel = safeStr(src.domainLabel, 60);
   if (domainLabel) sanitized.domainLabel = domainLabel;
   const tags = safeStringArray(src.tags, 8).map((t) => t.slice(0, 28));

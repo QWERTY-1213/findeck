@@ -426,6 +426,7 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
     status?: SubmissionInternalStatus | 'all';
     campaignId?: string;
     cursorCreatedAt?: number;
+    cursorId?: string;
     limit?: number;
   }): Promise<AdminSubmissionsPage> {
     const limit = Math.max(1, Math.min(50, options?.limit ?? 30));
@@ -436,12 +437,20 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
     if (options?.campaignId) {
       list = list.filter((s) => s.campaignId === options.campaignId);
     }
-    if (options?.cursorCreatedAt) {
-      list = list.filter((s) => s.createdAt < options.cursorCreatedAt!);
+    if (typeof options?.cursorCreatedAt === 'number' && Number.isFinite(options.cursorCreatedAt)) {
+      const ts = Math.floor(options.cursorCreatedAt);
+      const cid = (options.cursorId ?? '').trim();
+      list = list.filter((s) =>
+        cid ? s.createdAt < ts || (s.createdAt === ts && s.id < cid) : s.createdAt < ts
+      );
     }
-    list.sort((a, b) => b.createdAt - a.createdAt);
+    list.sort((a, b) => {
+      if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+      return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+    });
     const hasMore = list.length > limit;
     const page = hasMore ? list.slice(0, limit) : list;
+    const last = page[page.length - 1];
 
     let logicalCount = 0;
     let logicalBytes = 0;
@@ -454,7 +463,8 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
 
     return {
       submissions: page.map((s) => this.toAdminSub(s)),
-      nextCursorCreatedAt: hasMore ? page[page.length - 1].createdAt : null,
+      nextCursorCreatedAt: hasMore && last ? last.createdAt : null,
+      nextCursorId: hasMore && last ? last.id : null,
       stats: {
         logicalCount,
         logicalBytes,
@@ -466,7 +476,16 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
     };
   }
 
-  async downloadAdminSubmissionFile(submissionId: string): Promise<MaterialFilePayload | null> {
+  async downloadAdminSubmissionFile(
+    submissionId: string,
+    _adminToken?: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<MaterialFilePayload | null> {
+    if (options?.signal?.aborted) {
+      const err = new Error('Download aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
     const s = this.submissions.get(submissionId);
     if (!s || s.status === 'erased' || s.storageReleased || !s.bytes) return null;
     const copy = new Uint8Array(s.bytes.byteLength);
@@ -633,13 +652,31 @@ export class SupabaseSubmissionsAdapter implements SubmissionsRepository {
     return buildSupabaseApiHeaders(this.anonKey, extra);
   }
 
-  private async request(url: string, init: RequestInit): Promise<Response> {
+  private async request(
+    url: string,
+    init: RequestInit,
+    externalSignal?: AbortSignal
+  ): Promise<Response> {
+    if (externalSignal?.aborted) {
+      const abortErr = new Error('Request aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), CLOUD_TIMEOUT_MS) : null;
+    const onExternalAbort = (): void => {
+      ctrl?.abort();
+    };
+    if (ctrl && externalSignal) {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     try {
       return await this.fetchImpl(url, ctrl ? { ...init, signal: ctrl.signal } : init);
     } finally {
       if (timer) clearTimeout(timer);
+      if (ctrl && externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
     }
   }
 
@@ -862,33 +899,56 @@ export class SupabaseSubmissionsAdapter implements SubmissionsRepository {
 
   async downloadAdminSubmissionFile(
     submissionId: string,
-    adminToken?: string
+    adminToken?: string,
+    options?: { signal?: AbortSignal }
   ): Promise<MaterialFilePayload | null> {
-    const res = await this.request(
-      `${this.baseEndpoint}/admin/submissions/${encodeURIComponent(submissionId)}/file`,
-      {
-        method: 'GET',
-        headers: this.headers({ 'x-admin-token': (adminToken ?? '').trim() }),
+    const externalSignal = options?.signal;
+    if (externalSignal?.aborted) {
+      const abortErr = new Error('Request aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), CLOUD_TIMEOUT_MS) : null;
+    const onExternalAbort = (): void => {
+      ctrl?.abort();
+    };
+    if (ctrl && externalSignal) {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    try {
+      const res = await this.fetchImpl(
+        `${this.baseEndpoint}/admin/submissions/${encodeURIComponent(submissionId)}/file`,
+        {
+          method: 'GET',
+          headers: this.headers({ 'x-admin-token': (adminToken ?? '').trim() }),
+          ...(ctrl ? { signal: ctrl.signal } : {}),
+        }
+      );
+      if (res.status === 404 || res.status === 410) return null;
+      if (!res.ok) await this.throwResponseError(res);
+      const cd = res.headers.get('Content-Disposition') ?? '';
+      const match = /filename\*=UTF-8''([^\s;]+)/i.exec(cd);
+      let fileName = `${submissionId}.bin`;
+      if (match?.[1]) {
+        try {
+          fileName = decodeURIComponent(match[1]);
+        } catch {
+          // ignore
+        }
       }
-    );
-    if (res.status === 404 || res.status === 410) return null;
-    if (!res.ok) await this.throwResponseError(res);
-    const cd = res.headers.get('Content-Disposition') ?? '';
-    const match = /filename\*=UTF-8''([^\s;]+)/i.exec(cd);
-    let fileName = `${submissionId}.bin`;
-    if (match?.[1]) {
-      try {
-        fileName = decodeURIComponent(match[1]);
-      } catch {
-        // ignore
+      const buf = await res.arrayBuffer();
+      return {
+        bytes: new Uint8Array(buf),
+        mimeType: 'application/octet-stream',
+        fileName,
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (ctrl && externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
       }
     }
-    const buf = await res.arrayBuffer();
-    return {
-      bytes: new Uint8Array(buf),
-      mimeType: 'application/octet-stream',
-      fileName,
-    };
   }
 
   async approveSubmission(

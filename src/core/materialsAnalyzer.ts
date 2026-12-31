@@ -1,4 +1,5 @@
 import type {
+  CatalogSectionId,
   DocumentType,
   MaterialAnalysis,
   MaterialFlashcardDraft,
@@ -8,6 +9,12 @@ import type {
   MaterialModuleTag,
   PptxDeckMeta,
 } from '../data/materialsTypes';
+import {
+  formatCatalogDomainLabel,
+  inferCatalogSection,
+  isCatalogSectionId,
+  sanitizeCatalogGroup,
+} from './catalog';
 import type { ModuleId } from '../data/types';
 import {
   detectDocumentType,
@@ -344,8 +351,17 @@ export function normalizeMaterialAnalysis(raw: unknown): MaterialAnalysis {
     }
   }
 
+  const rawCatalogSec =
+    typeof obj.catalogSection === 'string' ? obj.catalogSection.trim().toLowerCase() : '';
+  const catalogSection: CatalogSectionId | undefined = isCatalogSectionId(rawCatalogSec)
+    ? rawCatalogSec
+    : undefined;
+  const catalogGroup = sanitizeCatalogGroup(obj.catalogGroup);
+
   return {
     docType,
+    catalogSection,
+    catalogGroup,
     domainLabel:
       typeof obj.domainLabel === 'string' && obj.domainLabel.trim()
         ? obj.domainLabel.trim().slice(0, 60)
@@ -467,18 +483,24 @@ export function analyzeMaterialContent(input: {
         })
       : undefined;
 
+  const catalogSection =
+    fm.catalogSection ??
+    inferCatalogSection({
+      docType,
+      title: fm.title ?? input.fileName,
+      domainLabel: fm.domainLabel,
+      tags: fm.tags,
+      summary,
+    });
+  const catalogGroup = sanitizeCatalogGroup(fm.catalogGroup);
+
   const domainLabel =
-    fm.domainLabel ??
-    (docType === 'policy'
-      ? '规章制度 · 办事指南'
-      : docType === 'course'
-        ? suggestedModule !== 'general'
-          ? '金融工程 · 课程资料'
-          : '学科课件 · 复习笔记'
-        : '通用参考资料');
+    fm.domainLabel ?? formatCatalogDomainLabel(catalogSection, catalogGroup);
 
   return {
     docType,
+    catalogSection,
+    catalogGroup,
     domainLabel,
     tags: fm.tags,
     summary,

@@ -1,5 +1,17 @@
 import { browserInflate } from '../../adapters/inflate';
 import {
+  CATALOG_SECTIONS,
+  collectGroupSuggestions,
+  formatCatalogDomainLabel,
+  getCatalogSectionLabel,
+  getCatalogSectionMeta,
+  getDefaultDocTypeForSection,
+  inferCatalogSection,
+  isCanonicalCatalogDomainLabel,
+  resolveMaterialCatalog,
+  sanitizeCatalogGroup,
+} from '../../core/catalog';
+import {
   extractPolicyAnalysis,
   type ParsedFrontmatter,
   parseFinDeckPackJson,
@@ -25,6 +37,7 @@ import {
 } from '../../core/originalViewer';
 import { SAMPLE_FINDECK_POLICY_PACK_JSON } from '../../data/builtinPolicyGuide';
 import {
+  type CatalogSectionId,
   type DocumentType,
   type MaterialAnalysis,
   type MaterialFormat,
@@ -55,6 +68,8 @@ interface UploadDraftState {
   pairedAttachmentName?: string;
   title: string;
   docType: DocumentType;
+  catalogSection: CatalogSectionId;
+  catalogGroup: string;
   moduleTag: MaterialModuleTag;
   visibility: MaterialVisibility;
   passcode: string;
@@ -73,6 +88,8 @@ interface InlineEditDraft {
   recordId: string;
   title: string;
   docType: DocumentType;
+  catalogSection: CatalogSectionId;
+  catalogGroup: string;
   moduleTag: MaterialModuleTag;
   summary: string;
   keyPointsText: string;
@@ -156,6 +173,8 @@ export class MaterialsView {
   private showUploadPanel = false;
   private showCloudPanel = false;
   private showPasscodePanel = false;
+  private presetCatalogSection: CatalogSectionId | null = null;
+  private presetCatalogGroup: string | null = null;
   private confirmDeleteId: string | null = null;
   private draft: UploadDraftState | null = null;
   private cloudFormDraft: CloudFormDraft | null = null;
@@ -227,6 +246,8 @@ export class MaterialsView {
     this.lastRenderedRecordId = null;
     this.confirmDeleteId = null;
     this.editDraft = null;
+    this.presetCatalogSection = null;
+    this.presetCatalogGroup = null;
     this.statusNotice = null;
     this.lastContainer = null;
     this.origBodyEl = null;
@@ -331,6 +352,8 @@ export class MaterialsView {
     this.failedDetailForId = null;
     this.confirmDeleteId = null;
     this.editDraft = null;
+    this.presetCatalogSection = null;
+    this.presetCatalogGroup = null;
     this.policyUiState = createPolicyInteractiveState();
   }
 
@@ -408,6 +431,14 @@ export class MaterialsView {
       this.showUploadPanel = true;
       this.showCloudPanel = false;
       this.showPasscodePanel = false;
+      this.presetCatalogSection = intent.presetCatalogSection;
+      this.presetCatalogGroup = intent.presetCatalogGroup;
+      if (this.draft && intent.presetCatalogSection) {
+        this.draft.catalogSection = intent.presetCatalogSection;
+        if (intent.presetCatalogGroup) {
+          this.draft.catalogGroup = intent.presetCatalogGroup;
+        }
+      }
     }
     if (intent.openPasscode) {
       this.showPasscodePanel = true;
@@ -539,6 +570,8 @@ export class MaterialsView {
       this.showUploadPanel = !this.showUploadPanel;
       if (!this.showUploadPanel) {
         this.fileParseSeq += 1;
+        this.presetCatalogSection = null;
+        this.presetCatalogGroup = null;
       }
       this.editDraft = null;
       this.statusNotice = null;
@@ -1115,6 +1148,18 @@ export class MaterialsView {
             return;
           }
           const pack = packRes.pack;
+          const inferredSec =
+            pack.analysis.catalogSection ??
+            this.presetCatalogSection ??
+            inferCatalogSection({
+              docType: pack.docType,
+              title: pack.title,
+              domainLabel: pack.analysis.domainLabel,
+              tags: pack.analysis.tags,
+              summary: pack.analysis.summary,
+            });
+          const inferredGrp =
+            pack.analysis.catalogGroup ?? this.presetCatalogGroup ?? '';
           this.draft = {
             isAgentPack: true,
             parsed: {
@@ -1130,6 +1175,8 @@ export class MaterialsView {
             bytes,
             title: pack.title,
             docType: pack.docType,
+            catalogSection: inferredSec,
+            catalogGroup: inferredGrp,
             moduleTag: pack.moduleTag,
             visibility: pack.visibility,
             passcode: '',
@@ -1159,14 +1206,32 @@ export class MaterialsView {
         );
         if (seq !== this.fileParseSeq) return;
         const fm = parsed.format === 'md' ? parseMarkdownFrontmatter(parsed.rawText) : null;
+        const presetDocHint =
+          !fm?.docType && this.presetCatalogSection
+            ? getDefaultDocTypeForSection(this.presetCatalogSection)
+            : undefined;
         const analysis = analyzeMaterialContent({
           fileName: parsed.cleanFileName,
           format: parsed.format,
           text: parsed.rawText,
           headings: parsed.headings,
           warning: parsed.warning,
+          docTypeHint: presetDocHint,
           pptxMeta: parsed.pptxMeta,
         });
+        const draftSection =
+          fm?.catalogSection ??
+          this.presetCatalogSection ??
+          analysis.catalogSection ??
+          inferCatalogSection({
+            docType: analysis.docType,
+            title: fm?.title || parsed.titleGuess,
+            domainLabel: analysis.domainLabel,
+            tags: analysis.tags,
+            summary: analysis.summary,
+          });
+        const draftGroup =
+          fm?.catalogGroup ?? this.presetCatalogGroup ?? analysis.catalogGroup ?? '';
         this.draft = {
           isAgentPack: false,
           parsed,
@@ -1174,6 +1239,8 @@ export class MaterialsView {
           bytes,
           title: fm?.title || parsed.titleGuess,
           docType: analysis.docType,
+          catalogSection: draftSection,
+          catalogGroup: draftGroup,
           moduleTag: analysis.suggestedModule,
           visibility: 'public',
           passcode: '',
@@ -1218,14 +1285,21 @@ export class MaterialsView {
     });
 
     dropzone.appendChild(fileInput);
+    const presetHintSuffix = this.presetCatalogSection
+      ? pickLangText(
+          lang,
+          `（将预设归入「${getCatalogSectionLabel(this.presetCatalogSection, lang)}${this.presetCatalogGroup ? ` / ${this.presetCatalogGroup}` : ''}」）`,
+          ` (Preset: ${getCatalogSectionLabel(this.presetCatalogSection, lang)}${this.presetCatalogGroup ? ` / ${this.presetCatalogGroup}` : ''})`
+        )
+      : '';
     dropzone.appendChild(
       el('strong', {
         text: this.draft
           ? `${this.draft.parsed.cleanFileName} (${formatFileSize(this.draft.bytes.byteLength)})`
           : pickLangText(
               lang,
-              '点击选择或拖拽文件到此处（支持 Word .docx/.doc · PPT .pptx/.ppt · PDF · Markdown · 知识包 .findeck.json，单文件上限 15 MB）',
-              'Click or drop Word (.docx/.doc), PPT (.pptx/.ppt), PDF, Markdown, or .findeck.json pack (max 15 MB)'
+              `点击选择或拖拽文件到此处（支持 Word .docx/.doc · PPT .pptx/.ppt · PDF · Markdown · 知识包 .findeck.json，单文件上限 15 MB）${presetHintSuffix}`,
+              `Click or drop Word (.docx/.doc), PPT (.pptx/.ppt), PDF, Markdown, or .findeck.json pack (max 15 MB)${presetHintSuffix}`
             ),
       })
     );
@@ -1376,6 +1450,84 @@ export class MaterialsView {
     });
     dtGroup.appendChild(dtSelect);
     formGrid.appendChild(dtGroup);
+
+    // Catalog Section selector (5 university sections)
+    const secGroup = el('div', { className: 'field-group' });
+    secGroup.appendChild(
+      el('label', { className: 'field-label', text: pickLangText(lang, '目录大类（左侧导航归属）', 'Catalog Section') })
+    );
+    const secSelect = el('select', {
+      className: 'field-select',
+      attrs: { 'data-input': 'draft-catalog-section' },
+    }) as HTMLSelectElement;
+    for (const sec of CATALOG_SECTIONS) {
+      const o = el('option', {
+        text: pickUiText(lang, sec.labelZh, sec.labelEn),
+        attrs: { value: sec.id },
+      }) as HTMLOptionElement;
+      if (sec.id === d.catalogSection) o.selected = true;
+      secSelect.appendChild(o);
+    }
+    secSelect.addEventListener('change', () => {
+      const nextSec = secSelect.value as CatalogSectionId;
+      d.catalogSection = nextSec;
+      // Reconcile docType automatically for raw uploads when user switches university section
+      if (!d.isAgentPack) {
+        const recommendedType = getDefaultDocTypeForSection(nextSec);
+        if (d.docType !== recommendedType) {
+          d.docType = recommendedType;
+          if (recommendedType === 'policy' && !d.analysis.policy) {
+            d.analysis = {
+              ...d.analysis,
+              docType: 'policy',
+              policy: extractPolicyAnalysis({
+                title: d.title,
+                text: d.parsed.rawText,
+                frontmatter: d.frontmatter,
+                outline: d.analysis.outline,
+              }),
+            };
+          } else {
+            d.analysis = { ...d.analysis, docType: recommendedType };
+          }
+        }
+      }
+      this.rerender();
+    });
+    secGroup.appendChild(secSelect);
+    formGrid.appendChild(secGroup);
+
+    // Catalog Subgroup / Subject input with autocomplete suggestions
+    const grpGroup = el('div', { className: 'field-group' });
+    grpGroup.appendChild(
+      el('label', {
+        className: 'field-label',
+        text: pickLangText(lang, '二级分组 / 科目（可自建）', 'Subgroup / Subject (Optional)'),
+      })
+    );
+    const grpListId = 'findeck-upload-group-datalist';
+    const secMeta = getCatalogSectionMeta(d.catalogSection);
+    const grpInput = el('input', {
+      className: 'field-input',
+      attrs: {
+        type: 'text',
+        value: d.catalogGroup,
+        list: grpListId,
+        maxlength: '32',
+        placeholder: pickUiText(lang, secMeta.groupPlaceholderZh, secMeta.groupPlaceholderEn),
+        'data-input': 'draft-catalog-group',
+      },
+    }) as HTMLInputElement;
+    grpInput.addEventListener('input', () => {
+      d.catalogGroup = grpInput.value;
+    });
+    const grpDatalist = el('datalist', { attrs: { id: grpListId } });
+    for (const sug of collectGroupSuggestions(matState.items, d.catalogSection, lang)) {
+      grpDatalist.appendChild(el('option', { attrs: { value: sug } }));
+    }
+    grpGroup.appendChild(grpInput);
+    grpGroup.appendChild(grpDatalist);
+    formGrid.appendChild(grpGroup);
 
     const modGroup = el('div', { className: 'field-group' });
     modGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '归属模块（金融课关联）', 'Course Module Tag') }));
@@ -1589,6 +1741,16 @@ export class MaterialsView {
         this.statusNotice = null;
         this.rerender();
         try {
+          const cleanGrp = sanitizeCatalogGroup(d.catalogGroup);
+          const preserveCustomDomain =
+            d.isAgentPack &&
+            d.analysis.domainLabel &&
+            !isCanonicalCatalogDomainLabel(d.analysis.domainLabel) &&
+            d.analysis.catalogSection === d.catalogSection &&
+            (d.analysis.catalogGroup ?? '') === (cleanGrp ?? '');
+          const nextDomainLabel = preserveCustomDomain
+            ? d.analysis.domainLabel
+            : formatCatalogDomainLabel(d.catalogSection, cleanGrp);
           await this.store.uploadMaterialLocalOnly({
             title: d.title.trim() || d.parsed.cleanFileName,
             fileName: d.parsed.cleanFileName,
@@ -1601,10 +1763,18 @@ export class MaterialsView {
             moduleTag: d.moduleTag,
             visibility: d.visibility,
             passcode: d.visibility === 'private' ? d.passcode.trim() : undefined,
-            analysis: { ...d.analysis, docType: d.docType },
+            analysis: {
+              ...d.analysis,
+              docType: d.docType,
+              catalogSection: d.catalogSection,
+              catalogGroup: cleanGrp,
+              domainLabel: nextDomainLabel,
+            },
             rawText: d.parsed.rawText,
           });
           this.draft = null;
+          this.presetCatalogSection = null;
+          this.presetCatalogGroup = null;
           this.showUploadPanel = false;
           this.resetRecordTransientState();
           this.statusNotice = {
@@ -1700,6 +1870,16 @@ export class MaterialsView {
         this.statusNotice = null;
         this.rerender();
         try {
+          const cleanGrp = sanitizeCatalogGroup(d.catalogGroup);
+          const preserveCustomDomain =
+            d.isAgentPack &&
+            d.analysis.domainLabel &&
+            !isCanonicalCatalogDomainLabel(d.analysis.domainLabel) &&
+            d.analysis.catalogSection === d.catalogSection &&
+            (d.analysis.catalogGroup ?? '') === (cleanGrp ?? '');
+          const nextDomainLabel = preserveCustomDomain
+            ? d.analysis.domainLabel
+            : formatCatalogDomainLabel(d.catalogSection, cleanGrp);
           await this.store.uploadMaterial(
             {
               title: d.title.trim() || d.parsed.cleanFileName,
@@ -1713,12 +1893,20 @@ export class MaterialsView {
               moduleTag: d.moduleTag,
               visibility: d.visibility,
               passcode: d.visibility === 'private' ? d.passcode.trim() : undefined,
-              analysis: { ...d.analysis, docType: d.docType },
+              analysis: {
+                ...d.analysis,
+                docType: d.docType,
+                catalogSection: d.catalogSection,
+                catalogGroup: cleanGrp,
+                domainLabel: nextDomainLabel,
+              },
               rawText: d.parsed.rawText,
             },
             matState.mode === 'cloud' ? d.adminTokenInput : undefined
           );
           this.draft = null;
+          this.presetCatalogSection = null;
+          this.presetCatalogGroup = null;
           this.showUploadPanel = false;
           this.resetRecordTransientState();
           this.statusNotice = {
@@ -1916,10 +2104,13 @@ export class MaterialsView {
         if (isEditing) {
           this.editDraft = null;
         } else {
+          const resolved = resolveMaterialCatalog(record);
           this.editDraft = {
             recordId: record.id,
             title: record.title,
             docType: record.docType,
+            catalogSection: resolved.section,
+            catalogGroup: resolved.group ?? '',
             moduleTag: record.moduleTag,
             summary: record.analysis.summary,
             keyPointsText: record.analysis.keyPoints.join('\n'),
@@ -2046,6 +2237,49 @@ export class MaterialsView {
     dtGroup.appendChild(dtSelect);
     grid.appendChild(dtGroup);
 
+    const secGroup = el('div', { className: 'field-group' });
+    secGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '目录大类', 'Catalog Section') }));
+    const secSelect = el('select', { className: 'field-select' }) as HTMLSelectElement;
+    for (const sec of CATALOG_SECTIONS) {
+      const opt = el('option', {
+        text: pickUiText(lang, sec.labelZh, sec.labelEn),
+        attrs: { value: sec.id },
+      }) as HTMLOptionElement;
+      if (sec.id === draft.catalogSection) opt.selected = true;
+      secSelect.appendChild(opt);
+    }
+    secSelect.addEventListener('change', () => {
+      draft.catalogSection = secSelect.value as CatalogSectionId;
+      this.rerender();
+    });
+    secGroup.appendChild(secSelect);
+    grid.appendChild(secGroup);
+
+    const grpGroup = el('div', { className: 'field-group' });
+    grpGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '二级分组 / 科目', 'Subgroup / Subject') }));
+    const editListId = 'findeck-edit-group-datalist';
+    const editSecMeta = getCatalogSectionMeta(draft.catalogSection);
+    const grpInput = el('input', {
+      className: 'field-input',
+      attrs: {
+        type: 'text',
+        value: draft.catalogGroup,
+        list: editListId,
+        maxlength: '32',
+        placeholder: pickUiText(lang, editSecMeta.groupPlaceholderZh, editSecMeta.groupPlaceholderEn),
+      },
+    }) as HTMLInputElement;
+    grpInput.addEventListener('input', () => {
+      draft.catalogGroup = grpInput.value;
+    });
+    const editDatalist = el('datalist', { attrs: { id: editListId } });
+    for (const sug of collectGroupSuggestions(this.store.getMaterialsState().items, draft.catalogSection, lang)) {
+      editDatalist.appendChild(el('option', { attrs: { value: sug } }));
+    }
+    grpGroup.appendChild(grpInput);
+    grpGroup.appendChild(editDatalist);
+    grid.appendChild(grpGroup);
+
     const sGroup = el('div', { className: 'field-group tool-card-wide' });
     sGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '核心摘要', 'Summary') }));
     const sArea = el('textarea', { className: 'field-textarea', attrs: { rows: '3' } }) as HTMLTextAreaElement;
@@ -2095,6 +2329,17 @@ export class MaterialsView {
                 outline: record.analysis.outline,
               }))
             : record.analysis.policy;
+        const cleanGrp = sanitizeCatalogGroup(draft.catalogGroup);
+        const origResolved = resolveMaterialCatalog(record);
+        const catalogChanged =
+          origResolved.section !== draft.catalogSection ||
+          (origResolved.group ?? '') !== (cleanGrp ?? '');
+        const nextDomainLabel =
+          !catalogChanged &&
+          record.analysis.domainLabel &&
+          !isCanonicalCatalogDomainLabel(record.analysis.domainLabel)
+            ? record.analysis.domainLabel
+            : formatCatalogDomainLabel(draft.catalogSection, cleanGrp);
         await this.store.updateMaterial(record.id, {
           title: draft.title,
           docType: draft.docType,
@@ -2102,6 +2347,9 @@ export class MaterialsView {
           analysis: {
             ...record.analysis,
             docType: draft.docType,
+            catalogSection: draft.catalogSection,
+            catalogGroup: cleanGrp,
+            domainLabel: nextDomainLabel,
             policy: nextPolicy,
             summary: draft.summary.trim() || record.analysis.summary,
             keyPoints: draft.keyPointsText

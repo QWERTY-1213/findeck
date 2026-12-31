@@ -1,6 +1,12 @@
 import type { ModuleId } from './types';
 
 export type DocumentType = 'course' | 'policy' | 'general';
+export type CatalogSectionId =
+  | 'course'
+  | 'academics'
+  | 'awards'
+  | 'second_class'
+  | 'general';
 export type MaterialFormat =
   | 'md'
   | 'pdf'
@@ -139,6 +145,8 @@ export interface PolicyAnalysis {
 
 export interface MaterialAnalysis {
   docType: DocumentType;
+  catalogSection?: CatalogSectionId;
+  catalogGroup?: string;
   domainLabel?: string;
   tags?: string[];
   summary: string;
@@ -164,6 +172,8 @@ export interface FinDeckDocumentPackV1 {
   schema: 'findeck-pack/v1';
   docType: DocumentType;
   title: string;
+  catalogSection?: CatalogSectionId;
+  catalogGroup?: string;
   domainLabel?: string;
   moduleTag?: MaterialModuleTag;
   visibility?: MaterialVisibility;

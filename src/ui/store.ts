@@ -12,6 +12,12 @@ import {
 } from '../adapters/submissions';
 import { WebLocalStorageAdapter } from '../adapters/storage';
 import {
+  BUILTIN_COURSE_CATALOG,
+  type HubCatalogFilter,
+  type HubSortMode,
+  normalizeHubCatalogFilter,
+} from '../core/catalog';
+import {
   createDefaultProgress,
   exportProgressJson,
   importProgressJson,
@@ -26,6 +32,7 @@ import { BUILTIN_POLICY_GUIDE, BUILTIN_POLICY_GUIDE_ID } from '../data/builtinPo
 import { KNOWLEDGE_POINTS } from '../data/knowledgePoints';
 import type {
   AdminVerifyResult,
+  CatalogSectionId,
   CloudAiAnalyzeRequest,
   CloudAiAnalyzeResult,
   CloudBackendConfig,
@@ -51,7 +58,7 @@ import type {
 } from '../data/types';
 
 export type WorkspaceTab = 'hub' | 'notes' | 'cards' | 'quiz' | 'tools' | 'materials';
-export type HubDomainFilter = 'all' | DocumentType | 'private';
+export type HubDomainFilter = HubCatalogFilter;
 export type ReaderLayoutMode = 'split' | 'analysis' | 'original';
 export type OriginalViewMode = 'original' | 'clauses' | 'source';
 
@@ -59,7 +66,9 @@ const POLICY_CHECKLIST_STORAGE_KEY = 'findeck_policy_checklist_v1';
 
 export interface UiSessionState {
   activeTab: WorkspaceTab;
-  hubDomainFilter: HubDomainFilter;
+  hubDomainFilter: HubCatalogFilter;
+  hubGroupFilter: string | null;
+  hubSortMode: HubSortMode;
   notesModFilter: ModuleId | 'all';
   notesBookmarksOnly: boolean;
   cardsModFilter: ModuleId | 'all';
@@ -96,6 +105,8 @@ export interface PendingMaterialIntent {
   originalSearchQuery: string | null;
   openUploader: boolean;
   openPasscode: boolean;
+  presetCatalogSection: CatalogSectionId | null;
+  presetCatalogGroup: string | null;
 }
 
 export type StoreListener = () => void;
@@ -179,6 +190,8 @@ export class AppStore {
     originalSearchQuery: null,
     openUploader: false,
     openPasscode: false,
+    presetCatalogSection: null,
+    presetCatalogGroup: null,
   };
 
   constructor(
@@ -197,6 +210,8 @@ export class AppStore {
     this.ui = {
       activeTab: 'hub',
       hubDomainFilter: 'all',
+      hubGroupFilter: null,
+      hubSortMode: 'grouped',
       notesModFilter: 'm1',
       notesBookmarksOnly: false,
       cardsModFilter: 'all',
@@ -446,6 +461,8 @@ export class AppStore {
       originalSearchQuery: null,
       openUploader: false,
       openPasscode: false,
+      presetCatalogSection: null,
+      presetCatalogGroup: null,
     };
     return snapshot;
   }
@@ -845,8 +862,24 @@ export class AppStore {
     await this.refreshMaterials();
   }
 
-  setHubDomainFilter(filter: HubDomainFilter): void {
-    this.ui = { ...this.ui, hubDomainFilter: filter };
+  setHubDomainFilter(filter: HubCatalogFilter | 'policy', group: string | null = null): void {
+    const normalized = normalizeHubCatalogFilter(filter);
+    this.ui = {
+      ...this.ui,
+      hubDomainFilter: normalized,
+      hubGroupFilter: group && group.trim() ? group.trim() : null,
+    };
+    this.mutationRevision += 1;
+    this.notify();
+  }
+
+  setHubCatalogScope(section: HubCatalogFilter, group: string | null = null): void {
+    this.setHubDomainFilter(section, group);
+  }
+
+  setHubSortMode(mode: HubSortMode): void {
+    if (this.ui.hubSortMode === mode) return;
+    this.ui = { ...this.ui, hubSortMode: mode };
     this.mutationRevision += 1;
     this.notify();
   }
@@ -907,6 +940,8 @@ export class AppStore {
       originalSearchQuery: options?.originalSearchQuery ?? null,
       openUploader: false,
       openPasscode: false,
+      presetCatalogSection: null,
+      presetCatalogGroup: null,
     };
     this.ui = {
       ...this.ui,
@@ -922,7 +957,7 @@ export class AppStore {
     void this.ensureMaterialsLoaded();
   }
 
-  openMaterialUploader(): void {
+  openMaterialUploader(preset?: { section?: CatalogSectionId; group?: string | null }): void {
     this.jumpNonce += 1;
     this.pendingMaterialIntent = {
       anchor: null,
@@ -931,6 +966,8 @@ export class AppStore {
       originalSearchQuery: null,
       openUploader: true,
       openPasscode: false,
+      presetCatalogSection: preset?.section ?? null,
+      presetCatalogGroup: preset?.group ?? null,
     };
     this.ui = {
       ...this.ui,
@@ -951,6 +988,8 @@ export class AppStore {
       originalSearchQuery: null,
       openUploader: false,
       openPasscode: true,
+      presetCatalogSection: null,
+      presetCatalogGroup: null,
     };
     this.ui = {
       ...this.ui,
@@ -979,6 +1018,17 @@ export class AppStore {
   setLang(lang: LangMode): void {
     if (this.progress.lang === lang) return;
     this.progress = { ...this.progress, lang, updatedAt: Date.now() };
+    if (
+      this.ui.hubDomainFilter === 'course' &&
+      (this.ui.hubGroupFilter === BUILTIN_COURSE_CATALOG.groupZh ||
+        this.ui.hubGroupFilter === BUILTIN_COURSE_CATALOG.groupEn)
+    ) {
+      this.ui = {
+        ...this.ui,
+        hubGroupFilter:
+          lang === 'en' ? BUILTIN_COURSE_CATALOG.groupEn : BUILTIN_COURSE_CATALOG.groupZh,
+      };
+    }
     this.mutationRevision += 1;
     this.applyThemeToDocument();
     this.persist();

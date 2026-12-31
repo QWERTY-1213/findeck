@@ -39,8 +39,8 @@
   --shadow-md: 0 8px 24px rgba(29, 27, 24, 0.07), 0 1px 3px rgba(29, 27, 24, 0.04);
   --shadow-focus: 0 0 0 3px rgba(154, 63, 37, 0.22);
 
-  /* Typography — Crisp Editorial Serif + Geometric Sans (avoids faux-bold Windows SimSun) */
-  --font-serif: 'Source Han Serif SC', 'Noto Serif SC', 'PingFang SC', 'Microsoft YaHei UI', Georgia, serif;
+  /* Typography — Crisp Editorial Serif + Geometric Sans (avoids faux-bold Windows SimSun / Source Han 900) */
+  --font-serif: 'Noto Serif SC', 'PingFang SC', 'Microsoft YaHei UI', 'Hiragino Sans GB', Georgia, serif;
   --font-sans: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Microsoft YaHei UI', 'Segoe UI', 'Hiragino Sans GB', sans-serif;
   --font-mono: 'JetBrains Mono', 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
 

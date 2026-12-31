@@ -1,5 +1,6 @@
 import type { MaterialRecord } from '../data/materialsTypes';
 import type { Flashcard, KnowledgePoint, LangMode, ModuleId, ModuleMeta, QuizQuestion } from '../data/types';
+import { getCatalogSectionLabel, resolveMaterialCatalog } from './catalog';
 
 export interface SearchHit<T> {
   item: T;
@@ -249,9 +250,12 @@ export function searchMaterials(
       .map((q) => `${q.question} ${q.options.join(' ')} ${q.explanation}`)
       .join(' ');
 
+    const placement = resolveMaterialCatalog(mat);
+    const secLabelZh = getCatalogSectionLabel(placement.section, 'zh');
+    const secLabelEn = getCatalogSectionLabel(placement.section, 'en');
     const score = scoreFields(phrase, tokens, [
       {
-        text: `${mat.title} ${mat.fileName} ${mat.docType} ${mat.analysis.domainLabel ?? ''} ${(mat.analysis.tags ?? []).join(' ')}`,
+        text: `${mat.title} ${mat.fileName} ${mat.docType} ${secLabelZh} ${secLabelEn} ${placement.group ?? ''} ${mat.analysis.domainLabel ?? ''} ${(mat.analysis.tags ?? []).join(' ')}`,
         weight: 10,
       },
       { text: mat.analysis.summary, weight: 6 },

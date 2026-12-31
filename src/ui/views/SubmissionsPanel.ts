@@ -14,6 +14,14 @@ import {
   type SubmissionKeyBundle,
 } from '../../core/submissionProtocol';
 import {
+  buildBatchZipFileName,
+  buildSubmissionsBatchZip,
+  estimateBatchZipOverheadBytes,
+  MAX_ZIP_BATCH_ENTRIES,
+  MAX_ZIP_BATCH_TOTAL_BYTES,
+  type BatchSubmissionPackInput,
+} from '../../core/zipBuilder';
+import {
   type DocumentType,
   type MaterialFormat,
   type MaterialModuleTag,
@@ -54,19 +62,59 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function triggerBlobDownload(bytes: Uint8Array, mimeType: string, fileName: string): void {
+function toZeroCopyBlobPart(bytes: Uint8Array): BlobPart {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return bytes.buffer;
+  }
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
-  const blob = new Blob([copy.buffer], { type: mimeType });
+  return copy.buffer;
+}
+
+function triggerBlobPartsDownload(
+  parts: readonly BlobPart[],
+  mimeType: string,
+  fileName: string,
+  revokeDelayMs = 15_000
+): void {
+  const blob = new Blob(parts as BlobPart[], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;
   a.rel = 'noopener noreferrer';
   document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), revokeDelayMs);
+  }
+}
+
+function triggerBlobDownload(
+  bytes: Uint8Array,
+  mimeType: string,
+  fileName: string,
+  revokeDelayMs = 15_000
+): void {
+  triggerBlobPartsDownload([toZeroCopyBlobPart(bytes)], mimeType, fileName, revokeDelayMs);
+}
+
+function isSubmissionDownloadable(sub: SubmissionRecordAdmin): boolean {
+  return sub.status !== 'erased' && !sub.storageReleased;
+}
+
+function resolveBatchFileName(payloadFileName: string, sub: SubmissionRecordAdmin): string {
+  const trimmed = (payloadFileName || '').trim();
+  if (trimmed && trimmed !== `${sub.id}.bin`) {
+    return trimmed;
+  }
+  return sub.fileName;
 }
 
 export class SubmissionsPanel {
@@ -110,6 +158,14 @@ export class SubmissionsPanel {
   private approveUseDraftAnalysis = false;
   private approveVerifiedRawText = '';
   private erasePublishedToggle = new Set<string>();
+  private selectedDownloadIds = new Set<string>();
+  private batchDownloading = false;
+  private batchProgressText = '';
+  private batchProgressEl: HTMLElement | null = null;
+  private batchRunSeq = 0;
+  private batchAbortCtrl: AbortController | null = null;
+  private adminListSeq = 0;
+  private loadingMoreAdmin = false;
   private previouslyFocusedEl: HTMLElement | null = null;
 
   // New campaign form state
@@ -123,13 +179,25 @@ export class SubmissionsPanel {
   private notice: { kind: 'info' | 'error'; text: string } | null = null;
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
-  constructor(private readonly store: AppStore) {}
+  constructor(private readonly store: AppStore) {
+    this.store.subscribe(() => {
+      if (
+        this.mode === 'admin-inbox' &&
+        (!this.store.isAdminVerified() || !this.store.isInboxEnabled())
+      ) {
+        this.close();
+      }
+    });
+  }
 
   isOpen(): boolean {
     return this.mode !== null;
   }
 
   openSubmit(initialSlug?: string): void {
+    this.cancelBatchDownload(true);
+    this.adminListSeq += 1;
+    this.loadingMoreAdmin = false;
     if (!this.mode && document.activeElement instanceof HTMLElement) {
       this.previouslyFocusedEl = document.activeElement;
     }
@@ -148,6 +216,9 @@ export class SubmissionsPanel {
   }
 
   openAdminInbox(): void {
+    this.cancelBatchDownload(true);
+    this.adminListSeq += 1;
+    this.loadingMoreAdmin = false;
     if (!this.store.isAdminVerified() || !this.store.isInboxEnabled()) {
       this.openSubmit();
       return;
@@ -164,6 +235,8 @@ export class SubmissionsPanel {
   }
 
   close(): void {
+    this.cancelBatchDownload(true);
+    this.adminListSeq += 1;
     this.mode = null;
     // Clear sensitive disposable credentials & file buffer on close to protect shared classroom PCs
     this.intakeCode = '';
@@ -176,9 +249,16 @@ export class SubmissionsPanel {
     this.lookupToken = '';
     this.lookupStatusResult = null;
     this.approvePasscode = '';
+    this.approveReviewNote = '';
     this.approvingId = null;
     this.approveUseDraftAnalysis = false;
     this.approveVerifiedRawText = '';
+    this.adminPage = null;
+    this.adminCampaigns = [];
+    this.selectedDownloadIds.clear();
+    this.loadingMoreAdmin = false;
+    this.busy = false;
+    this.batchProgressEl = null;
 
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler);
@@ -286,7 +366,57 @@ export class SubmissionsPanel {
     }
   }
 
+  private pruneSelectedDownloadIds(): void {
+    const validIds = new Set(
+      (this.adminPage?.submissions ?? [])
+        .filter((s) => isSubmissionDownloadable(s))
+        .map((s) => s.id)
+    );
+    for (const id of Array.from(this.selectedDownloadIds)) {
+      if (!validIds.has(id)) {
+        this.selectedDownloadIds.delete(id);
+      }
+    }
+  }
+
+  private updateBatchProgressText(text: string): void {
+    this.batchProgressText = text;
+    if (this.batchProgressEl && this.batchProgressEl.isConnected) {
+      this.batchProgressEl.textContent = text;
+    }
+  }
+
+  private cancelBatchDownload(silent = false): void {
+    const wasRunning = this.batchDownloading;
+    this.batchRunSeq += 1;
+    if (this.batchAbortCtrl) {
+      try {
+        this.batchAbortCtrl.abort();
+      } catch {
+        // ignore
+      }
+      this.batchAbortCtrl = null;
+    }
+    this.batchDownloading = false;
+    this.batchProgressText = '';
+    this.batchProgressEl = null;
+    if (wasRunning && !silent) {
+      const lang = this.store.getLang();
+      this.notice = {
+        kind: 'info',
+        text: pickUiText(
+          lang,
+          '已取消批量打包下载，未保存压缩包。',
+          'Batch ZIP download cancelled.'
+        ),
+      };
+      this.render();
+    }
+  }
+
   private async refreshAdminData(): Promise<void> {
+    const listSeq = ++this.adminListSeq;
+    this.loadingMoreAdmin = false;
     this.busy = true;
     this.render();
     try {
@@ -296,14 +426,329 @@ export class SubmissionsPanel {
         repo.listAdminSubmissions({ status: this.adminFilterStatus, limit: 30 }, token),
         repo.listCampaigns(token),
       ]);
+      if (listSeq !== this.adminListSeq || this.mode !== 'admin-inbox') return;
       this.adminPage = page;
       this.adminCampaigns = camps;
+      this.pruneSelectedDownloadIds();
       await this.store.refreshPendingInboxCount();
     } catch (err) {
+      if (listSeq !== this.adminListSeq || this.mode !== 'admin-inbox') return;
       this.notice = { kind: 'error', text: this.formatError(err) };
     } finally {
-      this.busy = false;
+      if (listSeq === this.adminListSeq) {
+        this.busy = false;
+        if (this.mode === 'admin-inbox') {
+          this.render();
+        }
+      }
+    }
+  }
+
+  private async loadMoreAdminSubmissions(): Promise<void> {
+    if (
+      !this.adminPage ||
+      this.adminPage.nextCursorCreatedAt == null ||
+      this.busy ||
+      this.batchDownloading ||
+      this.loadingMoreAdmin
+    ) {
+      return;
+    }
+    const listSeq = ++this.adminListSeq;
+    const expectedStatus = this.adminFilterStatus;
+    const basePage = this.adminPage;
+    this.loadingMoreAdmin = true;
+    this.notice = null;
+    this.render();
+    try {
+      const repo = this.store.getSubmissionsRepo();
+      const token = this.store.getAdminToken();
+      const nextPage = await repo.listAdminSubmissions(
+        {
+          status: expectedStatus,
+          cursorCreatedAt: basePage.nextCursorCreatedAt!,
+          cursorId: basePage.nextCursorId ?? undefined,
+          limit: 30,
+        },
+        token
+      );
+      if (
+        listSeq !== this.adminListSeq ||
+        this.mode !== 'admin-inbox' ||
+        this.adminFilterStatus !== expectedStatus
+      ) {
+        return;
+      }
+      const seen = new Set(basePage.submissions.map((s) => s.id));
+      const merged = [...basePage.submissions];
+      for (const item of nextPage.submissions) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
+        }
+      }
+      this.adminPage = {
+        submissions: merged,
+        nextCursorCreatedAt: nextPage.nextCursorCreatedAt,
+        nextCursorId: nextPage.nextCursorId,
+        stats: nextPage.stats,
+      };
+      this.pruneSelectedDownloadIds();
+    } catch (err) {
+      if (listSeq !== this.adminListSeq || this.mode !== 'admin-inbox') return;
+      this.notice = { kind: 'error', text: this.formatError(err) };
+    } finally {
+      if (listSeq === this.adminListSeq) {
+        this.loadingMoreAdmin = false;
+        if (this.mode === 'admin-inbox') {
+          this.render();
+        }
+      }
+    }
+  }
+
+  private async handleBatchZipDownload(targets: readonly SubmissionRecordAdmin[]): Promise<void> {
+    if (this.batchDownloading || this.busy || this.loadingMoreAdmin) return;
+    const lang = this.store.getLang();
+    const downloadable = targets.filter((s) => isSubmissionDownloadable(s));
+    if (downloadable.length === 0) {
+      this.notice = {
+        kind: 'error',
+        text: pickUiText(lang, '当前没有可打包下载的原件。', 'No downloadable files selected.'),
+      };
       this.render();
+      return;
+    }
+
+    if (downloadable.length > MAX_ZIP_BATCH_ENTRIES - 1) {
+      this.notice = {
+        kind: 'error',
+        text: pickUiText(
+          lang,
+          `单次最多打包 ${MAX_ZIP_BATCH_ENTRIES - 1} 份原件，请分批勾选后再下载。`,
+          `Up to ${MAX_ZIP_BATCH_ENTRIES - 1} files per ZIP batch; please download in smaller batches.`
+        ),
+      };
+      this.render();
+      return;
+    }
+
+    const overheadReserve = estimateBatchZipOverheadBytes(downloadable.length);
+    const maxPayloadBudget = Math.max(0, MAX_ZIP_BATCH_TOTAL_BYTES - overheadReserve);
+    const estimatedBytes = downloadable.reduce((sum, s) => sum + Math.max(0, s.sizeBytes), 0);
+    if (estimatedBytes > maxPayloadBudget) {
+      const capMb = Math.round(MAX_ZIP_BATCH_TOTAL_BYTES / (1024 * 1024));
+      this.notice = {
+        kind: 'error',
+        text: pickUiText(
+          lang,
+          `所选文件预计约 ${formatBytes(estimatedBytes)}，超出浏览器单包安全上限（${capMb} MB），请分批勾选下载。`,
+          `Estimated batch size (${formatBytes(estimatedBytes)}) exceeds the ${capMb} MB browser ZIP guardrail; please select fewer files per batch.`
+        ),
+      };
+      this.render();
+      return;
+    }
+
+    const seq = ++this.batchRunSeq;
+    const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.batchAbortCtrl = abortCtrl;
+    this.batchDownloading = true;
+    this.notice = null;
+    this.batchProgressText = pickUiText(
+      lang,
+      `准备拉取 ${downloadable.length} 份隔离原件...`,
+      `Preparing ${downloadable.length} quarantined files...`
+    );
+    // Single full render to enter batch-downloading UI (creates stable Cancel button & progress span)
+    this.render();
+
+    const repo = this.store.getSubmissionsRepo();
+    const token = this.store.getAdminToken();
+    const packInputs: BatchSubmissionPackInput[] = [];
+    let accumulatedBytes = 0;
+
+    try {
+      for (let i = 0; i < downloadable.length; i += 1) {
+        if (seq !== this.batchRunSeq) return;
+        const sub = downloadable[i];
+
+        // Preflight remaining budget BEFORE firing network fetch so we never waste bandwidth
+        const estItemSize = Math.max(0, sub.sizeBytes);
+        if (accumulatedBytes + estItemSize > maxPayloadBudget) {
+          packInputs.push({
+            submissionId: sub.id,
+            title: sub.title,
+            originalFileName: sub.fileName,
+            fallbackFileName: `${sub.id}.${sub.format}`,
+            status: sub.status,
+            format: sub.format,
+            sizeBytes: sub.sizeBytes,
+            submitterAlias: sub.submitterAlias,
+            submitterNote: sub.submitterNote,
+            contentSha256: sub.contentSha256,
+            createdAtMs: sub.createdAt,
+            bytes: null,
+            errorReason: '超出单包安全体积上限，已跳过 / Skipped due to batch size guardrail',
+          });
+          continue;
+        }
+
+        // Update progress text in-place (zero DOM teardown -> Cancel button stays clickable & focus intact)
+        this.updateBatchProgressText(
+          pickUiText(
+            lang,
+            `正在拉取 ${i + 1}/${downloadable.length}：${sub.fileName}`,
+            `Downloading ${i + 1}/${downloadable.length}: ${sub.fileName}`
+          )
+        );
+
+        try {
+          const payload = await repo.downloadAdminSubmissionFile(sub.id, token, {
+            signal: abortCtrl?.signal,
+          });
+          if (seq !== this.batchRunSeq) return;
+          if (!payload) {
+            packInputs.push({
+              submissionId: sub.id,
+              title: sub.title,
+              originalFileName: sub.fileName,
+              fallbackFileName: `${sub.id}.${sub.format}`,
+              status: sub.status,
+              format: sub.format,
+              sizeBytes: sub.sizeBytes,
+              submitterAlias: sub.submitterAlias,
+              submitterNote: sub.submitterNote,
+              contentSha256: sub.contentSha256,
+              createdAtMs: sub.createdAt,
+              bytes: null,
+              errorReason: '原件已清理或不存在 / Original file missing or released',
+            });
+            continue;
+          }
+
+          if (accumulatedBytes + payload.bytes.byteLength > maxPayloadBudget) {
+            packInputs.push({
+              submissionId: sub.id,
+              title: sub.title,
+              originalFileName: resolveBatchFileName(payload.fileName, sub),
+              fallbackFileName: `${sub.id}.${sub.format}`,
+              status: sub.status,
+              format: sub.format,
+              sizeBytes: payload.bytes.byteLength,
+              submitterAlias: sub.submitterAlias,
+              submitterNote: sub.submitterNote,
+              contentSha256: sub.contentSha256,
+              createdAtMs: sub.createdAt,
+              bytes: null,
+              errorReason: '超出单包安全体积上限，已跳过 / Skipped due to batch size guardrail',
+            });
+            continue;
+          }
+
+          accumulatedBytes += payload.bytes.byteLength;
+          packInputs.push({
+            submissionId: sub.id,
+            title: sub.title,
+            originalFileName: resolveBatchFileName(payload.fileName, sub),
+            fallbackFileName: `${sub.id}.${sub.format}`,
+            status: sub.status,
+            format: sub.format,
+            sizeBytes: payload.bytes.byteLength,
+            submitterAlias: sub.submitterAlias,
+            submitterNote: sub.submitterNote,
+            contentSha256: sub.contentSha256,
+            createdAtMs: sub.createdAt,
+            bytes: payload.bytes,
+          });
+        } catch (err) {
+          if (seq !== this.batchRunSeq) return;
+          packInputs.push({
+            submissionId: sub.id,
+            title: sub.title,
+            originalFileName: sub.fileName,
+            fallbackFileName: `${sub.id}.${sub.format}`,
+            status: sub.status,
+            format: sub.format,
+            sizeBytes: sub.sizeBytes,
+            submitterAlias: sub.submitterAlias,
+            submitterNote: sub.submitterNote,
+            contentSha256: sub.contentSha256,
+            createdAtMs: sub.createdAt,
+            bytes: null,
+            errorReason: this.formatError(err),
+          });
+        }
+      }
+
+      if (seq !== this.batchRunSeq) return;
+
+      const downloadedCount = packInputs.filter((p) => p.bytes !== null).length;
+      if (downloadedCount === 0) {
+        const firstErr = packInputs.find((r) => r.errorReason)?.errorReason;
+        this.notice = {
+          kind: 'error',
+          text: pickUiText(
+            lang,
+            `批量打包失败：0/${downloadable.length} 份原件下载成功${firstErr ? `（${firstErr}）` : ''}。`,
+            `Batch download failed: 0/${downloadable.length} files succeeded${firstErr ? ` (${firstErr})` : ''}.`
+          ),
+        };
+        return;
+      }
+
+      this.updateBatchProgressText(
+        pickUiText(
+          lang,
+          `正在封装 ZIP（${downloadedCount} 份原件 + 清单）...`,
+          `Packaging ZIP (${downloadedCount} files + manifest)...`
+        )
+      );
+      // Yield one frame so the packaging progress text visibly paints before synchronous CRC-32 work
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      if (seq !== this.batchRunSeq) return;
+
+      const nowMs = Date.now();
+      const built = buildSubmissionsBatchZip(packInputs, { nowMs });
+      if (seq !== this.batchRunSeq) return;
+
+      const blobParts = built.chunks.map((c) => toZeroCopyBlobPart(c));
+      // Release intermediate references immediately before triggering browser download
+      packInputs.length = 0;
+      built.chunks.length = 0;
+
+      const zipFileName = buildBatchZipFileName(this.adminFilterStatus, nowMs);
+      triggerBlobPartsDownload(blobParts, 'application/zip', zipFileName, 20_000);
+
+      this.notice = {
+        kind: 'info',
+        text:
+          built.failedCount > 0
+            ? pickUiText(
+                lang,
+                `已打包下载 ${built.includedCount}/${downloadable.length} 份原件（${formatBytes(built.totalBytes)}），另有 ${built.failedCount} 份未能拉取，明细已写入压缩包内 ${built.manifestFileName}。`,
+                `Exported ${built.includedCount}/${downloadable.length} files (${formatBytes(built.totalBytes)}); ${built.failedCount} skipped/failed (see ${built.manifestFileName}).`
+              )
+            : pickUiText(
+                lang,
+                `已一键打包下载 ${built.includedCount} 份原件（含 ${built.manifestFileName}，共 ${formatBytes(built.totalBytes)}）。请在隔离目录/受保护视图中核验原件。`,
+                `Downloaded ${built.includedCount} files as ${zipFileName} (${formatBytes(built.totalBytes)}, manifest included). Open in Protected View.`
+              ),
+      };
+    } catch (err) {
+      if (seq !== this.batchRunSeq) return;
+      this.notice = { kind: 'error', text: this.formatError(err) };
+    } finally {
+      packInputs.length = 0;
+      if (seq === this.batchRunSeq) {
+        this.batchAbortCtrl = null;
+        this.batchDownloading = false;
+        this.batchProgressText = '';
+        this.batchProgressEl = null;
+        if (this.mode === 'admin-inbox') {
+          this.render();
+        }
+      }
     }
   }
 
@@ -966,8 +1411,9 @@ export class SubmissionsPanel {
         text: pickUiText(lang, '立即扫尾 (Sweep)', 'Run Sweep'),
         attrs: { type: 'button' },
       });
-      sweepBtn.disabled = this.busy;
+      sweepBtn.disabled = this.busy || this.batchDownloading || this.loadingMoreAdmin;
       sweepBtn.addEventListener('click', async () => {
+        if (this.busy || this.batchDownloading || this.loadingMoreAdmin) return;
         this.busy = true;
         this.notice = null;
         this.render();
@@ -1016,7 +1462,9 @@ export class SubmissionsPanel {
       text: pickUiText(lang, '投稿箱活动管理', 'Campaigns'),
       attrs: { type: 'button' },
     });
+    cBtn.disabled = this.batchDownloading;
     cBtn.addEventListener('click', () => {
+      if (this.batchDownloading) return;
       this.adminSubTab = 'campaigns';
       this.render();
     });
@@ -1045,8 +1493,13 @@ export class SubmissionsPanel {
         text: st,
         attrs: { type: 'button' },
       });
+      fBtn.disabled = this.busy || this.batchDownloading || this.loadingMoreAdmin;
       fBtn.addEventListener('click', () => {
+        if (this.busy || this.batchDownloading || this.loadingMoreAdmin) return;
         this.adminFilterStatus = st;
+        this.approvingId = null;
+        this.approvePasscode = '';
+        this.selectedDownloadIds.clear();
         void this.refreshAdminData();
       });
       filterRow.appendChild(fBtn);
@@ -1055,6 +1508,7 @@ export class SubmissionsPanel {
 
     const list = this.adminPage?.submissions ?? [];
     if (list.length === 0) {
+      this.batchProgressEl = null;
       container.appendChild(
         el('div', {
           className: 'empty-state',
@@ -1064,15 +1518,163 @@ export class SubmissionsPanel {
       return;
     }
 
+    const downloadableList = list.filter((s) => isSubmissionDownloadable(s));
+    const selectedDownloadable = downloadableList.filter((s) => this.selectedDownloadIds.has(s.id));
+    const batchTargets = selectedDownloadable.length > 0 ? selectedDownloadable : downloadableList;
+    const batchEstBytes = batchTargets.reduce((sum, s) => sum + Math.max(0, s.sizeBytes), 0);
+    const hasMorePages = this.adminPage?.nextCursorCreatedAt != null;
+    const adminLocked = this.busy || this.batchDownloading || this.loadingMoreAdmin;
+
+    // Batch ZIP Download Toolbar
+    const batchBar = el('div', {
+      className: 'submissions-batch-bar',
+      attrs: { 'data-inbox-batch-bar': 'true' },
+    });
+    const selectAllLbl = el('label', { className: 'submissions-checkbox-inline' });
+    const selectAllCb = el('input', {
+      attrs: {
+        type: 'checkbox',
+        'data-action': 'inbox-select-all-downloadable',
+        'aria-label': pickUiText(lang, '全选当前列表可下载原件', 'Select all downloadable submissions'),
+      },
+    }) as HTMLInputElement;
+    selectAllCb.disabled = downloadableList.length === 0 || adminLocked;
+    selectAllCb.checked =
+      downloadableList.length > 0 && selectedDownloadable.length === downloadableList.length;
+    selectAllCb.indeterminate =
+      selectedDownloadable.length > 0 && selectedDownloadable.length < downloadableList.length;
+    selectAllCb.addEventListener('change', () => {
+      if (adminLocked) return;
+      if (selectAllCb.checked) {
+        for (const s of downloadableList) this.selectedDownloadIds.add(s.id);
+      } else {
+        this.selectedDownloadIds.clear();
+      }
+      this.render();
+    });
+    selectAllLbl.appendChild(selectAllCb);
+    selectAllLbl.appendChild(
+      el('span', {
+        text:
+          selectedDownloadable.length > 0
+            ? pickUiText(
+                lang,
+                `已选 ${selectedDownloadable.length}/${downloadableList.length} 份可下载原件`,
+                `Selected ${selectedDownloadable.length}/${downloadableList.length} downloadable`
+              )
+            : hasMorePages
+              ? pickUiText(
+                  lang,
+                  `已加载 ${downloadableList.length} 份可下载（底部可加载更多）`,
+                  `${downloadableList.length} loaded downloadable (more below)`
+                )
+              : pickUiText(
+                  lang,
+                  `当前列表可下载 ${downloadableList.length} 份原件`,
+                  `${downloadableList.length} downloadable in view`
+                ),
+      })
+    );
+    batchBar.appendChild(selectAllLbl);
+
+    const batchActions = el('div', { className: 'submissions-batch-actions' });
+    if (this.batchDownloading) {
+      const progEl = el('span', {
+        className: 'submissions-batch-progress mono',
+        text: this.batchProgressText,
+        attrs: { 'data-inbox-batch-progress': 'true' },
+      });
+      this.batchProgressEl = progEl;
+      batchActions.appendChild(progEl);
+      const cancelBtn = el('button', {
+        className: 'btn btn-sm btn-danger',
+        text: pickUiText(lang, '取消打包', 'Cancel'),
+        attrs: { type: 'button', 'data-action': 'cancel-batch-zip' },
+      });
+      cancelBtn.addEventListener('click', () => this.cancelBatchDownload(false));
+      batchActions.appendChild(cancelBtn);
+    } else {
+      this.batchProgressEl = null;
+      const zipBtnLabel =
+        selectedDownloadable.length > 0
+          ? pickUiText(
+              lang,
+              `打包下载已选 (${selectedDownloadable.length} · ${formatBytes(batchEstBytes)})`,
+              `Download Selected ZIP (${selectedDownloadable.length} · ${formatBytes(batchEstBytes)})`
+            )
+          : hasMorePages
+            ? pickUiText(
+                lang,
+                `一键打包当前已加载 (${downloadableList.length} · ${formatBytes(batchEstBytes)})`,
+                `Download Loaded as ZIP (${downloadableList.length} · ${formatBytes(batchEstBytes)})`
+              )
+            : pickUiText(
+                lang,
+                `一键打包下载当前全部 (${downloadableList.length} · ${formatBytes(batchEstBytes)})`,
+                `Download All as ZIP (${downloadableList.length} · ${formatBytes(batchEstBytes)})`
+              );
+      const zipBtn = el('button', {
+        className: 'btn btn-sm btn-primary',
+        text: zipBtnLabel,
+        attrs: { type: 'button', 'data-action': 'batch-download-zip' },
+      });
+      zipBtn.disabled = adminLocked || downloadableList.length === 0;
+      zipBtn.addEventListener('click', () => {
+        void this.handleBatchZipDownload(batchTargets);
+      });
+      batchActions.appendChild(zipBtn);
+    }
+    batchBar.appendChild(batchActions);
+    container.appendChild(batchBar);
+
     for (const sub of list) {
       container.appendChild(this.renderAdminSubmissionCard(sub, lang));
+    }
+
+    if (hasMorePages) {
+      const moreRow = el('div', { className: 'submissions-load-more-row' });
+      const moreBtn = el('button', {
+        className: 'btn btn-sm',
+        text: this.loadingMoreAdmin
+          ? pickUiText(lang, '正在加载更多稿件...', 'Loading more...')
+          : pickUiText(lang, '加载更多历史稿件（便于一并打包）', 'Load More Submissions'),
+        attrs: { type: 'button', 'data-action': 'load-more-admin-submissions' },
+      });
+      moreBtn.disabled = adminLocked;
+      moreBtn.addEventListener('click', () => void this.loadMoreAdminSubmissions());
+      moreRow.appendChild(moreBtn);
+      container.appendChild(moreRow);
     }
   }
 
   private renderAdminSubmissionCard(sub: SubmissionRecordAdmin, lang: LangMode): HTMLElement {
     const card = el('div', { className: 'card submissions-item-card' });
     const top = el('div', { className: 'control-row' });
-    top.appendChild(el('strong', { text: `${sub.title} (${sub.fileName})` }));
+    const downloadable = isSubmissionDownloadable(sub);
+    const adminLocked = this.busy || this.batchDownloading || this.loadingMoreAdmin;
+    if (downloadable) {
+      const titleWrap = el('label', { className: 'submissions-card-title-wrap' });
+      const cb = el('input', {
+        attrs: {
+          type: 'checkbox',
+          'data-select-submission': sub.id,
+          'aria-label': pickUiText(lang, `选择打包 ${sub.title}`, `Select ${sub.title} for ZIP`),
+        },
+      }) as HTMLInputElement;
+      cb.checked = this.selectedDownloadIds.has(sub.id);
+      cb.disabled = adminLocked;
+      cb.addEventListener('change', () => {
+        if (adminLocked) return;
+        if (cb.checked) this.selectedDownloadIds.add(sub.id);
+        else this.selectedDownloadIds.delete(sub.id);
+        this.render();
+      });
+      titleWrap.appendChild(cb);
+      titleWrap.appendChild(el('strong', { text: `${sub.title} (${sub.fileName})` }));
+      top.appendChild(titleWrap);
+    } else {
+      top.appendChild(el('strong', { text: `${sub.title} (${sub.fileName})` }));
+    }
     top.appendChild(
       el('span', {
         className: 'meta-pill',
@@ -1137,8 +1739,9 @@ export class SubmissionsPanel {
         text: pickUiText(lang, '隔离下载原件', 'Download Quarantined'),
         attrs: { type: 'button' },
       });
-      dlBtn.disabled = this.busy;
+      dlBtn.disabled = adminLocked;
       dlBtn.addEventListener('click', async () => {
+        if (this.busy || this.batchDownloading || this.loadingMoreAdmin) return;
         try {
           const payload = await this.store
             .getSubmissionsRepo()
@@ -1148,7 +1751,11 @@ export class SubmissionsPanel {
             this.render();
             return;
           }
-          triggerBlobDownload(payload.bytes, 'application/octet-stream', payload.fileName);
+          triggerBlobDownload(
+            payload.bytes,
+            'application/octet-stream',
+            resolveBatchFileName(payload.fileName, sub)
+          );
         } catch (err) {
           this.notice = { kind: 'error', text: this.formatError(err) };
           this.render();
@@ -1163,7 +1770,9 @@ export class SubmissionsPanel {
         text: pickUiText(lang, '转正发布', 'Approve & Publish'),
         attrs: { type: 'button' },
       });
+      appBtn.disabled = adminLocked;
       appBtn.addEventListener('click', () => {
+        if (this.busy || this.batchDownloading || this.loadingMoreAdmin) return;
         this.approvingId = this.approvingId === sub.id ? null : sub.id;
         this.approveVisibility = 'public';
         this.approvePasscode = '';
@@ -1179,8 +1788,9 @@ export class SubmissionsPanel {
         text: pickUiText(lang, '线下留档', 'Archive Offline'),
         attrs: { type: 'button' },
       });
-      resBtn.disabled = this.busy;
+      resBtn.disabled = adminLocked;
       resBtn.addEventListener('click', async () => {
+        if (this.busy || this.batchDownloading || this.loadingMoreAdmin) return;
         this.busy = true;
         try {
           await this.store.getSubmissionsRepo().resolveSubmissionOffline(sub.id, 'Archived offline', this.store.getAdminToken());
@@ -1198,8 +1808,9 @@ export class SubmissionsPanel {
         text: pickUiText(lang, '驳回', 'Reject'),
         attrs: { type: 'button' },
       });
-      rejBtn.disabled = this.busy;
+      rejBtn.disabled = adminLocked;
       rejBtn.addEventListener('click', async () => {
+        if (this.busy || this.batchDownloading || this.loadingMoreAdmin) return;
         this.busy = true;
         try {
           await this.store.getSubmissionsRepo().rejectSubmission(sub.id, 'Rejected by reviewer', this.store.getAdminToken());
@@ -1218,7 +1829,9 @@ export class SubmissionsPanel {
         const alsoLabel = el('label', { className: 'submissions-checkbox-inline' });
         const cb = el('input', { attrs: { type: 'checkbox' } }) as HTMLInputElement;
         cb.checked = this.erasePublishedToggle.has(sub.id);
+        cb.disabled = adminLocked;
         cb.addEventListener('change', () => {
+          if (adminLocked) return;
           if (cb.checked) this.erasePublishedToggle.add(sub.id);
           else this.erasePublishedToggle.delete(sub.id);
         });
@@ -1232,8 +1845,9 @@ export class SubmissionsPanel {
         text: pickUiText(lang, '隐私硬擦除', 'Privacy Erase'),
         attrs: { type: 'button' },
       });
-      eraseBtn.disabled = this.busy;
+      eraseBtn.disabled = adminLocked;
       eraseBtn.addEventListener('click', async () => {
+        if (this.busy || this.batchDownloading || this.loadingMoreAdmin) return;
         this.busy = true;
         this.notice = null;
         this.render();
@@ -1263,7 +1877,9 @@ export class SubmissionsPanel {
       visSelect.appendChild(el('option', { text: pickUiText(lang, '公开可见', 'Public'), attrs: { value: 'public' } }));
       visSelect.appendChild(el('option', { text: pickUiText(lang, '口令私密', 'Private'), attrs: { value: 'private' } }));
       visSelect.value = this.approveVisibility;
+      visSelect.disabled = adminLocked;
       visSelect.addEventListener('change', () => {
+        if (adminLocked) return;
         this.approveVisibility = visSelect.value === 'private' ? 'private' : 'public';
         this.render();
       });
@@ -1274,6 +1890,7 @@ export class SubmissionsPanel {
           className: 'field-input',
           attrs: { type: 'password', value: this.approvePasscode, placeholder: `>= ${MIN_PASSCODE_LENGTH} chars passcode` },
         }) as HTMLInputElement;
+        passIn.disabled = adminLocked;
         passIn.addEventListener('input', () => {
           this.approvePasscode = passIn.value;
         });
@@ -1290,6 +1907,7 @@ export class SubmissionsPanel {
           placeholder: pickUiText(lang, '审核意见（可选，投稿者回执可见）', 'Review note (optional)'),
         },
       }) as HTMLInputElement;
+      noteIn.disabled = adminLocked;
       noteIn.addEventListener('input', () => {
         this.approveReviewNote = noteIn.value;
       });
@@ -1304,6 +1922,7 @@ export class SubmissionsPanel {
           },
         }) as HTMLTextAreaElement;
         pdfText.value = this.approveVerifiedRawText;
+        pdfText.disabled = adminLocked;
         pdfText.addEventListener('input', () => {
           this.approveVerifiedRawText = pdfText.value;
         });
@@ -1314,6 +1933,7 @@ export class SubmissionsPanel {
         const useDraftLbl = el('label', { className: 'submissions-checkbox-row' });
         const useDraftCb = el('input', { attrs: { type: 'checkbox' } }) as HTMLInputElement;
         useDraftCb.checked = this.approveUseDraftAnalysis;
+        useDraftCb.disabled = adminLocked;
         useDraftCb.addEventListener('change', () => {
           this.approveUseDraftAnalysis = useDraftCb.checked;
         });
@@ -1333,11 +1953,12 @@ export class SubmissionsPanel {
       const confirmAppBtn = el('button', {
         className: 'btn btn-primary btn-sm',
         text: pickUiText(lang, '确认原子转正并入库', 'Confirm Atomic Approve'),
-        attrs: { type: 'button' },
+        attrs: { type: 'button', 'data-action': 'confirm-approve-submission' },
       });
       confirmAppBtn.disabled =
-        this.busy || (this.approveVisibility === 'private' && this.approvePasscode.trim().length < MIN_PASSCODE_LENGTH);
+        adminLocked || (this.approveVisibility === 'private' && this.approvePasscode.trim().length < MIN_PASSCODE_LENGTH);
       confirmAppBtn.addEventListener('click', async () => {
+        if (this.busy || this.batchDownloading || this.loadingMoreAdmin) return;
         this.busy = true;
         this.notice = null;
         this.render();
@@ -1354,6 +1975,9 @@ export class SubmissionsPanel {
             this.store.getAdminToken()
           );
           this.approvingId = null;
+          this.approvePasscode = '';
+          this.approveReviewNote = '';
+          this.approveVerifiedRawText = '';
           this.notice = { kind: 'info', text: '已原子转正并发布到正式资料库，旧隔离原件已触发清理。' };
           await this.store.refreshMaterials();
           await this.refreshAdminData();

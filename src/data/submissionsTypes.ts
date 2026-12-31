@@ -260,7 +260,8 @@ export interface SubmissionsRepository {
   ): Promise<AdminSubmissionsPage>;
   downloadAdminSubmissionFile(
     submissionId: string,
-    adminToken?: string
+    adminToken?: string,
+    options?: { signal?: AbortSignal }
   ): Promise<MaterialFilePayload | null>;
   approveSubmission(
     submissionId: string,

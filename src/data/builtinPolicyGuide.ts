@@ -163,7 +163,9 @@ export const BUILTIN_POLICY_GUIDE: MaterialRecord = {
   hasFileBlob: false,
   analysis: {
     docType: 'policy',
-    domainLabel: '学籍与评优 · 通用示例',
+    catalogSection: 'academics',
+    catalogGroup: '学籍与评优',
+    domainLabel: '学籍教务 · 学籍与评优',
     tags: ['学籍红线', '缓考补考', '奖学金资格', '转专业', '毕业核查'],
     summary:
       '涵盖报到注册、考勤预警、缓考补考、评奖评优与毕业审核条款。',

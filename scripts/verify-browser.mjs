@@ -289,13 +289,46 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   await cdp.send('Log.enable');
 
   const switchTabScript = (tabKey) => `
-    const tabBtn = document.querySelector('[data-tab="${tabKey}"]');
+    const isVisibleBtn = (el) => {
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    let tabBtn = Array.from(document.querySelectorAll('[data-tab="${tabKey}"]')).find(isVisibleBtn);
+    if (!tabBtn && '${tabKey}' === 'notes') {
+      tabBtn = document.querySelector('[data-hub-open="builtin-course-finance"]');
+    }
+    if (!tabBtn && ('${tabKey}' === 'cards' || '${tabKey}' === 'quiz' || '${tabKey}' === 'tools')) {
+      const enterCourse =
+        Array.from(document.querySelectorAll('[data-tab="notes"]')).find(isVisibleBtn) ||
+        document.querySelector('[data-hub-open="builtin-course-finance"]');
+      if (enterCourse) {
+        enterCourse.click();
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      tabBtn = Array.from(document.querySelectorAll('[data-tab="${tabKey}"]')).find(isVisibleBtn);
+    }
+    if (!tabBtn && '${tabKey}' === 'materials') {
+      tabBtn = document.querySelector('[data-hub-open="builtin-policy-academic-guide"]');
+      if (!tabBtn) {
+        const backHub = Array.from(document.querySelectorAll('[data-tab="hub"]')).find(isVisibleBtn);
+        if (backHub) {
+          backHub.click();
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        tabBtn =
+          Array.from(document.querySelectorAll('[data-tab="materials"]')).find(isVisibleBtn) ||
+          document.querySelector('[data-hub-open="builtin-policy-academic-guide"]');
+      }
+    }
     if (!tabBtn) throw new Error('Tab button not found for ${tabKey}');
     tabBtn.click();
     await new Promise((r) => setTimeout(r, 180));
   `;
 
-  // 1. Desktop (1440x900) Light Mode — Navigation Hub Landing (Wave 0 Density & Single-Search Gates)
+  // 1. Desktop (1440x900) Light Mode — Unified Left Catalog Tree + Warm-Paper Bibliographic Index
   await cdp.setViewport(1440, 900, false);
   await cdp.navigate(baseUrl);
 
@@ -310,15 +343,17 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
       return r.width > 0 && r.height > 0;
     };
     const visibleSearchInputs = Array.from(document.querySelectorAll('input[type="search"]')).filter(isVisible).length;
-    const cards = Array.from(document.querySelectorAll('[data-hub-card]'));
-    const maxCardButtons = cards.reduce((mx, c) => Math.max(mx, c.querySelectorAll('.hub-jump-btn').length), 0);
-    const maxCardPills = cards.reduce((mx, c) => Math.max(mx, c.querySelectorAll('.hub-subtle-pill').length), 0);
-    const summaryClampOk = Array.from(document.querySelectorAll('.hub-doc-summary')).every((el) => {
-      const st = window.getComputedStyle(el);
-      const lh = Number.parseFloat(st.lineHeight) || 22;
-      const h = el.getBoundingClientRect().height;
-      return h <= lh * 1.65;
-    });
+    const rows = Array.from(document.querySelectorAll('[data-hub-row] .hub-index-row'));
+    const maxRowHeight = rows.reduce((mx, r) => Math.max(mx, Math.round(r.getBoundingClientRect().height)), 0);
+    const sidebarNav = document.querySelector('[data-hub-nav="sidebar"]');
+    const sidebarAllBtnHeight = Math.round(
+      document.querySelector('[data-hub-nav="sidebar"] .sidebar-tree-all')?.getBoundingClientRect().height || 0
+    );
+    const sidebarSections = Array.from(document.querySelectorAll('[data-hub-nav="sidebar"] [data-hub-filter]')).map(
+      (b) => b.getAttribute('data-hub-filter')
+    );
+    const mobileRailVisible = isVisible(document.querySelector('[data-hub-nav="mobile"]'));
+    const expandedChildrenCount = document.querySelectorAll('[data-row-children]').length;
     return {
       readyState: document.readyState,
       textLen: text.length,
@@ -327,25 +362,35 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
       innerWidth: window.innerWidth,
       svgCount: document.querySelectorAll('svg').length,
       visibleSearchInputs,
-      maxCardButtons,
-      maxCardPills,
-      summaryClampOk,
+      maxRowHeight,
+      hasSidebarCatalog: Boolean(sidebarNav && isVisible(sidebarNav)),
+      sidebarAllBtnHeight,
+      sidebarSections,
+      mobileRailVisible,
+      expandedChildrenCount,
       hasHubHero: Boolean(document.querySelector('[data-hub-section="hero"]')),
-      hasMatrix: Boolean(document.querySelector('[data-hub-section="matrix"]')),
-      hasTree: Boolean(document.querySelector('[data-hub-section="directory-tree"]')),
-      hasCourseCard: Boolean(document.querySelector('[data-hub-card="builtin-course-finance"]')),
-      hasPolicyCard: Boolean(document.querySelector('[data-hub-card="builtin-policy-academic-guide"]')),
+      hasIndex: Boolean(document.querySelector('[data-hub-section="index"]')),
+      hasCourseRow: Boolean(document.querySelector('[data-hub-row="builtin-course-finance"]')),
+      hasPolicyRow: Boolean(document.querySelector('[data-hub-row="builtin-policy-academic-guide"]')),
     };
   `);
-  assert(boot.textLen > 200, `App rendered empty content (len=${boot.textLen})`);
-  assert(boot.defaultLang === 'zh-CN', `Wave 0 default language gate failed: expected zh-CN, got ${boot.defaultLang}`);
-  assert(boot.summaryClampOk, 'Wave 0 card summary 1-line clamp gate failed');
-  assert(boot.visibleSearchInputs === 1, `Wave 0 gate failed: expected exactly 1 visible search input on Hub, got ${boot.visibleSearchInputs}`);
-  assert(boot.hasMatrix && !boot.hasTree, `Wave 0 gate failed: Hub Cards and Directory Tree must be mutually exclusive (hasMatrix=${boot.hasMatrix}, hasTree=${boot.hasTree})`);
-  assert(boot.maxCardButtons <= 2 && boot.maxCardPills <= 2, `Wave 0 card density gate failed: maxButtons=${boot.maxCardButtons}, maxPills=${boot.maxCardPills}`);
+  assert(boot.textLen > 120, `App rendered empty content (len=${boot.textLen})`);
+  assert(boot.defaultLang === 'zh-CN', `Default language gate failed: expected zh-CN, got ${boot.defaultLang}`);
+  assert(boot.visibleSearchInputs === 1, `Expected strictly 1 visible search input on Hub, got ${boot.visibleSearchInputs}`);
+  assert(boot.hasSidebarCatalog && !boot.mobileRailVisible, `Expected unified desktop sidebar catalog only: ${JSON.stringify(boot)}`);
   assert(
-    boot.hasHubHero && boot.hasCourseCard && boot.hasPolicyCard,
-    `Navigation Hub missing expected flagship sections: ${JSON.stringify(boot)}`
+    boot.sidebarAllBtnHeight > 0 && boot.sidebarAllBtnHeight <= 42,
+    `Sidebar "All Library" button vertical stretch bug detected: height=${boot.sidebarAllBtnHeight}px`
+  );
+  assert(
+    JSON.stringify(boot.sidebarSections) === JSON.stringify(['all', 'course', 'academics', 'awards', 'second_class', 'general', 'private']),
+    `Expected 5 university sections + all + private, got: ${JSON.stringify(boot.sidebarSections)}`
+  );
+  assert(boot.expandedChildrenCount === 0, `Expected all inline row sub-trees collapsed by default, got ${boot.expandedChildrenCount}`);
+  assert(boot.maxRowHeight > 0 && boot.maxRowHeight <= 56, `Compact bibliographic row height gate failed: maxRowHeight=${boot.maxRowHeight}px`);
+  assert(
+    boot.hasHubHero && boot.hasIndex && boot.hasCourseRow && boot.hasPolicyRow,
+    `Navigation Hub missing expected catalog rows: ${JSON.stringify(boot)}`
   );
   assert(
     boot.scrollWidth <= boot.innerWidth,
@@ -356,36 +401,49 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   const desktopHubLightShot = path.join(shotDir, 'desktop-hub-light.png');
   await cdp.screenshot(desktopHubLightShot);
 
-  // 1b. Switch to Directory Tree view via Segmented Switch -> verify mutual exclusivity & visibleSearchInputs === 1
-  const treeSwitchCheck = await cdp.evaluate(`
-    const treeTab = document.querySelector('[data-hub-view-mode="tree"]');
-    if (!treeTab) return { ok: false, reason: 'Tree segmented switch missing' };
-    treeTab.click();
-    await new Promise((r) => setTimeout(r, 150));
-    const isVisible = (el) => {
-      if (!el) return false;
-      const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
+  // 1b. Inline Row Disclosure Toggle (▸ expands KPs/Clauses on demand, collapses cleanly) + Empty Section Preset Import
+  const rowExpandAndEmptyCheck = await cdp.evaluate(`
+    const polToggle = document.querySelector('[data-row-toggle="builtin-policy-academic-guide"]');
+    if (!polToggle) return { ok: false, reason: 'Policy row toggle missing' };
+    polToggle.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const expandedClauses = document.querySelectorAll('[data-row-children="builtin-policy-academic-guide"] [data-tree-clause]').length;
+    document.querySelector('[data-row-toggle="builtin-policy-academic-guide"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    const collapsedAfter = !document.querySelector('[data-row-children="builtin-policy-academic-guide"]');
+
+    // Click empty Second Classroom section -> verify quiet empty state + preset import CTA
+    document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="second_class"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const emptyText = document.querySelector('[data-hub-empty]')?.textContent || '';
+    const hasImportBtn = Boolean(document.querySelector('[data-action="hub-import-section"]'));
+
+    // Reset back to All
+    document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="all"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    return {
+      ok: expandedClauses >= 5 && collapsedAfter && emptyText.includes('第二课堂') && hasImportBtn,
+      expandedClauses,
+      collapsedAfter,
+      emptyText,
+      hasImportBtn,
     };
-    const visibleSearchInputs = Array.from(document.querySelectorAll('input[type="search"]')).filter(isVisible).length;
-    const hasMatrix = Boolean(document.querySelector('[data-hub-section="matrix"]'));
-    const hasTree = Boolean(document.querySelector('[data-hub-section="directory-tree"]'));
-    return { ok: visibleSearchInputs === 1 && !hasMatrix && hasTree, visibleSearchInputs, hasMatrix, hasTree };
   `);
-  assert(treeSwitchCheck.ok, `Wave 0 Hub Tree mode gate failed: ${JSON.stringify(treeSwitchCheck)}`);
+  assert(rowExpandAndEmptyCheck.ok, `Inline disclosure / empty section gate failed: ${JSON.stringify(rowExpandAndEmptyCheck)}`);
 
-  const desktopTreeLightShot = path.join(shotDir, 'desktop-tree-light.png');
-  await cdp.screenshot(desktopTreeLightShot);
-
-  // Switch back to Cards view
+  // Capture an expanded row screenshot for visual review
   await cdp.evaluate(`
-    document.querySelector('[data-hub-view-mode="cards"]')?.click();
+    document.querySelector('[data-row-toggle="builtin-policy-academic-guide"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
   `);
+  const desktopTreeLightShot = path.join(shotDir, 'desktop-hub-expanded-light.png');
+  await cdp.screenshot(desktopTreeLightShot);
+  await cdp.evaluate(`
+    document.querySelector('[data-row-toggle="builtin-policy-academic-guide"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+  `);
 
-  // 1c. Homepage Directory Search (live filtering, zero focus loss, <mark> highlight)
+  // 1c. Homepage Directory Search (live filtering, zero focus loss, auto-expand matching row, <mark> highlight)
   const hubDirSearch = await cdp.evaluate(`
     const dirInput = document.querySelector('input[data-search="hub-directory"]');
     if (!dirInput) return { ok: false, reason: 'Hub directory search input missing' };
@@ -395,23 +453,31 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     await new Promise((r) => setTimeout(r, 150));
 
     const keptFocus = document.activeElement === dirInput;
-    const courseVisible = Boolean(document.querySelector('[data-hub-card="builtin-course-finance"]'));
-    const policyVisible = Boolean(document.querySelector('[data-hub-card="builtin-policy-academic-guide"]'));
+    const courseVisible = Boolean(document.querySelector('[data-hub-row="builtin-course-finance"]'));
+    const policyVisible = Boolean(document.querySelector('[data-hub-row="builtin-policy-academic-guide"]'));
+    const autoExpanded = Boolean(document.querySelector('[data-row-children="builtin-policy-academic-guide"]'));
     const markCount = document.querySelectorAll('mark.hub-search-mark').length;
     const statText = document.querySelector('[data-hub-search-stat]')?.textContent || '';
+
+    // R1 regression: user MUST be able to collapse an auto-expanded matched row while search is active!
+    document.querySelector('[data-row-toggle="builtin-policy-academic-guide"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    const collapsedDuringSearch = !document.querySelector('[data-row-children="builtin-policy-academic-guide"]');
 
     // Clear search cleanly
     document.querySelector('[data-action="clear-hub-search"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
     const restoredBoth =
-      Boolean(document.querySelector('[data-hub-card="builtin-course-finance"]')) &&
-      Boolean(document.querySelector('[data-hub-card="builtin-policy-academic-guide"]'));
+      Boolean(document.querySelector('[data-hub-row="builtin-course-finance"]')) &&
+      Boolean(document.querySelector('[data-hub-row="builtin-policy-academic-guide"]'));
 
     return {
-      ok: keptFocus && !courseVisible && policyVisible && markCount >= 1 && restoredBoth,
+      ok: keptFocus && !courseVisible && policyVisible && autoExpanded && collapsedDuringSearch && markCount >= 1 && restoredBoth,
       keptFocus,
       courseVisible,
       policyVisible,
+      autoExpanded,
+      collapsedDuringSearch,
       markCount,
       statText,
       restoredBoth,
@@ -419,7 +485,7 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   `);
   assert(hubDirSearch.ok, `Homepage Directory Search failed: ${JSON.stringify(hubDirSearch)}`);
 
-  // Also verify multi-token Hub search (`缓考 旷考`) & domain-filtered stat accuracy
+  // Also verify multi-token Hub search (`缓考 旷考`) & section-filtered stat accuracy
   const hubMultiSearch = await cdp.evaluate(`
     const dirInput = document.querySelector('input[data-search="hub-directory"]');
     dirInput.focus();
@@ -429,19 +495,19 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     const markTexts = Array.from(document.querySelectorAll('mark.hub-search-mark')).map((m) => m.textContent);
     const hasDefer = markTexts.includes('缓考');
 
-    // Switch domain filter to course while searching '缓考 旷考' -> stat should report 0 in current tab
-    document.querySelector('[data-hub-filter="course"]')?.click();
+    // Switch sidebar filter to course while searching '缓考 旷考' -> stat should report 0 in current scope
+    document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="course"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
     const tabStat = document.querySelector('[data-hub-search-stat]')?.textContent || '';
 
     // Reset back to all & clear search
-    document.querySelector('[data-hub-filter="all"]')?.click();
+    document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="all"]')?.click();
     await new Promise((r) => setTimeout(r, 100));
     document.querySelector('[data-action="clear-hub-search"]')?.click();
     await new Promise((r) => setTimeout(r, 100));
     return { ok: hasDefer && /0/.test(tabStat), hasDefer, tabStat };
   `);
-  assert(hubMultiSearch.ok, `Hub multi-token & domain-filtered stat failed: ${JSON.stringify(hubMultiSearch)}`);
+  assert(hubMultiSearch.ok, `Hub multi-token & section-filtered stat failed: ${JSON.stringify(hubMultiSearch)}`);
 
   // 2. Theme Toggle -> Dark Mode on Hub
   const themeResult = await cdp.evaluate(`
@@ -482,10 +548,10 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   `);
   assert(langResult.ok, `Language toggle missing mode: ${langResult.missing}`);
 
-  // 4. Hub Partition Filter -> Policy Direct Jump -> 6-Panel Policy Engine + Decision Filter + Checklist + Clause Jump + Breadcrumb Back
+  // 4. Hub Section Filter (`academics`) -> Policy Direct Jump -> 6-Panel Policy Engine + Decision Filter + Checklist + Clause Jump + Breadcrumb Back
   const policyFlow = await cdp.evaluate(`
-    const polFilter = document.querySelector('[data-hub-filter="policy"]');
-    if (!polFilter) return { ok: false, reason: 'Policy partition button missing' };
+    const polFilter = document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="academics"]');
+    if (!polFilter) return { ok: false, reason: 'Academics section button missing' };
     polFilter.click();
     await new Promise((r) => setTimeout(r, 150));
 
@@ -706,7 +772,7 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     document.querySelector('[data-action="toggle-theme"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
     const lightHubOverflow = document.documentElement.scrollWidth > window.innerWidth;
-    document.querySelector('[data-tab="notes"]')?.click();
+    document.querySelector('[data-hub-open="builtin-course-finance"]')?.click();
     await new Promise((r) => setTimeout(r, 150));
     return { lightNotes, darkNotes, darkHubOverflow, lightHubOverflow };
   `);
@@ -748,7 +814,7 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     const darkHubOverflow = document.documentElement.scrollWidth > window.innerWidth;
     document.querySelector('[data-action="toggle-theme"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
-    document.querySelector('[data-tab="notes"]')?.click();
+    document.querySelector('[data-hub-open="builtin-course-finance"]')?.click();
     await new Promise((r) => setTimeout(r, 150));
     return {
       desktopHidden,
@@ -1128,32 +1194,252 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   assert(deepLinkCheck.ok, `Wave 1A-Inbox ?submit=<slug> deep link gate failed: ${JSON.stringify(deepLinkCheck)}`);
   await cdp.navigate(baseUrl);
 
-  // 8. Mobile Viewport (390x844) Light & Dark Checks across Hub, Policy, and Tools
+  // 8. High-Density University Catalog Stress Test (16+ realistic items across 5 sections + subgroups) + Mobile Zero-Overlap Checks (390x844 & 360x780)
+  await cdp.evaluate(`
+    const now = Date.now();
+    const seedItems = [
+      { id: 'seed-prob-1', title: '概率论与数理统计 · 期末核心考点', docType: 'course', section: 'course', group: '数理统计', format: 'md', ts: now - 1000 },
+      { id: 'seed-prob-2', title: '概率论与数理统计 · 全真模拟卷', docType: 'course', section: 'course', group: '数理统计', format: 'pdf', ts: now - 2000 },
+      { id: 'seed-acc-1', title: '会计学原理 · 分录与报表精讲', docType: 'course', section: 'course', group: '会计与经济', format: 'md', ts: now - 3000 },
+      { id: 'seed-econ-1', title: '政治经济学 · 理论逻辑链与真题', docType: 'course', section: 'course', group: '会计与经济', format: 'md', ts: now - 4000 },
+      { id: 'seed-val-1', title: '估值与风险建模 · 债券久期与凸性', docType: 'course', section: 'course', group: '金融学', format: 'pptx', ts: now - 5000 },
+      { id: 'seed-ins-1', title: '财产与责任保险 · 赔付决策专题', docType: 'course', section: 'course', group: '保险学', format: 'docx', ts: now - 6000 },
+      { id: 'seed-award-1', title: '本科生国家奖学金评审实施办法', docType: 'policy', section: 'awards', group: '国家奖学金', format: 'pdf', ts: now - 7000 },
+      { id: 'seed-award-2', title: '综合测评德智体美劳加分细则', docType: 'policy', section: 'awards', group: '综合测评', format: 'docx', ts: now - 8000 },
+      { id: 'seed-award-3', title: '校级优秀学生奖学金评定标准', docType: 'policy', section: 'awards', group: '校级奖学金', format: 'md', ts: now - 9000 },
+      { id: 'seed-2c-1', title: '第二课堂成绩单学分认定办法', docType: 'policy', section: 'second_class', group: '学分认定', format: 'pdf', ts: now - 10000 },
+      { id: 'seed-2c-2', title: '暑期社会实践立项与结项指南', docType: 'policy', section: 'second_class', group: '社会实践', format: 'docx', ts: now - 11000 },
+      { id: 'seed-2c-3', title: '学科竞赛等级目录与志愿时长换算', docType: 'policy', section: 'second_class', group: '竞赛认定', format: 'md', ts: now - 12000 },
+      { id: 'seed-acad-2', title: '本科生转专业考核与学分互认流程', docType: 'policy', section: 'academics', group: '转专业', format: 'pdf', ts: now - 13000 },
+      { id: 'seed-gen-1', title: '实验室设备预约与开放时间手册', docType: 'general', section: 'general', group: '办事指南', format: 'md', ts: now - 14000 },
+    ];
+    await new Promise((resolve, reject) => {
+      const req = indexedDB.open('findeck_materials_db_v1', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('materials_meta')) db.createObjectStore('materials_meta', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('materials_blobs')) db.createObjectStore('materials_blobs', { keyPath: 'id' });
+      };
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('materials_meta', 'readwrite');
+        const store = tx.objectStore('materials_meta');
+        for (const s of seedItems) {
+          store.put({
+            id: s.id,
+            title: s.title,
+            fileName: s.id + '.' + s.format,
+            format: s.format,
+            parseStatus: 'parsed',
+            indexingPolicy: 'indexable',
+            mimeType: 'text/plain',
+            sizeBytes: 1024,
+            docType: s.docType,
+            moduleTag: 'general',
+            visibility: 'public',
+            rawText: '# ' + s.title,
+            rawTextLoaded: true,
+            createdAt: s.ts,
+            updatedAt: s.ts,
+            source: 'local',
+            hasFileBlob: false,
+            analysis: {
+              docType: s.docType,
+              catalogSection: s.section,
+              catalogGroup: s.group,
+              domainLabel: s.group,
+              summary: s.title,
+              charCount: 40,
+              wordCount: 20,
+              estimatedReadMinutes: 1,
+              bilingualRatio: 0,
+              suggestedModule: 'general',
+              outline: [{ level: 2, text: '第一章 总则', anchor: 'sec-1' }],
+              keyPoints: ['示例要点'],
+              formulas: [],
+              pitfalls: [],
+              glossary: [],
+              flashcardDrafts: [],
+            },
+          });
+        }
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+    });
+  `);
+  await cdp.navigate(baseUrl);
+
+  const denseDesktopCheck = await cdp.evaluate(`
+    const rows = Array.from(document.querySelectorAll('[data-hub-row] .hub-index-row'));
+    const subBtns = document.querySelectorAll('[data-hub-nav="sidebar"] .sidebar-tree-subbtn').length;
+    const maxRowHeight = rows.reduce((mx, r) => Math.max(mx, Math.round(r.getBoundingClientRect().height)), 0);
+    const overlaps = rows.filter((row) => {
+      const title = row.querySelector('.hub-row-title-btn')?.getBoundingClientRect();
+      const meta = row.querySelector('.hub-row-meta-rail')?.getBoundingClientRect();
+      return title && meta && title.right > meta.left + 1;
+    }).length;
+    // R1 regression: sidebar bottom controls stay pinned inside viewport even with many subgroups
+    const controlsRect = document.querySelector('.workbench-sidebar .sidebar-controls')?.getBoundingClientRect();
+    const controlsInViewport = Boolean(controlsRect && controlsRect.bottom <= window.innerHeight + 1);
+
+    // R1 regression: clicking '最新' (updated) flattens section dividers so newest item rises to top
+    const dividersBefore = document.querySelectorAll('.hub-list-divider').length;
+    document.querySelector('[data-hub-sort="updated"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const dividersAfterRecent = document.querySelectorAll('.hub-list-divider').length;
+    document.querySelector('[data-hub-sort="grouped"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+
+    // R1 regression: switching lang while builtin subgroup '金融学' is active keeps course visible!
+    document.querySelector('[data-hub-nav="sidebar"] [data-hub-group="金融学"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    document.querySelector('.workbench-sidebar [data-lang="en"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const courseVisibleAfterEnSwitch = Boolean(document.querySelector('[data-hub-row="builtin-course-finance"]'));
+    document.querySelector('.workbench-sidebar [data-lang="zh"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="all"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+
+    return {
+      rowCount: rows.length,
+      subBtns,
+      maxRowHeight,
+      overlaps,
+      controlsInViewport,
+      dividersBefore,
+      dividersAfterRecent,
+      courseVisibleAfterEnSwitch,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  `);
+  assert(
+    denseDesktopCheck.rowCount >= 16 &&
+      denseDesktopCheck.subBtns >= 8 &&
+      denseDesktopCheck.maxRowHeight <= 54 &&
+      denseDesktopCheck.overlaps === 0 &&
+      denseDesktopCheck.controlsInViewport &&
+      denseDesktopCheck.dividersBefore >= 4 &&
+      denseDesktopCheck.dividersAfterRecent === 0 &&
+      denseDesktopCheck.courseVisibleAfterEnSwitch &&
+      denseDesktopCheck.scrollWidth <= denseDesktopCheck.innerWidth,
+    `High-density Desktop catalog check failed: ${JSON.stringify(denseDesktopCheck)}`
+  );
+  const desktopDenseLightShot = path.join(shotDir, 'desktop-hub-dense-light.png');
+  await cdp.screenshot(desktopDenseLightShot);
+
+  await cdp.evaluate(`document.querySelector('[data-action="toggle-theme"]')?.click(); await new Promise((r) => setTimeout(r, 120));`);
+  const desktopDenseDarkShot = path.join(shotDir, 'desktop-hub-dense-dark.png');
+  await cdp.screenshot(desktopDenseDarkShot);
+  await cdp.evaluate(`document.querySelector('[data-action="toggle-theme"]')?.click(); await new Promise((r) => setTimeout(r, 120));`);
+
+  // 8b. Mobile Viewport (390x844) Light & Dark + Zero-Overlap Geometry Gate
   await cdp.setViewport(390, 844, true);
   await cdp.evaluate(switchTabScript('hub'));
   const mobileHubLight = await cdp.evaluate(`
-    const cards = Array.from(document.querySelectorAll('[data-hub-card]'));
-    const maxPills = cards.reduce((mx, c) => Math.max(mx, c.querySelectorAll('.hub-subtle-pill').length), 0);
-    const maxButtons = cards.reduce((mx, c) => Math.max(mx, c.querySelectorAll('.hub-jump-btn').length), 0);
+    const header = document.querySelector('.mobile-header');
+    const brandRect = document.querySelector('.mobile-brand-btn')?.getBoundingClientRect();
+    const ctrlRect = document.querySelector('.mobile-header-controls')?.getBoundingClientRect();
+    const headerHeight = header ? Math.round(header.getBoundingClientRect().height) : 999;
+    const headerOverlap = Boolean(brandRect && ctrlRect && brandRect.right > ctrlRect.left - 2);
+    const mobileRailVisible = Boolean(document.querySelector('[data-hub-nav="mobile"]')?.getBoundingClientRect().height > 20);
+    const rows = Array.from(document.querySelectorAll('[data-hub-row] .hub-index-row'));
+    const rowOverlaps = rows.filter((row) => {
+      const mLeft = row.querySelector('.hub-row-meta-left')?.getBoundingClientRect();
+      const act = row.querySelector('.hub-row-action-link')?.getBoundingClientRect();
+      const title = row.querySelector('.hub-row-title-btn')?.getBoundingClientRect();
+      const toggle = row.querySelector('.hub-row-toggle')?.getBoundingClientRect();
+      const hClash = Boolean(mLeft && act && mLeft.right > act.left + 1);
+      const tClash = Boolean(toggle && title && toggle.right > title.left + 1);
+      return hClash || tClash;
+    }).length;
+    const navBtns = Array.from(document.querySelectorAll('.mobile-bottom-nav .mobile-nav-btn')).map((b) => b.getBoundingClientRect());
+    let navOverlap = false;
+    for (let i = 1; i < navBtns.length; i += 1) {
+      if (navBtns[i - 1].right > navBtns[i].left + 1) navOverlap = true;
+    }
     return {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
       scrollY: Math.round(window.scrollY),
-      maxPills,
-      maxButtons,
+      headerHeight,
+      headerOverlap,
+      mobileRailVisible,
+      rowCount: rows.length,
+      rowOverlaps,
+      navCount: navBtns.length,
+      navOverlap,
       hasHub: Boolean(document.querySelector('[data-hub-section="hero"]')),
     };
   `);
   assert(
     mobileHubLight.hasHub &&
+      mobileHubLight.mobileRailVisible &&
+      mobileHubLight.headerHeight <= 56 &&
+      !mobileHubLight.headerOverlap &&
+      mobileHubLight.rowCount >= 16 &&
+      mobileHubLight.rowOverlaps === 0 &&
+      mobileHubLight.navCount === 4 &&
+      !mobileHubLight.navOverlap &&
       mobileHubLight.scrollWidth <= mobileHubLight.innerWidth &&
-      mobileHubLight.maxPills <= 2 &&
-      mobileHubLight.maxButtons <= 2 &&
       mobileHubLight.scrollY === 0,
-    `Mobile Hub Light gate failed: ${JSON.stringify(mobileHubLight)}`
+    `Mobile Hub Light 390x844 geometry gate failed: ${JSON.stringify(mobileHubLight)}`
   );
   const mobileHubLightShot = path.join(shotDir, 'mobile-hub-light.png');
   await cdp.screenshot(mobileHubLightShot);
+
+  // Ultra-narrow Mobile (360x780) Dark + Mobile Section & Subgroup Filter + Zero-Overlap Gate
+  await cdp.setViewport(360, 780, true);
+  await cdp.evaluate(`
+    document.querySelector('[data-action="toggle-theme"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    document.querySelector('[data-hub-mobile-filter="course"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+  `);
+  const mobile360Check = await cdp.evaluate(`
+    const header = document.querySelector('.mobile-header');
+    const brandRect = document.querySelector('.mobile-brand-btn')?.getBoundingClientRect();
+    const ctrlRect = document.querySelector('.mobile-header-controls')?.getBoundingClientRect();
+    const subChips = document.querySelectorAll('[data-hub-mobile-group]').length;
+    const rows = Array.from(document.querySelectorAll('[data-hub-row] .hub-index-row'));
+    const rowOverlaps = rows.filter((row) => {
+      const mLeft = row.querySelector('.hub-row-meta-left')?.getBoundingClientRect();
+      const act = row.querySelector('.hub-row-action-link')?.getBoundingClientRect();
+      return Boolean(mLeft && act && mLeft.right > act.left + 1);
+    }).length;
+    return {
+      headerHeight: header ? Math.round(header.getBoundingClientRect().height) : 999,
+      headerOverlap: Boolean(brandRect && ctrlRect && brandRect.right > ctrlRect.left - 2),
+      subChips,
+      rowCount: rows.length,
+      rowOverlaps,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  `);
+  assert(
+    mobile360Check.headerHeight <= 56 &&
+      !mobile360Check.headerOverlap &&
+      mobile360Check.subChips >= 3 &&
+      mobile360Check.rowCount >= 5 &&
+      mobile360Check.rowOverlaps === 0 &&
+      mobile360Check.scrollWidth <= mobile360Check.innerWidth,
+    `Ultra-narrow Mobile 360x780 Dark gate failed: ${JSON.stringify(mobile360Check)}`
+  );
+  const mobileHub360DarkShot = path.join(shotDir, 'mobile-hub-360-dark.png');
+  await cdp.screenshot(mobileHub360DarkShot);
+
+  // Restore 390x844 Light & All filter for remaining mobile checks
+  await cdp.setViewport(390, 844, true);
+  await cdp.evaluate(`
+    document.querySelector('[data-action="toggle-theme"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    document.querySelector('[data-hub-mobile-filter="all"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+  `);
 
   // Mobile Notes compact drawer & overflow check (390x844)
   await cdp.evaluate(switchTabScript('notes'));
@@ -1240,11 +1526,14 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
       desktopHubLightShot,
       desktopTreeLightShot,
       desktopHubDarkShot,
+      desktopDenseLightShot,
+      desktopDenseDarkShot,
       desktopNotesLightShot,
       desktopPolicyShot,
       desktopOrigModalShot,
       desktopSubmissionsLightShot,
       mobileHubLightShot,
+      mobileHub360DarkShot,
       mobileNotesLightShot,
       mobilePolicyDarkShot,
       mobileToolsDarkShot,
