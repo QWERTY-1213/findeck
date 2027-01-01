@@ -99,7 +99,13 @@ export const MOBILE_LAYOUT_AUDIT_EXPR = `
     const st = getComputedStyle(inp);
     ctx2d.font = st.font || (st.fontWeight + ' ' + st.fontSize + ' ' + st.fontFamily);
     const textW = ctx2d.measureText(ph).width;
-    const availW = inp.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight);
+    const rectW = inp.getBoundingClientRect().width;
+    const availW =
+      rectW -
+      parseFloat(st.borderLeftWidth) -
+      parseFloat(st.borderRightWidth) -
+      parseFloat(st.paddingLeft) -
+      parseFloat(st.paddingRight);
     if (availW > 40 && textW > availW + 2) {
       issues.push({
         kind: 'placeholder-truncated',
