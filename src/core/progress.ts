@@ -276,3 +276,105 @@ export function importProgressJson(
     },
   };
 }
+
+export interface CourseProgressSummary {
+  totalCards: number;
+  studiedCards: number;
+  masteredCards: number;
+  learningCards: number;
+  quizTotal: number;
+  quizAnswered: number;
+  quizCorrect: number;
+  quizWrong: number;
+  totalUnits: number;
+  completedUnits: number;
+  masteredUnits: number;
+  inProgressUnits: number;
+  completedPct: number;
+  masteredPct: number;
+}
+
+export function computeProgressPercent(done: number, total: number): number {
+  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0 || done <= 0) {
+    return 0;
+  }
+  if (done >= total) {
+    return 100;
+  }
+  return Math.min(99, Math.max(1, Math.round((done / total) * 100)));
+}
+
+export function computeCourseProgress(
+  cardIds: readonly string[],
+  quizIds: readonly string[],
+  progress: Pick<UserProgressState, 'cards' | 'quizAnswers' | 'wrongQuizIds'>
+): CourseProgressSummary {
+  const uniqueCardIds = new Set<string>();
+  for (const id of cardIds) {
+    if (id && !FORBIDDEN_KEYS.has(id)) {
+      uniqueCardIds.add(id);
+    }
+  }
+
+  let masteredCards = 0;
+  let learningCards = 0;
+  for (const id of uniqueCardIds) {
+    const st = Object.prototype.hasOwnProperty.call(progress.cards, id)
+      ? progress.cards[id]
+      : undefined;
+    if (!st) continue;
+    if (st.status === 'mastered') {
+      masteredCards += 1;
+    } else if (st.status === 'learning') {
+      learningCards += 1;
+    }
+  }
+  const studiedCards = masteredCards + learningCards;
+
+  const uniqueQuizIds = new Set<string>();
+  for (const id of quizIds) {
+    if (id && !FORBIDDEN_KEYS.has(id)) {
+      uniqueQuizIds.add(id);
+    }
+  }
+
+  const wrongSet = new Set(progress.wrongQuizIds);
+  let quizAnswered = 0;
+  let quizWrong = 0;
+  for (const id of uniqueQuizIds) {
+    const picked = Object.prototype.hasOwnProperty.call(progress.quizAnswers, id)
+      ? progress.quizAnswers[id]
+      : undefined;
+    if (typeof picked === 'number' && Number.isInteger(picked) && picked >= 0 && picked <= 3) {
+      quizAnswered += 1;
+      if (wrongSet.has(id)) {
+        quizWrong += 1;
+      }
+    }
+  }
+  const quizCorrect = Math.max(0, quizAnswered - quizWrong);
+
+  const totalCards = uniqueCardIds.size;
+  const quizTotal = uniqueQuizIds.size;
+  const totalUnits = totalCards + quizTotal;
+  const completedUnits = studiedCards + quizAnswered;
+  const masteredUnits = masteredCards + quizCorrect;
+  const inProgressUnits = learningCards + quizWrong;
+
+  return {
+    totalCards,
+    studiedCards,
+    masteredCards,
+    learningCards,
+    quizTotal,
+    quizAnswered,
+    quizCorrect,
+    quizWrong,
+    totalUnits,
+    completedUnits,
+    masteredUnits,
+    inProgressUnits,
+    completedPct: computeProgressPercent(completedUnits, totalUnits),
+    masteredPct: computeProgressPercent(masteredUnits, totalUnits),
+  };
+}

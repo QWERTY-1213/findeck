@@ -1818,9 +1818,39 @@ export class AppStore {
     this.notify();
   }
 
-  rateFlashcard(cardId: string, rating: SM2Rating): void {
+  touchFlashcard(cardId: string): boolean {
+    if (!cardId || FORBIDDEN_STORE_KEYS.has(cardId)) return false;
+    const prev = Object.prototype.hasOwnProperty.call(this.progress.cards, cardId)
+      ? this.progress.cards[cardId]
+      : undefined;
+    if (prev && prev.status !== 'new') {
+      return false;
+    }
     const now = Date.now();
-    const prev = this.progress.cards[cardId] ?? createInitialCardState(now);
+    const nextState = {
+      ...(prev ?? { ...createInitialCardState(now), dueAt: 0 }),
+      status: 'learning' as const,
+    };
+    this.progress = {
+      ...this.progress,
+      cards: {
+        ...this.progress.cards,
+        [cardId]: nextState,
+      },
+      updatedAt: now,
+    };
+    this.mutationRevision += 1;
+    this.persist();
+    this.notify();
+    return true;
+  }
+
+  rateFlashcard(cardId: string, rating: SM2Rating): void {
+    if (!cardId || FORBIDDEN_STORE_KEYS.has(cardId)) return;
+    const now = Date.now();
+    const prev = Object.prototype.hasOwnProperty.call(this.progress.cards, cardId)
+      ? this.progress.cards[cardId]
+      : createInitialCardState(now);
     const nextState = rateCard(prev, rating, now);
     this.progress = {
       ...this.progress,

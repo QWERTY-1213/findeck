@@ -270,15 +270,23 @@
 .mastery-widget {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .mastery-stats {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 0.78rem;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 0.76rem;
+  line-height: 1.38;
   color: var(--ink-2);
+}
+
+.mastery-stats .mono {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .sidebar-controls {
@@ -2052,6 +2060,12 @@ mark.doc-search-hit.active {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.mastery-ring-slot svg {
+  width: 56px;
+  height: 56px;
+  display: block;
 }
 
 /* Lighthouse WCAG 2.2 mobile target-size compliance (>=28-34px mobile, <=56px header/row caps) */

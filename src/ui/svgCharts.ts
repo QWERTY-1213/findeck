@@ -1,5 +1,6 @@
 import type { BankRecResult, ProfitSolvencyResult, ReclassResult } from '../core/accounting';
 import type { BsmCurvePoint, MarginDayRow } from '../core/finance';
+import { computeProgressPercent } from '../core/progress';
 import type { LangMode } from '../data/types';
 import { pickLangText, pickUiText, svgEl } from './dom';
 
@@ -8,30 +9,51 @@ export interface MasteryRingOptions {
   learningCards: number;
   totalCards: number;
   quizCorrect: number;
+  quizWrong?: number;
   quizTotal: number;
+  lang?: LangMode;
+}
+
+function safeNonNegInt(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
 }
 
 export function renderMasteryRingSvg(opts: MasteryRingOptions): SVGSVGElement {
-  const size = 84;
-  const cx = 42;
-  const cy = 42;
-  const r = 33;
+  const size = 56;
+  const cx = 28;
+  const cy = 28;
+  const r = 22.5;
+  const strokeWidth = 5.5;
   const circumference = 2 * Math.PI * r;
 
-  const totalUnits = Math.max(1, opts.totalCards + opts.quizTotal);
-  const masteredUnits = opts.masteredCards + opts.quizCorrect;
-  const learningUnits = opts.learningCards;
+  const totalCards = safeNonNegInt(opts.totalCards);
+  const quizTotal = safeNonNegInt(opts.quizTotal);
+  const rawTotal = totalCards + quizTotal;
+  const totalUnits = Math.max(1, rawTotal);
 
-  const masteredRatio = Math.min(1, masteredUnits / totalUnits);
-  const learningRatio = Math.min(1 - masteredRatio, learningUnits / totalUnits);
-  const pct = Math.round(masteredRatio * 100);
+  const rawMastered = safeNonNegInt(opts.masteredCards) + safeNonNegInt(opts.quizCorrect);
+  const rawInProgress = safeNonNegInt(opts.learningCards) + safeNonNegInt(opts.quizWrong);
+  const masteredUnits = Math.min(rawTotal, rawMastered);
+  const inProgressUnits = Math.min(Math.max(0, rawTotal - masteredUnits), rawInProgress);
+  const completedUnits = masteredUnits + inProgressUnits;
+
+  const completedRatio = rawTotal > 0 ? Math.min(1, completedUnits / totalUnits) : 0;
+  const masteredRatio = rawTotal > 0 ? Math.min(completedRatio, masteredUnits / totalUnits) : 0;
+  const pct = computeProgressPercent(completedUnits, rawTotal);
+  const lang = opts.lang ?? 'en';
 
   const svg = svgEl('svg', {
     viewBox: `0 0 ${size} ${size}`,
     width: size,
     height: size,
     role: 'img',
-    'aria-label': `Mastery ${pct}%`,
+    'aria-label': pickUiText(
+      lang,
+      `学习进度 ${pct}%（掌握/答对 ${masteredUnits}，学习中/待复盘 ${inProgressUnits}，共 ${rawTotal} 项）`,
+      `Progress ${pct}% (${masteredUnits} mastered, ${inProgressUnits} in progress of ${rawTotal})`
+    ),
   });
 
   svg.appendChild(
@@ -41,42 +63,48 @@ export function renderMasteryRingSvg(opts: MasteryRingOptions): SVGSVGElement {
       r,
       fill: 'none',
       stroke: 'var(--rule-strong)',
-      'stroke-width': 7,
+      'stroke-width': strokeWidth,
     })
   );
 
-  if (learningRatio > 0) {
-    const learningLen = circumference * (masteredRatio + learningRatio);
-    svg.appendChild(
-      svgEl('circle', {
-        cx,
-        cy,
-        r,
-        fill: 'none',
-        stroke: 'var(--warn)',
-        'stroke-width': 7,
-        'stroke-dasharray': `${learningLen.toFixed(2)} ${circumference.toFixed(2)}`,
-        transform: `rotate(-90 ${cx} ${cy})`,
-        'stroke-linecap': 'round',
-      })
-    );
+  const hasMixedArcs = inProgressUnits > 0 && masteredRatio > 0;
+
+  if (inProgressUnits > 0 && completedRatio > masteredRatio) {
+    const isFull = completedRatio >= 1;
+    const completedLen = circumference * completedRatio;
+    const amberAttrs: Record<string, string | number> = {
+      cx,
+      cy,
+      r,
+      fill: 'none',
+      stroke: 'var(--warn)',
+      'stroke-width': strokeWidth,
+    };
+    if (!isFull) {
+      amberAttrs['stroke-dasharray'] = `${completedLen.toFixed(2)} ${circumference.toFixed(2)}`;
+      amberAttrs.transform = `rotate(-90 ${cx} ${cy})`;
+      amberAttrs['stroke-linecap'] = hasMixedArcs ? 'butt' : 'round';
+    }
+    svg.appendChild(svgEl('circle', amberAttrs));
   }
 
   if (masteredRatio > 0) {
+    const isFull = masteredRatio >= 1;
     const masteredLen = circumference * masteredRatio;
-    svg.appendChild(
-      svgEl('circle', {
-        cx,
-        cy,
-        r,
-        fill: 'none',
-        stroke: 'var(--ok)',
-        'stroke-width': 7,
-        'stroke-dasharray': `${masteredLen.toFixed(2)} ${circumference.toFixed(2)}`,
-        transform: `rotate(-90 ${cx} ${cy})`,
-        'stroke-linecap': 'round',
-      })
-    );
+    const greenAttrs: Record<string, string | number> = {
+      cx,
+      cy,
+      r,
+      fill: 'none',
+      stroke: 'var(--ok)',
+      'stroke-width': strokeWidth,
+    };
+    if (!isFull) {
+      greenAttrs['stroke-dasharray'] = `${masteredLen.toFixed(2)} ${circumference.toFixed(2)}`;
+      greenAttrs.transform = `rotate(-90 ${cx} ${cy})`;
+      greenAttrs['stroke-linecap'] = hasMixedArcs ? 'butt' : 'round';
+    }
+    svg.appendChild(svgEl('circle', greenAttrs));
   }
 
   svg.appendChild(
@@ -84,11 +112,12 @@ export function renderMasteryRingSvg(opts: MasteryRingOptions): SVGSVGElement {
       'text',
       {
         x: cx,
-        y: cy + 5,
+        y: cy,
         'text-anchor': 'middle',
+        'dominant-baseline': 'central',
         fill: 'var(--ink)',
         'font-family': 'var(--font-mono)',
-        'font-size': 15,
+        'font-size': pct >= 100 ? 11.5 : 12.5,
         'font-weight': 700,
       },
       `${pct}%`

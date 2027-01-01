@@ -22,6 +22,8 @@ export class FlashcardsView {
   private currentCardId: string | null = null;
   private activeContainer: HTMLElement | null = null;
   private keyListenerBound = false;
+  private renderNonce = 0;
+  private pendingRebuildAfterRate = false;
 
   constructor(private readonly store: AppStore) {}
 
@@ -29,7 +31,7 @@ export class FlashcardsView {
     if (this.keyListenerBound || typeof window === 'undefined') return;
     this.keyListenerBound = true;
     window.addEventListener('keydown', (e) => {
-      if (this.store.getUi().activeTab !== 'cards') return;
+      if (e.repeat || this.store.getUi().activeTab !== 'cards') return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -74,6 +76,7 @@ export class FlashcardsView {
   }
 
   private rebuildQueue(): void {
+    this.pendingRebuildAfterRate = false;
     const ui = this.store.getUi();
     const progress = this.store.getProgress();
     this.queue = buildSessionQueue(
@@ -91,7 +94,11 @@ export class FlashcardsView {
   private toggleFlip(): void {
     if (!this.currentCardId) return;
     this.isFlipped = !this.isFlipped;
-    if (this.activeContainer) {
+    const before = this.renderNonce;
+    if (this.isFlipped) {
+      this.store.touchFlashcard(this.currentCardId);
+    }
+    if (this.renderNonce === before && this.activeContainer) {
       this.render(this.activeContainer);
     }
   }
@@ -113,8 +120,6 @@ export class FlashcardsView {
     const cardId = this.queue[this.cursor];
     if (!cardId) return;
 
-    this.store.rateFlashcard(cardId, rating);
-
     if (rating === 'again') {
       // Re-insert +3 positions later in current session queue
       const insertAt = Math.min(this.queue.length, this.cursor + 4);
@@ -126,11 +131,17 @@ export class FlashcardsView {
       this.currentCardId = this.queue[this.cursor];
       this.isFlipped = false;
     } else {
-      // Reached end of session queue; rebuild remaining due/filtered cards
-      this.rebuildQueue();
+      // Reached end of session queue; rebuild remaining due/filtered cards once store updates
+      this.pendingRebuildAfterRate = true;
     }
 
-    if (this.activeContainer) {
+    const before = this.renderNonce;
+    this.store.rateFlashcard(cardId, rating);
+    if (this.pendingRebuildAfterRate) {
+      this.pendingRebuildAfterRate = false;
+      this.rebuildQueue();
+    }
+    if (this.renderNonce === before && this.activeContainer) {
       this.render(this.activeContainer);
     }
   }
@@ -143,9 +154,14 @@ export class FlashcardsView {
   }
 
   render(container: HTMLElement): void {
+    this.renderNonce += 1;
     this.activeContainer = container;
     this.ensureKeyListener();
     this.syncQueueIfNeeded();
+    if (this.pendingRebuildAfterRate) {
+      this.pendingRebuildAfterRate = false;
+      this.rebuildQueue();
+    }
 
     clearEl(container);
     const ui = this.store.getUi();
@@ -270,7 +286,9 @@ export class FlashcardsView {
       return;
     }
 
-    const cardState = progress.cards[card.id] ?? createInitialCardState(Date.now());
+    const cardState = Object.prototype.hasOwnProperty.call(progress.cards, card.id)
+      ? progress.cards[card.id]
+      : createInitialCardState(Date.now());
     const intervals = previewIntervals(cardState, Date.now());
 
     const stage = el('div', { className: 'deck-stage' });

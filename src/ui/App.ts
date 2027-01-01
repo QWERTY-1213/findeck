@@ -9,6 +9,7 @@ import {
   isDynamicCourseMaterial,
   materialIdFromDynamicCourseId,
 } from '../core/dynamicCourse';
+import { computeCourseProgress } from '../core/progress';
 import { buildSessionQueue } from '../core/sm2';
 import {
   BUILTIN_POLICY_GUIDE_ID,
@@ -485,7 +486,7 @@ export class FinDeckApp {
       'due',
       Date.now()
     ).length;
-    const quizAnswered = course.quizIds.filter((id) => progress.quizAnswers[id] !== undefined).length;
+    const quizAnswered = computeCourseProgress([], course.quizIds, progress).quizAnswered;
     const matCount = this.store.getMaterialsState().items.length;
     return {
       hub: String(COURSES.length + matCount),
@@ -813,26 +814,32 @@ export class FinDeckApp {
     // Course Mastery Widget (strictly scoped to the active course's own cards & quizzes)
     const progress = this.store.getProgress();
     const course = this.store.getCourseMetaById(this.store.getActiveCourseId());
-    const cardStates = course.cardIndex
-      .map((c) => progress.cards[c.id])
-      .filter((s): s is NonNullable<typeof s> => Boolean(s));
-    const masteredCards = cardStates.filter((c) => c.status === 'mastered').length;
-    const learningCards = cardStates.filter((c) => c.status === 'learning').length;
-    const wrongSet = new Set(progress.wrongQuizIds);
-    const quizAnswered = course.quizIds.filter((id) => progress.quizAnswers[id] !== undefined).length;
-    const quizWrong = course.quizIds.filter((id) => wrongSet.has(id)).length;
-    const quizCorrect = Math.max(0, quizAnswered - quizWrong);
-    const totalCards = course.cardIndex.length;
-    const quizTotal = course.quizIds.length;
+    const summary = computeCourseProgress(
+      course.cardIndex.map((c) => c.id),
+      course.quizIds,
+      progress
+    );
 
-    const masteryCard = el('div', { className: 'sidebar-card mastery-widget' });
+    const masteryCard = el('div', {
+      className: 'sidebar-card mastery-widget',
+      attrs: {
+        'data-mastery-pct': String(summary.completedPct),
+        title: pickUiText(
+          lang,
+          `学习进度 ${summary.completedPct}%（已练 ${summary.completedUnits}/${summary.totalUnits} · 掌握/答对 ${summary.masteredUnits}/${summary.totalUnits}）｜绿=掌握/答对，琥珀=学习中/待复盘`,
+          `Progress ${summary.completedPct}% (${summary.completedUnits}/${summary.totalUnits} studied · ${summary.masteredUnits}/${summary.totalUnits} mastered) | Green: mastered/correct, Amber: learning/wrong`
+        ),
+      },
+    });
     const ringHost = el('div', { className: 'mastery-ring-slot' });
     const ringData = {
-      masteredCards,
-      learningCards,
-      totalCards,
-      quizCorrect,
-      quizTotal,
+      masteredCards: summary.masteredCards,
+      learningCards: summary.learningCards,
+      totalCards: summary.totalCards,
+      quizCorrect: summary.quizCorrect,
+      quizWrong: summary.quizWrong,
+      quizTotal: summary.quizTotal,
+      lang,
     };
     if (this.renderMasteryRingFn) {
       ringHost.appendChild(this.renderMasteryRingFn(ringData));
@@ -854,21 +861,37 @@ export class FinDeckApp {
     stats.appendChild(
       el('span', {
         className: 'mono',
-        text: pickUiText(
-          lang,
-          `闪卡 ${masteredCards}/${totalCards}`,
-          `Cards ${masteredCards}/${totalCards}`
-        ),
+        attrs: { 'data-mastery-cards': `${summary.studiedCards}/${summary.totalCards}` },
+        text:
+          summary.studiedCards > 0
+            ? pickUiText(
+                lang,
+                `闪卡 ${summary.studiedCards}/${summary.totalCards} · 熟${summary.masteredCards}`,
+                `Cards ${summary.studiedCards}/${summary.totalCards} · ✓${summary.masteredCards}`
+              )
+            : pickUiText(
+                lang,
+                `闪卡 0/${summary.totalCards}`,
+                `Cards 0/${summary.totalCards}`
+              ),
       })
     );
     stats.appendChild(
       el('span', {
         className: 'mono',
-        text: pickUiText(
-          lang,
-          `测验 ${quizCorrect}/${quizTotal}`,
-          `Quiz ${quizCorrect}/${quizTotal}`
-        ),
+        attrs: { 'data-mastery-quiz': `${summary.quizAnswered}/${summary.quizTotal}` },
+        text:
+          summary.quizAnswered > 0
+            ? pickUiText(
+                lang,
+                `测验 ${summary.quizAnswered}/${summary.quizTotal} · 对${summary.quizCorrect}`,
+                `Quiz ${summary.quizAnswered}/${summary.quizTotal} · ✓${summary.quizCorrect}`
+              )
+            : pickUiText(
+                lang,
+                `测验 0/${summary.quizTotal}`,
+                `Quiz 0/${summary.quizTotal}`
+              ),
       })
     );
     masteryCard.appendChild(stats);
