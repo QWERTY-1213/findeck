@@ -1,5 +1,6 @@
 import type { ParsedFrontmatter } from '../../../core/documentPack';
 import type { ParsedMaterialResult } from '../../../core/fileParsers';
+import type { MaterialsDirSortMode } from '../../../core/materialsDirectory';
 import { loadSamplePolicyPackJson } from '../../../data/builtinCatalogIndex';
 import type {
   CatalogSectionId,
@@ -7,6 +8,7 @@ import type {
   MaterialAnalysis,
   MaterialModuleTag,
   MaterialRecord,
+  MaterialTranslationPack,
   MaterialVisibility,
 } from '../../../data/materialsTypes';
 import { MODULES } from '../../../data/modules';
@@ -191,7 +193,32 @@ export interface MaterialsViewHost {
   restoreFocusAfterModal: boolean;
   focusModalOnOpen: boolean;
 
+  // Directory tree browser, search & collapse/expand state
+  dirQuery: string;
+  dirSortMode: MaterialsDirSortMode;
+  dirPanelCollapsed: boolean;
+  dirExpandedFolders: Set<string>;
+  dirCollapsedFolders: Set<string>;
+  dirSearchCollapsedFolders: Set<string>;
+  dirLastNormalizedQuery: string;
+  dirDownloadingIds: Set<string>;
+  dirHydratingSearch: boolean;
+  dirHydrateSeq: number;
+  dirHydrateFailedIds: Set<string>;
+  dirDebounceTimer: number | null;
+  dirPanelEl: HTMLElement | null;
+  dirTreeHostEl: HTMLElement | null;
+  dirCollapsedBarEl: HTMLElement | null;
+  dirPanelToggleBtnEl: HTMLButtonElement | null;
+  dirCountEl: HTMLElement | null;
+  dirClearBtnEl: HTMLButtonElement | null;
+  dirToggleAllBtnEl: HTMLButtonElement | null;
+  dirRenderedItems: readonly MaterialRecord[];
+  dirRenderedSelectedId: string;
+  dirRenderedLang: LangMode;
+
   clearHtmlDebounce(): void;
+  clearDirDebounce(): void;
   detachFullscreenEsc(): void;
   attachFullscreenEsc(): void;
   revokeBlobUrl(): void;
@@ -206,5 +233,7 @@ export interface MaterialsViewHost {
   openOriginalInNativeFormat(lang: LangMode, record: MaterialRecord): Promise<void>;
   loadBinaryPreview(record: MaterialRecord): Promise<void>;
   triggerDownload(record: MaterialRecord): Promise<void>;
+  getActiveTranslationPack(lang: LangMode, record: MaterialRecord): MaterialTranslationPack | null;
+  invalidateLiveTranslation(recordId: string): void;
   renderOriginalPane(lang: LangMode, record: MaterialRecord, isFullscreen: boolean): HTMLElement;
 }

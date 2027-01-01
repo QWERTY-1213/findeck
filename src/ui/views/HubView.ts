@@ -44,6 +44,7 @@ import {
   createChevronSvg,
   createSearchIconSvg,
   el,
+  pickLangText,
   pickUiText,
 } from '../dom';
 import type { AppStore } from '../store';
@@ -97,6 +98,7 @@ function toStubKp(k: { id: string; mod: KnowledgePoint['mod']; titleZh: string; 
 function getPolicyPrimaryAnchor(mat: MaterialRecord): string {
   const pol = mat.analysis.policy;
   if (!pol) return 'analysis-summary';
+  if (mat.id === BUILTIN_POLICY_GUIDE_ID && mat.rawTextLoaded === false) return 'policy-redlines';
   if (pol.redLines.length > 0) return 'policy-redlines';
   if (pol.decisionRules.length > 0) return 'policy-decisions';
   if (pol.procedures.length > 0 || pol.checklist.length > 0) return 'policy-procedures';
@@ -297,7 +299,7 @@ export class HubView {
       kind: 'course' as const,
       id: meta.catalogId,
       courseId: meta.id,
-      title: pickUiText(lang, meta.titleZh, meta.titleEn),
+      title: pickLangText(lang, meta.titleZh, meta.titleEn),
       section: 'course' as CatalogSectionId,
       group: lang === 'en' ? meta.groupEn : meta.groupZh,
       visibility: 'public' as const,
@@ -316,7 +318,7 @@ export class HubView {
           kind: 'course',
           id: mat.id,
           courseId: dynId,
-          title: pickUiText(lang, dynMeta.titleZh, dynMeta.titleEn),
+          title: pickLangText(lang, dynMeta.titleZh, dynMeta.titleEn),
           section: placement.section,
           group: localizedGroup || (lang === 'en' ? dynMeta.groupEn : dynMeta.groupZh),
           visibility: mat.visibility,
@@ -326,10 +328,17 @@ export class HubView {
         });
         continue;
       }
+      const pairedEnTitle =
+        mat.source === 'builtin'
+          ? this.store.getPairedPolicyGuideEn().title
+          : mat.analysis.i18nEn?.title;
+      const matTitle = pairedEnTitle
+        ? pickLangText(lang, mat.title, pairedEnTitle)
+        : mat.title;
       entries.push({
         kind: 'material',
         id: mat.id,
-        title: mat.title,
+        title: matTitle,
         section: placement.section,
         group: localizedGroup,
         visibility: mat.visibility,
@@ -959,7 +968,7 @@ export class HubView {
       } else {
         this.expandedRowIds.add(entry.id);
         if (entry.id === BUILTIN_POLICY_GUIDE_ID) {
-          void this.store.ensureFullPolicyGuideLoaded();
+          void this.store.ensureFullPolicyGuideLoaded().catch(() => undefined);
         }
       }
       this.updateSearchableRegions();
@@ -1176,7 +1185,7 @@ export class HubView {
         });
         btn.appendChild(el('span', { className: 'hub-child-code mono', text: formatCourseItemCode(kp.id) }));
         const textSpan = el('span', { className: 'hub-child-text' });
-        appendHighlightedText(textSpan, pickUiText(lang, kp.titleZh, kp.titleEn), q);
+        appendHighlightedText(textSpan, pickLangText(lang, kp.titleZh, kp.titleEn), q);
         btn.appendChild(textSpan);
         btn.addEventListener('click', () => {
           if (meta.isDynamic && !meta.hydrated) {
@@ -1225,13 +1234,21 @@ export class HubView {
       const pol = mat.analysis.policy;
 
       // Quiet inline policy panel quick jumps
+      const isStubPending = mat.rawTextLoaded === false && pol.redLines.length === 0;
       const quickBar = el('div', { className: 'hub-child-quickbar' });
-      const panels: Array<{ label: string; anchor: string }> = [
-        { label: pickUiText(lang, `红线 (${pol.redLines.length})`, `Red Lines (${pol.redLines.length})`), anchor: 'policy-redlines' },
-        { label: pickUiText(lang, `判定 (${pol.decisionRules.length})`, `Rules (${pol.decisionRules.length})`), anchor: 'policy-decisions' },
-        { label: pickUiText(lang, `流程 (${pol.procedures.length})`, `Steps (${pol.procedures.length})`), anchor: 'policy-procedures' },
-        { label: pickUiText(lang, `FAQ (${pol.faqs.length})`, `FAQ (${pol.faqs.length})`), anchor: 'policy-faq' },
-      ];
+      const panels: Array<{ label: string; anchor: string }> = isStubPending
+        ? [
+            { label: pickUiText(lang, '红线', 'Red Lines'), anchor: 'policy-redlines' },
+            { label: pickUiText(lang, '判定', 'Rules'), anchor: 'policy-decisions' },
+            { label: pickUiText(lang, '流程', 'Steps'), anchor: 'policy-procedures' },
+            { label: pickUiText(lang, 'FAQ', 'FAQ'), anchor: 'policy-faq' },
+          ]
+        : [
+            { label: pickUiText(lang, `红线 (${pol.redLines.length})`, `Red Lines (${pol.redLines.length})`), anchor: 'policy-redlines' },
+            { label: pickUiText(lang, `判定 (${pol.decisionRules.length})`, `Rules (${pol.decisionRules.length})`), anchor: 'policy-decisions' },
+            { label: pickUiText(lang, `流程 (${pol.procedures.length})`, `Steps (${pol.procedures.length})`), anchor: 'policy-procedures' },
+            { label: pickUiText(lang, `FAQ (${pol.faqs.length})`, `FAQ (${pol.faqs.length})`), anchor: 'policy-faq' },
+          ];
       panels.forEach((pn, idx) => {
         if (idx > 0) quickBar.appendChild(el('span', { className: 'hub-child-sep', text: '·' }));
         const b = el('button', {

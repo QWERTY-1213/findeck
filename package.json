@@ -16,6 +16,8 @@
     "check:courses": "node scripts/check-courses.mjs",
     "validate:pack": "node scripts/validate-course-pack.mjs",
     "check:compliance": "node scripts/check-compliance.mjs",
+    "i18n:check": "node scripts/i18n-pack.mjs --check",
+    "i18n:pack": "node scripts/i18n-pack.mjs",
     "verify:browser": "node scripts/verify-browser.mjs"
   },
   "devDependencies": {

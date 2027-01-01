@@ -12,67 +12,25 @@ import { DAY_MS } from '../../src/core/sm2';
 const NOW = 1_700_000_000_000;
 
 describe('Progress Persistence, Migration & Adapters', () => {
-  it('migrates legacy frm_bilingual_demo_v1 state cleanly and ignores unknown keys', () => {
-    const legacy = JSON.stringify({
-      mastered: { c01: true, c24: true, c99: true, __proto__: true },
-      hard: { c01: true, c02: true, invalid: true },
-      answers: { q01: 1, q12: 2, q99: 0, q03: 9 },
-      wrong: { q12: true, q99: true },
-    });
-
-    const state = parseAndMigrateProgress(null, legacy, NOW);
-    expect(state.schemaVersion).toBe(2);
-    expect(state.cards['c01']).toEqual({
-      easiness: 2.5,
-      intervalDays: 6,
-      repetitions: 2,
-      lapses: 0,
-      dueAt: NOW + 6 * DAY_MS,
-      lastRatedAt: NOW,
-      status: 'mastered',
-    });
-    expect(state.cards['c02']).toEqual({
-      easiness: 2.36,
-      intervalDays: 1,
-      repetitions: 1,
-      lapses: 1,
-      dueAt: NOW,
-      lastRatedAt: NOW,
-      status: 'learning',
-    });
-    expect(state.cards['c24']?.status).toBe('mastered');
-    expect(state.cards['c99']).toBeUndefined();
-    expect(state.quizAnswers).toEqual({ q01: 1, q12: 2 });
-    expect(state.wrongQuizIds).toEqual(['q12']);
-  });
-
   it('falls back safely when v2 JSON is corrupted', () => {
-    const legacy = JSON.stringify({ mastered: { c03: true } });
-    const withLegacy = parseAndMigrateProgress('{broken json', legacy, NOW);
-    expect(withLegacy.cards['c03']?.status).toBe('mastered');
-
-    const fresh = parseAndMigrateProgress('{broken json', '{also broken', NOW);
+    const fresh = parseAndMigrateProgress('{broken json', NOW);
     expect(fresh).toEqual(createDefaultProgress(NOW));
     expect(fresh.lang).toBe('zh');
-
-    // Empty or unrelated JSON object in legacy key is NOT treated as valid v1
-    expect(parseAndMigrateProgress('{broken', '{}', NOW).lang).toBe('zh');
-    expect(parseAndMigrateProgress('{broken', '{"unexpected":1}', NOW).lang).toBe('zh');
   });
 
   it('implements deterministic 5-state default language migration (Wave 0)', () => {
     // 1. Fresh user (no storage) -> 'zh'
-    const s1 = parseAndMigrateProgress(null, null, NOW);
+    const s1 = parseAndMigrateProgress(null, NOW);
     expect(s1.lang).toBe('zh');
 
     // 2. Corrupted JSON -> safe reset to 'zh'
-    const s2 = parseAndMigrateProgress('{not-valid-json', null, NOW);
+    const s2 = parseAndMigrateProgress('{not-valid-json', NOW);
     expect(s2.lang).toBe('zh');
 
     // 3. Valid persisted lang ('zh' | 'bi' | 'en') -> preserved intact
     for (const savedLang of ['zh', 'bi', 'en'] as const) {
       const payload = JSON.stringify({ ...createDefaultProgress(NOW), lang: savedLang });
-      expect(parseAndMigrateProgress(payload, null, NOW).lang).toBe(savedLang);
+      expect(parseAndMigrateProgress(payload, NOW).lang).toBe(savedLang);
     }
 
     // 4. Existing historical study data with missing/invalid lang -> preserves legacy 'bi'
@@ -85,7 +43,7 @@ describe('Progress Persistence, Migration & Adapters', () => {
       bookmarkedKpIds: [],
       updatedAt: NOW,
     });
-    expect(parseAndMigrateProgress(oldWithData, null, NOW).lang).toBe('bi');
+    expect(parseAndMigrateProgress(oldWithData, NOW).lang).toBe('bi');
 
     const oldInvalidLangWithBookmark = JSON.stringify({
       schemaVersion: 2,
@@ -97,7 +55,7 @@ describe('Progress Persistence, Migration & Adapters', () => {
       bookmarkedKpIds: ['kp01'],
       updatedAt: NOW,
     });
-    expect(parseAndMigrateProgress(oldInvalidLangWithBookmark, null, NOW).lang).toBe('bi');
+    expect(parseAndMigrateProgress(oldInvalidLangWithBookmark, NOW).lang).toBe('bi');
 
     // 5. Empty progress shell with missing/invalid lang -> normalizes to 'zh'
     const emptyMissingLang = JSON.stringify({
@@ -109,7 +67,7 @@ describe('Progress Persistence, Migration & Adapters', () => {
       bookmarkedKpIds: [],
       updatedAt: NOW,
     });
-    expect(parseAndMigrateProgress(emptyMissingLang, null, NOW).lang).toBe('zh');
+    expect(parseAndMigrateProgress(emptyMissingLang, NOW).lang).toBe('zh');
 
     const emptyInvalidLang = JSON.stringify({
       schemaVersion: 2,
@@ -121,21 +79,20 @@ describe('Progress Persistence, Migration & Adapters', () => {
       bookmarkedKpIds: [],
       updatedAt: NOW,
     });
-    expect(parseAndMigrateProgress(emptyInvalidLang, null, NOW).lang).toBe('zh');
+    expect(parseAndMigrateProgress(emptyInvalidLang, NOW).lang).toBe('zh');
 
     // 6. Partial valid JSON objects (missing schemaVersion/other fields) still honor 5-state rules
-    expect(parseAndMigrateProgress(JSON.stringify({ lang: 'en' }), null, NOW).lang).toBe('en');
+    expect(parseAndMigrateProgress(JSON.stringify({ lang: 'en' }), NOW).lang).toBe('en');
     const partialWithActivity = parseAndMigrateProgress(
       JSON.stringify({ quizAnswers: { q01: 1 } }),
-      null,
       NOW
     );
     expect(partialWithActivity.lang).toBe('bi');
     expect(partialWithActivity.quizAnswers).toEqual({ q01: 1 });
-    expect(parseAndMigrateProgress(JSON.stringify({}), null, NOW).lang).toBe('zh');
+    expect(parseAndMigrateProgress(JSON.stringify({}), NOW).lang).toBe('zh');
     // Invalid activity entries do NOT count as valid historical activity
     expect(
-      parseAndMigrateProgress(JSON.stringify({ lang: 'bad', quizAnswers: { q01: 999 } }), null, NOW)
+      parseAndMigrateProgress(JSON.stringify({ lang: 'bad', quizAnswers: { q01: 999 } }), NOW)
         .lang
     ).toBe('zh');
   });

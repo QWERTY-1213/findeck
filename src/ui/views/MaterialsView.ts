@@ -7,19 +7,36 @@ import {
   resolveMaterialCatalog,
 } from '../../core/catalog';
 import {
+  buildMaterialsDirectoryTree,
+  findFolderKeyForMaterial,
+  makeDirectoryFolderKey,
+  type MaterialsDirSortMode,
+} from '../../core/materialsDirectory';
+import {
   dynamicCourseIdFromMaterial,
   isDynamicCourseMaterial,
 } from '../../core/dynamicCourse';
+import {
+  resolveBilingualPair,
+  selectActiveMaterialTranslationPack,
+} from '../../core/i18nPack';
+import type {
+  LiveTranslateProgress,
+  LiveTranslatorProbe,
+} from '../../core/liveTranslator';
 import type {
   CatalogSectionId,
   DocumentType,
   MaterialAnalysis,
   MaterialFormat,
   MaterialRecord,
+  MaterialTranslationPack,
 } from '../../data/materialsTypes';
 import type { LangMode } from '../../data/types';
 import {
+  appendBilingualText,
   clearEl,
+  createBiBlock,
   el,
   formatBytes,
   localizeDualMessage,
@@ -27,6 +44,7 @@ import {
   pickLangText,
   pickUiText,
   pulseHighlight,
+  triggerBlobDownload,
 } from '../dom';
 import type { AppStore, OriginalViewMode, ReaderLayoutMode } from '../store';
 import {
@@ -40,6 +58,7 @@ import {
   renderInlineEditCard,
   renderPasscodePanel,
 } from './materials/drawers';
+import { renderMaterialsDirectoryPanel } from './materials/directoryPanel';
 import {
   loadBinaryPreview as runLoadBinaryPreview,
   openOriginalInNativeFormat as runOpenOriginalInNativeFormat,
@@ -125,13 +144,196 @@ export class MaterialsView implements MaterialsViewHost {
   restoreFocusAfterModal = false;
   focusModalOnOpen = false;
 
+  // Directory tree browser, search & collapse/expand state
+  dirQuery = '';
+  dirSortMode: MaterialsDirSortMode = 'order';
+  dirPanelCollapsed = false;
+  dirExpandedFolders = new Set<string>();
+  dirCollapsedFolders = new Set<string>();
+  dirSearchCollapsedFolders = new Set<string>();
+  dirLastNormalizedQuery = '';
+  dirDownloadingIds = new Set<string>();
+  dirHydratingSearch = false;
+  dirHydrateSeq = 0;
+  dirHydrateFailedIds = new Set<string>();
+  dirDebounceTimer: number | null = null;
+  dirPanelEl: HTMLElement | null = null;
+  dirTreeHostEl: HTMLElement | null = null;
+  dirCollapsedBarEl: HTMLElement | null = null;
+  dirPanelToggleBtnEl: HTMLButtonElement | null = null;
+  dirCountEl: HTMLElement | null = null;
+  dirClearBtnEl: HTMLButtonElement | null = null;
+  dirToggleAllBtnEl: HTMLButtonElement | null = null;
+  dirRenderedItems: readonly MaterialRecord[] = [];
+  dirRenderedSelectedId = '';
+  dirRenderedLang: LangMode = 'zh';
+
+  // L2 Zero-Bloat Runtime Structured Translator state (lazy-loaded on demand = 0 KB initial)
+  private liveTranslatorModPromise: Promise<typeof import('../../core/liveTranslator')> | null = null;
+  private liveTranslatorProbe: LiveTranslatorProbe | null = null;
+  private liveTranslatorProbing = false;
+  private liveTranslations = new Map<string, MaterialTranslationPack>();
+  private liveTranslationHidden = new Set<string>();
+  private liveAutoAttemptedIds = new Set<string>();
+  private liveTranslatingForId: string | null = null;
+  private liveTranslateProgress: LiveTranslateProgress | null = null;
+  private liveTranslateError: string | null = null;
+  private liveTranslateAbort: AbortController | null = null;
+  private liveTranslateStatusEl: HTMLElement | null = null;
+  private isDisposed = false;
+
   constructor(readonly store: AppStore) {}
 
+  invalidateLiveTranslation(recordId: string): void {
+    if (this.liveTranslatingForId === recordId) {
+      this.cancelLiveTranslation();
+    }
+    this.liveTranslations.delete(recordId);
+    this.liveTranslationHidden.delete(recordId);
+    this.liveAutoAttemptedIds.delete(recordId);
+  }
+
+  private cancelLiveTranslation(): void {
+    if (this.liveTranslateAbort) {
+      this.liveTranslateAbort.abort();
+      this.liveTranslateAbort = null;
+    }
+    this.liveTranslatingForId = null;
+    this.liveTranslateProgress = null;
+  }
+
+  private formatLiveProgressText(lang: LangMode, prog: LiveTranslateProgress | null): string {
+    return prog?.phase === 'downloading-model'
+      ? pickUiText(
+          lang,
+          `正在下载浏览器端侧翻译语言包（${Math.round((prog.modelProgress ?? 0) * 100)}%，仅首次）...`,
+          `Downloading on-device browser translation pack (${Math.round((prog.modelProgress ?? 0) * 100)}%, one-time)...`
+        )
+      : pickUiText(
+          lang,
+          `正在调用浏览器端侧本地翻译（${prog?.completed ?? 0}/${prog?.total ?? 1}，¥0 离线）...`,
+          `Translating locally on-device (${prog?.completed ?? 0}/${prog?.total ?? 1}, free)...`
+        );
+  }
+
+  private loadLiveTranslatorModule(): Promise<typeof import('../../core/liveTranslator')> {
+    if (!this.liveTranslatorModPromise) {
+      this.liveTranslatorModPromise = import('../../core/liveTranslator').catch((err) => {
+        this.liveTranslatorModPromise = null;
+        throw err;
+      });
+    }
+    return this.liveTranslatorModPromise;
+  }
+
+  private ensureLiveTranslatorProbed(): void {
+    if (this.liveTranslatorProbe || this.liveTranslatorProbing) return;
+    this.liveTranslatorProbing = true;
+    void this.loadLiveTranslatorModule()
+      .then((mod) => mod.probeLiveTranslator('zh', 'en'))
+      .then((probe) => {
+        this.liveTranslatorProbe = probe;
+        this.liveTranslatorProbing = false;
+        this.rerender();
+      })
+      .catch(() => {
+        this.liveTranslatorProbe = { supported: false, status: 'unsupported', engineName: 'none' };
+        this.liveTranslatorProbing = false;
+        this.rerender();
+      });
+  }
+
+  getActiveTranslationPack(lang: LangMode, record: MaterialRecord): MaterialTranslationPack | null {
+    return selectActiveMaterialTranslationPack({
+      lang,
+      record,
+      livePack: this.liveTranslations.get(record.id) ?? null,
+      isLiveHidden: this.liveTranslationHidden.has(record.id),
+      pairedBuiltinEn:
+        record.source === 'builtin' && lang === 'bi'
+          ? this.store.getPairedPolicyGuideEn()
+          : null,
+    });
+  }
+
+  private async runLiveTranslateForRecord(record: MaterialRecord): Promise<void> {
+    this.cancelLiveTranslation();
+    const ctrl = new AbortController();
+    this.liveTranslateAbort = ctrl;
+    this.liveTranslatingForId = record.id;
+    this.liveTranslateError = null;
+    this.liveTranslateProgress = {
+      phase: 'translating',
+      completed: 0,
+      total: 1,
+      fromCacheCount: 0,
+    };
+    this.rerender();
+    try {
+      const mod = await this.loadLiveTranslatorModule();
+      const pack = await mod.translateMaterialRecord(record, {
+        sourceLanguage: 'zh',
+        targetLanguage: 'en',
+        signal: ctrl.signal,
+        onProgress: (prog) => {
+          if (this.liveTranslateAbort !== ctrl || this.isDisposed) return;
+          this.liveTranslateProgress = prog;
+          // Update progress text in-place (zero full-DOM / iframe rerender thrash)
+          if (this.liveTranslateStatusEl && this.liveTranslateStatusEl.isConnected) {
+            this.liveTranslateStatusEl.textContent = this.formatLiveProgressText(
+              this.store.getLang(),
+              prog
+            );
+          }
+        },
+      });
+      if (this.liveTranslateAbort !== ctrl || this.isDisposed) return;
+      this.liveTranslations.set(record.id, pack);
+      this.liveTranslationHidden.delete(record.id);
+      this.liveTranslatingForId = null;
+      this.liveTranslateProgress = null;
+      this.liveTranslateAbort = null;
+      this.rerender();
+    } catch (err) {
+      if (this.liveTranslateAbort !== ctrl) return;
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      this.liveTranslatingForId = null;
+      this.liveTranslateProgress = null;
+      this.liveTranslateAbort = null;
+      if (!isAbort) {
+        this.liveTranslateError = localizeErrorMessage(
+          this.store.getLang(),
+          err,
+          '浏览器本地翻译初始化失败，可稍后重试或改用预置双语包。',
+          'Browser on-device translation failed. Retry or import a pre-baked bilingual pack.'
+        );
+      }
+      this.rerender();
+    }
+  }
+
+  private async exportBilingualPackForRecord(
+    record: MaterialRecord,
+    pack: MaterialTranslationPack
+  ): Promise<void> {
+    const mod = await this.loadLiveTranslatorModule();
+    const json = mod.buildBilingualDocumentPackJson(record, pack);
+    const baseName = record.fileName.replace(/\.(?:findeck\.json|json|md|docx|pptx|pdf|txt|html)$/i, '');
+    triggerBlobDownload(json, 'application/octet-stream', `${baseName}-bilingual.findeck.json`, 30_000);
+  }
+
   dispose(): void {
+    this.isDisposed = true;
+    this.liveTranslateStatusEl = null;
+    this.cancelLiveTranslation();
     this.previewSeq += 1;
     this.detailLoadSeq += 1;
     this.fileParseSeq += 1;
+    this.dirHydrateSeq += 1;
+    this.dirHydratingSearch = false;
+    this.dirHydrateFailedIds.clear();
     this.clearHtmlDebounce();
+    this.clearDirDebounce();
     this.revokeBlobUrl();
     // Do NOT revoke openTabBlobUrls on tab switch (dispose): user's opened original tabs stay refreshable/printable for the page lifetime!
     this.detachFullscreenEsc();
@@ -163,12 +365,30 @@ export class MaterialsView implements MaterialsViewHost {
     this.origPrevBtnEl = null;
     this.origNextBtnEl = null;
     this.origClearBtnEl = null;
+    this.dirQuery = '';
+    this.dirLastNormalizedQuery = '';
+    this.dirSearchCollapsedFolders.clear();
+    this.dirDownloadingIds.clear();
+    this.dirPanelEl = null;
+    this.dirTreeHostEl = null;
+    this.dirCollapsedBarEl = null;
+    this.dirPanelToggleBtnEl = null;
+    this.dirCountEl = null;
+    this.dirClearBtnEl = null;
+    this.dirToggleAllBtnEl = null;
   }
 
   clearHtmlDebounce(): void {
     if (this.htmlDebounceTimer !== null) {
       window.clearTimeout(this.htmlDebounceTimer);
       this.htmlDebounceTimer = null;
+    }
+  }
+
+  clearDirDebounce(): void {
+    if (this.dirDebounceTimer !== null) {
+      window.clearTimeout(this.dirDebounceTimer);
+      this.dirDebounceTimer = null;
     }
   }
 
@@ -232,6 +452,8 @@ export class MaterialsView implements MaterialsViewHost {
   }
 
   resetRecordTransientState(): void {
+    this.cancelLiveTranslation();
+    this.liveTranslateError = null;
     this.previewSeq += 1;
     this.detailLoadSeq += 1;
     this.clearHtmlDebounce();
@@ -633,6 +855,26 @@ export class MaterialsView implements MaterialsViewHost {
     if (this.lastRenderedRecordId !== selected.id) {
       this.lastRenderedRecordId = selected.id;
       this.resetRecordTransientState();
+      const selectedPlacement = resolveMaterialCatalog(selected);
+      const selectedFolderKey = makeDirectoryFolderKey(
+        selectedPlacement.section,
+        selectedPlacement.group
+      );
+      this.dirCollapsedFolders.delete(selectedFolderKey);
+      // If an external jump or new upload selected a document hidden by a stale directory query, clear the stale query
+      if (this.dirQuery.trim()) {
+        const probeTree = buildMaterialsDirectoryTree(filtered, {
+          query: this.dirQuery,
+          lang,
+          selectedId: selected.id,
+          sortMode: this.dirSortMode,
+        });
+        if (!findFolderKeyForMaterial(probeTree, selected.id)) {
+          this.dirQuery = '';
+          this.dirLastNormalizedQuery = '';
+          this.dirSearchCollapsedFolders.clear();
+        }
+      }
     }
 
     // Apply deep-link originalViewMode & searchQuery intents AFTER record switch reset
@@ -791,48 +1033,14 @@ export class MaterialsView implements MaterialsViewHost {
     items: readonly MaterialRecord[],
     selectedId: string
   ): HTMLElement {
-    const strip = el('div', {
-      className: 'materials-switcher-strip',
-      attrs: { role: 'tablist', 'aria-label': 'Documents Switcher' },
-    });
-    for (const item of items) {
-      const isSelected = item.id === selectedId;
-      const btn = el('button', {
-        className: `material-switcher-chip${isSelected ? ' active' : ''}`,
-        attrs: {
-          type: 'button',
-          role: 'tab',
-          'aria-selected': String(isSelected),
-          'data-material-id': item.id,
-        },
-      });
-      btn.appendChild(el('span', { className: `hub-dot dot-${item.docType}` }));
-      btn.appendChild(el('span', { className: 'material-switcher-title', text: item.title }));
-      btn.appendChild(
-        el('span', {
-          className: 'material-switcher-fmt mono',
-          text: item.source === 'builtin' ? 'MD' : item.format.toUpperCase(),
-        })
-      );
-      if (item.visibility === 'private') {
-        btn.appendChild(
-          el('span', {
-            className: 'vis-badge vis-private',
-            text: pickUiText(lang, '私密', 'Private'),
-          })
-        );
-      }
-      btn.addEventListener('click', () => {
-        this.store.selectMaterial(item.id);
-      });
-      strip.appendChild(btn);
-    }
-    return strip;
+    return renderMaterialsDirectoryPanel(this, lang, items, selectedId);
   }
 
   renderDetailReader(lang: LangMode, record: MaterialRecord): HTMLElement {
     const wrap = el('div', { className: 'materials-reader-wrap' });
     const isBuiltin = record.source === 'builtin';
+    const enPack = this.getActiveTranslationPack(lang, record);
+    const isZhUserDoc = !isBuiltin && isChineseDominantMaterial(record);
 
     const topBar = el('div', { className: 'card materials-detail-head' });
     const metaCol = el('div');
@@ -865,26 +1073,56 @@ export class MaterialsView implements MaterialsViewHost {
         el('span', { className: 'status-pill ok', text: pickUiText(lang, 'Agent 精读包', 'Agent Pack') })
       );
     }
-    if (lang === 'en' && isChineseDominantMaterial(record)) {
-      tagRow.appendChild(
-        el('span', {
-          className: 'status-pill neutral',
-          text: 'Source: ZH',
-          attrs: {
-            'data-source-lang': 'zh',
-            title:
-              'Uploaded document content is in Chinese (offline app does not machine-translate user files)',
-          },
-        })
-      );
+    if (lang !== 'zh' && isZhUserDoc) {
+      const isFullPrebaked =
+        Boolean(record.analysis.i18nEn) && record.analysis.i18nEn?.engine !== 'static-pack';
+      if (isFullPrebaked) {
+        tagRow.appendChild(
+          el('span', {
+            className: 'status-pill ok',
+            text: pickUiText(lang, '预置双语包 · 0ms', 'Bilingual Pack · 0ms'),
+            attrs: { 'data-i18n-pack': 'prebaked' },
+          })
+        );
+      } else if (enPack && enPack !== record.analysis.i18nEn) {
+        tagRow.appendChild(
+          el('span', {
+            className: 'status-pill ok',
+            text: pickUiText(lang, '端侧已译 · 本地缓存', 'Translated Locally'),
+            attrs: { 'data-i18n-pack': 'live' },
+          })
+        );
+      } else if (record.analysis.i18nEn) {
+        tagRow.appendChild(
+          el('span', {
+            className: 'status-pill neutral',
+            text: pickUiText(lang, '静态词典预译', 'Static Pack Partial'),
+            attrs: { 'data-i18n-pack': 'static-partial' },
+          })
+        );
+      } else if (lang === 'en') {
+        tagRow.appendChild(
+          el('span', {
+            className: 'status-pill neutral',
+            text: 'Source: ZH',
+            attrs: {
+              'data-source-lang': 'zh',
+              title:
+                'Uploaded document is Chinese-original; use local Translator API on desktop Chrome/Edge or import a pre-baked bilingual .findeck.json pack.',
+            },
+          })
+        );
+      }
     }
     metaCol.appendChild(tagRow);
-    metaCol.appendChild(el('h3', { className: 'kp-title', text: record.title }));
+    metaCol.appendChild(
+      createBiBlock('h3', lang, record.title, enPack?.title, { className: 'kp-title' })
+    );
     metaCol.appendChild(
       el('p', {
         className: 'kp-title-sub',
         text: isBuiltin
-          ? pickUiText(
+          ? pickLangText(
               lang,
               '内置通用脱敏旗舰示范 · 支持 10 秒判定、勾选清单与原文条款双向直跳',
               'Built-in de-identified flagship showcase · Interactive decision filter, checklist & clause jumps'
@@ -1030,6 +1268,11 @@ export class MaterialsView implements MaterialsViewHost {
     topBar.appendChild(headControls);
     wrap.appendChild(topBar);
 
+    if (lang !== 'zh' && isZhUserDoc) {
+      const liveBar = this.renderLiveTranslationBar(lang, record);
+      if (liveBar) wrap.appendChild(liveBar);
+    }
+
     if (isDynamicCourseMaterial(record)) {
       const dynId = dynamicCourseIdFromMaterial(record.id);
       const courseBanner = el('div', {
@@ -1091,8 +1334,165 @@ export class MaterialsView implements MaterialsViewHost {
   }
 
 
+  private renderLiveTranslationBar(
+    lang: LangMode,
+    record: MaterialRecord
+  ): HTMLElement | null {
+    this.isDisposed = false;
+    // Full pre-baked `.findeck.json` with `i18nEn` already renders in 0ms; no extra bar needed.
+    if (record.analysis.i18nEn && record.analysis.i18nEn.engine !== 'static-pack') return null;
+
+    const bar = el('div', {
+      className: 'live-i18n-bar',
+      attrs: { 'data-live-i18n-bar': record.id },
+    });
+    const textCol = el('div', { className: 'live-i18n-text' });
+    const actionsCol = el('div', { className: 'live-i18n-actions' });
+
+    const cachedLive = this.liveTranslations.get(record.id);
+    if (this.liveTranslatingForId === record.id) {
+      const statusSpan = el('span', {
+        className: 'live-i18n-msg',
+        text: this.formatLiveProgressText(lang, this.liveTranslateProgress),
+      });
+      this.liveTranslateStatusEl = statusSpan;
+      textCol.appendChild(statusSpan);
+      const cancelBtn = el('button', {
+        className: 'btn btn-sm',
+        text: pickUiText(lang, '取消', 'Cancel'),
+        attrs: { type: 'button', 'data-action': 'cancel-live-translate' },
+      });
+      cancelBtn.addEventListener('click', () => {
+        this.cancelLiveTranslation();
+        this.rerender();
+      });
+      actionsCol.appendChild(cancelBtn);
+      bar.appendChild(textCol);
+      bar.appendChild(actionsCol);
+      return bar;
+    }
+    this.liveTranslateStatusEl = null;
+
+    if (cachedLive) {
+      const isHidden = this.liveTranslationHidden.has(record.id);
+      textCol.appendChild(
+        el('span', {
+          className: 'live-i18n-msg',
+          text: isHidden
+            ? pickUiText(lang, '已暂停显示端侧译文（本地缓存已保留）。', 'On-device translation hidden (cached locally).')
+            : pickUiText(
+                lang,
+                '已由浏览器端侧模型免费翻译并本地缓存（0ms 复用，未改动公式与代码）。可导出双语包供手机全端 0ms 离线阅读。',
+                'Translated free on-device & cached locally (formulas/code preserved). Export a bilingual pack for 0ms mobile offline viewing.'
+              ),
+        })
+      );
+      const toggleBtn = el('button', {
+        className: 'btn btn-sm',
+        text: isHidden
+          ? pickUiText(lang, '显示译文', 'Show Translation')
+          : pickUiText(lang, '暂看原文', 'View Source'),
+        attrs: { type: 'button', 'data-action': 'toggle-live-translate' },
+      });
+      toggleBtn.addEventListener('click', () => {
+        if (this.liveTranslationHidden.has(record.id)) {
+          this.liveTranslationHidden.delete(record.id);
+        } else {
+          this.liveTranslationHidden.add(record.id);
+        }
+        this.rerender();
+      });
+      actionsCol.appendChild(toggleBtn);
+
+      if (!isDynamicCourseMaterial(record)) {
+        const exportBtn = el('button', {
+          className: 'btn btn-sm btn-primary',
+          text: pickUiText(lang, '导出双语包 (.findeck.json)', 'Export Bilingual Pack'),
+          attrs: { type: 'button', 'data-action': 'export-bilingual-pack' },
+        });
+        exportBtn.addEventListener('click', () => {
+          void this.exportBilingualPackForRecord(record, cachedLive);
+        });
+        actionsCol.appendChild(exportBtn);
+      }
+
+      bar.appendChild(textCol);
+      bar.appendChild(actionsCol);
+      return bar;
+    }
+
+    // Lazily probe Chrome/Edge built-in Translator API on first encounter
+    if (!this.liveTranslatorProbe) {
+      this.ensureLiveTranslatorProbed();
+      return null;
+    }
+
+    // Auto-translate seamlessly once when browser already has the on-device pack downloaded (`available`)
+    if (
+      this.liveTranslatorProbe.supported &&
+      this.liveTranslatorProbe.status === 'available' &&
+      !this.liveAutoAttemptedIds.has(record.id) &&
+      !cachedLive
+    ) {
+      this.liveAutoAttemptedIds.add(record.id);
+      const targetId = record.id;
+      queueMicrotask(() => {
+        if (
+          this.isDisposed ||
+          this.lastRenderedRecordId !== targetId ||
+          this.store.getLang() === 'zh' ||
+          this.liveTranslatingForId === targetId
+        ) {
+          return;
+        }
+        void this.runLiveTranslateForRecord(record);
+      });
+    }
+
+    if (this.liveTranslatorProbe.supported) {
+      textCol.appendChild(
+        el('span', {
+          className: 'live-i18n-msg',
+          text: this.liveTranslateError
+            ? this.liveTranslateError
+            : pickUiText(
+                lang,
+                '此用户上传文档暂无预置英文包；检测到当前浏览器内置 Google 端侧翻译引擎（0 KB、¥0 本地运行）。',
+                'No pre-baked EN pack in this upload. Built-in on-device browser Translator API detected (0 KB, free, local).'
+              ),
+        })
+      );
+      const runBtn = el('button', {
+        className: 'btn btn-sm btn-primary',
+        text: pickUiText(lang, '免费本地翻译文档', 'Translate Locally (Free)'),
+        attrs: { type: 'button', 'data-action': 'run-live-translate' },
+      });
+      runBtn.addEventListener('click', () => {
+        this.liveAutoAttemptedIds.add(record.id);
+        void this.runLiveTranslateForRecord(record);
+      });
+      actionsCol.appendChild(runBtn);
+    } else {
+      textCol.appendChild(
+        el('span', {
+          className: 'live-i18n-msg',
+          text: pickUiText(
+            lang,
+            '此上传原件不含预置双语包，且当前浏览器未开放本地端侧翻译接口（桌面 Chrome 138+/Edge 148+ 支持 0 流量本地翻译，或用 `npm run i18n:pack` 预生成双语 `.findeck.json` 供手机全端 0ms 离线双语）。',
+            'This upload has no pre-baked bilingual pack and this browser lacks the on-device Translator API. Use desktop Chrome 138+/Edge 148+ for free local translation, or pre-generate a bilingual `.findeck.json` via `npm run i18n:pack` for 0ms offline mobile viewing.'
+          ),
+        })
+      );
+    }
+
+    bar.appendChild(textCol);
+    if (actionsCol.childNodes.length > 0) bar.appendChild(actionsCol);
+    return bar;
+  }
+
   renderAnalysisPane(lang: LangMode, record: MaterialRecord): HTMLElement {
     const a = record.analysis;
+    const enPack = this.getActiveTranslationPack(lang, record);
     const pane = el('section', {
       className: 'card materials-pane',
       attrs: { 'data-pane': 'analysis', 'data-doc-type': record.docType },
@@ -1104,10 +1504,10 @@ export class MaterialsView implements MaterialsViewHost {
       el('div', {
         className: 'callout-label',
         text: isPolicy
-          ? pickUiText(lang, '规章制度 6 维交互拆解', 'POLICY 6-PANEL ENGINE')
+          ? pickLangText(lang, '规章制度 6 维交互拆解', 'POLICY 6-PANEL ENGINE')
           : record.docType === 'course'
-            ? pickUiText(lang, '学科课件结构化拆解', 'COURSE STRUCTURED ANALYSIS')
-            : pickUiText(lang, '通用文档结构化分析', 'STRUCTURED ANALYSIS'),
+            ? pickLangText(lang, '学科课件结构化拆解', 'COURSE STRUCTURED ANALYSIS')
+            : pickLangText(lang, '通用文档结构化分析', 'STRUCTURED ANALYSIS'),
       })
     );
 
@@ -1153,6 +1553,7 @@ export class MaterialsView implements MaterialsViewHost {
         lang,
         record,
         policy: a.policy,
+        enPolicy: enPack?.policy,
         store: this.store,
         uiState: this.policyUiState,
         onJumpClause: (anchor) => this.jumpToOriginalAnchor(anchor),
@@ -1163,7 +1564,7 @@ export class MaterialsView implements MaterialsViewHost {
       }
 
       if (a.glossary.length > 0) {
-        pane.appendChild(this.renderGlossaryBlock(lang, a));
+        pane.appendChild(this.renderGlossaryBlock(lang, a, enPack));
       }
       return pane;
     }
@@ -1194,8 +1595,13 @@ export class MaterialsView implements MaterialsViewHost {
         text: pickLangText(lang, '核心摘要', 'Executive Summary'),
       })
     );
-    summaryBox.appendChild(
-      document.createTextNode(localizeGeneratedBoilerplate(a.summary, lang))
+    const summaryFallbackEn =
+      enPack?.summary ?? (lang !== 'zh' ? localizeGeneratedBoilerplate(a.summary, 'en') : undefined);
+    appendBilingualText(
+      summaryBox,
+      lang,
+      a.summary,
+      summaryFallbackEn && summaryFallbackEn !== a.summary ? summaryFallbackEn : enPack?.summary
     );
     pane.appendChild(summaryBox);
 
@@ -1214,21 +1620,28 @@ export class MaterialsView implements MaterialsViewHost {
         record.format === 'pptx' ||
         record.format === 'json';
 
-      for (const h of a.outline) {
+      a.outline.forEach((h, hIdx) => {
         const li = el('li', { className: `outline-lv-${h.level}` });
+        const enHeading = enPack?.outline?.[hIdx];
         if (supportsDomAnchor) {
           const jumpBtn = el('button', {
             className: 'outline-jump-btn',
-            text: h.text,
             attrs: { type: 'button' },
           });
+          appendBilingualText(jumpBtn, lang, h.text, enHeading);
           jumpBtn.addEventListener('click', () => this.jumpToOriginalAnchor(h.anchor));
           li.appendChild(jumpBtn);
         } else {
-          li.appendChild(el('span', { className: 'search-hit-meta', text: `• ${h.text}` }));
+          const sp = el('span', { className: 'search-hit-meta' });
+          const pair = resolveBilingualPair(lang, h.text, enHeading);
+          sp.appendChild(document.createTextNode(`• ${pair.primary}`));
+          if (pair.secondary) {
+            sp.appendChild(el('span', { className: 'bilingual-secondary', text: pair.secondary }));
+          }
+          li.appendChild(sp);
         }
         list.appendChild(li);
-      }
+      });
       sec.appendChild(list);
       pane.appendChild(sec);
     }
@@ -1245,9 +1658,9 @@ export class MaterialsView implements MaterialsViewHost {
         })
       );
       const ul = el('ul', { className: 'takeaway-list' });
-      for (const kp of a.keyPoints) {
-        ul.appendChild(el('li', { text: kp }));
-      }
+      a.keyPoints.forEach((kp, idx) => {
+        ul.appendChild(createBiBlock('li', lang, kp, enPack?.keyPoints?.[idx]));
+      });
       sec.appendChild(ul);
       pane.appendChild(sec);
     }
@@ -1279,15 +1692,15 @@ export class MaterialsView implements MaterialsViewHost {
         })
       );
       const ul = el('ul', { className: 'takeaway-list' });
-      for (const p of a.pitfalls) {
-        ul.appendChild(el('li', { text: p }));
-      }
+      a.pitfalls.forEach((p, idx) => {
+        ul.appendChild(createBiBlock('li', lang, p, enPack?.pitfalls?.[idx]));
+      });
       sec.appendChild(ul);
       pane.appendChild(sec);
     }
 
     if (a.glossary.length > 0) {
-      pane.appendChild(this.renderGlossaryBlock(lang, a));
+      pane.appendChild(this.renderGlossaryBlock(lang, a, enPack));
     }
 
     if (a.flashcardDrafts.length > 0) {
@@ -1307,6 +1720,7 @@ export class MaterialsView implements MaterialsViewHost {
       );
       const grid = el('div', { className: 'draft-cards-grid' });
       a.flashcardDrafts.forEach((fc, idx) => {
+        const enFc = enPack?.flashcardDrafts?.[idx];
         const cardKey = `${record.id}#${idx}`;
         const flipped = this.flippedDraftCards.has(cardKey);
         const btn = el('button', {
@@ -1314,9 +1728,14 @@ export class MaterialsView implements MaterialsViewHost {
           attrs: { type: 'button' },
         });
         btn.appendChild(el('span', { className: 'callout-label', text: flipped ? 'ANSWER' : `CARD #${idx + 1}` }));
-        btn.appendChild(
-          el('span', { text: flipped ? fc.a : localizeGeneratedBoilerplate(fc.q, lang) })
-        );
+        const bodySpan = el('span');
+        if (flipped) {
+          appendBilingualText(bodySpan, lang, fc.a, enFc?.a);
+        } else {
+          const qEn = enFc?.q ?? (lang !== 'zh' ? localizeGeneratedBoilerplate(fc.q, 'en') : undefined);
+          appendBilingualText(bodySpan, lang, fc.q, qEn && qEn !== fc.q ? qEn : enFc?.q);
+        }
+        btn.appendChild(bodySpan);
         btn.addEventListener('click', () => {
           if (this.flippedDraftCards.has(cardKey)) {
             this.flippedDraftCards.delete(cardKey);
@@ -1337,6 +1756,7 @@ export class MaterialsView implements MaterialsViewHost {
           lang,
           recordId: record.id,
           quizzes: a.courseQuizzes,
+          enQuizzes: enPack?.courseQuizzes,
           answersMap: this.coursePackAnswers,
           onRerender: () => this.rerender(),
         })
@@ -1346,7 +1766,11 @@ export class MaterialsView implements MaterialsViewHost {
     return pane;
   }
 
-  renderGlossaryBlock(lang: LangMode, a: MaterialAnalysis): HTMLElement {
+  renderGlossaryBlock(
+    lang: LangMode,
+    a: MaterialAnalysis,
+    enPack?: MaterialTranslationPack | null
+  ): HTMLElement {
     const pureEnGlossary =
       lang === 'en' && a.glossary.every((g) => Boolean(g.termEn && g.termEn.trim()));
     const sec = el('div', { className: 'analysis-block' });
@@ -1374,18 +1798,19 @@ export class MaterialsView implements MaterialsViewHost {
     table.appendChild(thead);
 
     const tbody = el('tbody');
-    for (const g of a.glossary) {
+    a.glossary.forEach((g, idx) => {
       const tr = el('tr');
+      const enDef = enPack?.glossaryDefinitions?.[idx];
       if (pureEnGlossary) {
         tr.appendChild(el('td', { className: 'mono', text: g.termEn }));
-        tr.appendChild(el('td', { text: g.definition }));
+        tr.appendChild(createBiBlock('td', lang, g.definition, enDef));
       } else {
         tr.appendChild(el('td', { text: g.termZh }));
         tr.appendChild(el('td', { className: 'mono', text: g.termEn }));
-        tr.appendChild(el('td', { text: g.definition }));
+        tr.appendChild(createBiBlock('td', lang, g.definition, enDef));
       }
       tbody.appendChild(tr);
-    }
+    });
     table.appendChild(tbody);
     scroll.appendChild(table);
     sec.appendChild(scroll);

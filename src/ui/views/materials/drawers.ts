@@ -405,12 +405,14 @@ export function renderInlineEditCard(ctx: MaterialsViewHost,
           !isCanonicalCatalogDomainLabel(record.analysis.domainLabel)
             ? record.analysis.domainLabel
             : formatCatalogDomainLabel(draft.catalogSection, cleanGrp);
+        // Strip stale pre-baked `i18nEn` & invalidate live cache when source Chinese content is edited
+        const { i18nEn: _droppedStaleI18n, ...baseAnalysis } = record.analysis;
         await ctx.store.updateMaterial(record.id, {
           title: draft.title,
           docType: draft.docType,
           moduleTag: draft.moduleTag,
           analysis: {
-            ...record.analysis,
+            ...baseAnalysis,
             docType: draft.docType,
             catalogSection: draft.catalogSection,
             catalogGroup: cleanGrp,
@@ -427,6 +429,7 @@ export function renderInlineEditCard(ctx: MaterialsViewHost,
               .filter(Boolean),
           },
         });
+        ctx.invalidateLiveTranslation(record.id);
         ctx.editDraft = null;
         ctx.statusNotice = {
           kind: 'info',

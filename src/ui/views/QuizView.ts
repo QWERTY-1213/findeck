@@ -2,8 +2,11 @@ import '../../styles/content-blocks.css';
 import '../../styles/course.css';
 import { formatCourseItemCode } from '../../core/dynamicCourse';
 import { computeQuizAnalytics } from '../../core/quiz';
-import type { LangMode, ModuleId, QuizQuestion } from '../../data/types';
-import { clearEl, createBiSpan, el, pickLangText } from '../dom';
+import { getSandboxForKp } from '../../data/sandboxes';
+import type { KnowledgePoint, LangMode, ModuleId, QuizQuestion } from '../../data/types';
+import { clearEl, createBiSpan, el, pickLangText, pickUiText } from '../dom';
+import { createKpVisualSession, type KpVisualSession } from '../kpVisuals';
+import { type SplitPaneMode, SplitVisualPane } from '../splitVisualPane';
 import type { AppStore } from '../store';
 import { getActiveCourseContext } from './courseContext';
 
@@ -13,8 +16,57 @@ export class QuizView {
   private unlockedQuestions = new Set<string>();
   private lastCourseId: string | null = null;
   private activeContainer: HTMLElement | null = null;
+  private focusedQuizId: string | null = null;
+  private visualSession: KpVisualSession = createKpVisualSession();
+  private splitPane: SplitVisualPane | null = null;
+  private currentFilteredQuizzes: readonly QuizQuestion[] = [];
+  private kpById = new Map<string, KnowledgePoint>();
 
   constructor(private readonly store: AppStore) {}
+
+  private syncSplitPaneForQuiz(
+    q: QuizQuestion | null,
+    preferredMode?: SplitPaneMode
+  ): void {
+    if (!this.splitPane || !this.store.getUi().quizSplitOpen) return;
+    const targetQ = q ?? this.currentFilteredQuizzes[0] ?? null;
+    this.focusedQuizId = targetQ?.id ?? null;
+    const kp = targetQ ? this.kpById.get(targetQ.kpId) ?? null : null;
+    const progress = this.store.getProgress();
+    const isAnswered =
+      Boolean(targetQ) &&
+      progress.quizAnswers[targetQ!.id] !== undefined &&
+      !this.unlockedQuestions.has(targetQ!.id);
+    const qCode = targetQ ? formatCourseItemCode(targetQ.id).toUpperCase() : '';
+
+    this.splitPane.setContext(
+      {
+        kp,
+        contextLabelZh: qCode ? `${qCode} · 图文对照` : '做题图文对照',
+        contextLabelEn: qCode ? `${qCode} · VISUAL REF` : 'QUIZ VISUAL REF',
+        spoilerSafe: !isAnswered,
+        showJumpToNote: true,
+      },
+      preferredMode
+    );
+
+    if (this.activeContainer && targetQ) {
+      const lang = this.store.getLang();
+      const cards = this.activeContainer.querySelectorAll<HTMLElement>('[data-quiz-id]');
+      for (const c of cards) {
+        c.classList.toggle('is-split-focused', c.getAttribute('data-quiz-id') === targetQ.id);
+      }
+      const visBtns = this.activeContainer.querySelectorAll<HTMLButtonElement>('[data-quiz-visual]');
+      for (const b of visBtns) {
+        const isCurrent = b.getAttribute('data-quiz-visual') === targetQ.id;
+        b.classList.toggle('btn-quant', isCurrent);
+        b.setAttribute('aria-pressed', String(isCurrent));
+        b.textContent = isCurrent
+          ? pickUiText(lang, '对照中', 'Active')
+          : pickUiText(lang, '对照图解', 'Visual');
+      }
+    }
+  }
 
   render(container: HTMLElement): void {
     this.activeContainer = container;
@@ -22,6 +74,7 @@ export class QuizView {
     const ui = this.store.getUi();
     if (this.lastCourseId !== null && this.lastCourseId !== ui.activeCourseId) {
       this.unlockedQuestions.clear();
+      this.focusedQuizId = null;
     }
     this.lastCourseId = ui.activeCourseId;
     const progress = this.store.getProgress();
@@ -29,18 +82,23 @@ export class QuizView {
     const { meta: course, corpus } = getActiveCourseContext(this.store);
     const QUIZZES = corpus.quizzes;
     const MODULES = course.modules;
+    this.kpById = new Map(corpus.knowledgePoints.map((k) => [k.id, k]));
     const courseQuizIds = new Set(QUIZZES.map((q) => q.id));
-    // Wrong-book is global in progress state; scope it to the active course's questions
     const wrongSet = new Set(progress.wrongQuizIds.filter((id) => courseQuizIds.has(id)));
     const analytics = computeQuizAnalytics(QUIZZES, progress.quizAnswers);
+    const splitOpen = ui.quizSplitOpen;
 
-    // Header
+    // Header + Split Visual Mode Toggle
     const header = el('div', { className: 'view-header' });
     const titleWrap = el('div');
     titleWrap.appendChild(
       el('h2', {
         className: 'view-title',
-        text: pickLangText(lang, `${course.titleZh} · 实战选择题与错题诊断本`, `${course.titleEn} · Exam Quiz & Wrong-Answer Book`),
+        text: pickLangText(
+          lang,
+          `${course.titleZh} · 实战选择题与错题诊断本`,
+          `${course.titleEn} · Exam Quiz & Wrong-Answer Book`
+        ),
       })
     );
     titleWrap.appendChild(
@@ -48,12 +106,28 @@ export class QuizView {
         className: 'view-subtitle',
         text: pickLangText(
           lang,
-          `${QUIZZES.length} 道高频真题 · 逐项干扰项排雷 + 一键回跳原知识点`,
-          `${QUIZZES.length} Exam Questions · Distractor Trap Analysis & One-Click Source KP Jump`
+          `${QUIZZES.length} 道高频真题 · 逐项干扰项排雷 + 图文/沙盒分屏对照`,
+          `${QUIZZES.length} Exam Questions · Distractor Trap Analysis & Split Visual/Sandbox Mode`
         ),
       })
     );
     header.appendChild(titleWrap);
+
+    const headerActions = el('div', { className: 'view-header-actions' });
+    const splitBtn = el('button', {
+      className: `btn btn-sm${splitOpen ? ' btn-quant' : ''}`,
+      text: splitOpen
+        ? `◫ ${pickUiText(lang, '退出图文对照', 'Exit Split')}`
+        : `◫ ${pickUiText(lang, '图文对照', 'Split Visual')}`,
+      attrs: {
+        type: 'button',
+        'data-action': 'toggle-quiz-split',
+        'aria-pressed': String(splitOpen),
+      },
+    });
+    splitBtn.addEventListener('click', () => this.store.setQuizSplitOpen(!splitOpen));
+    headerActions.appendChild(splitBtn);
+    header.appendChild(headerActions);
     container.appendChild(header);
 
     // Module Accuracy Breakdown Bar
@@ -139,6 +213,7 @@ export class QuizView {
       if (ui.quizWrongOnly && !wrongSet.has(q.id)) return false;
       return true;
     });
+    this.currentFilteredQuizzes = filtered;
 
     if (filtered.length === 0) {
       const empty = el('div', { className: 'card' });
@@ -164,28 +239,50 @@ export class QuizView {
       return;
     }
 
+    if (!this.focusedQuizId || !filtered.some((q) => q.id === this.focusedQuizId)) {
+      this.focusedQuizId = filtered[0].id;
+    }
+
     const list = el('div', { className: 'quiz-list' });
     for (const q of filtered) {
       list.appendChild(
-        this.renderQuestionCard(q, lang, progress.quizAnswers[q.id], wrongSet.has(q.id))
+        this.renderQuestionCard(q, lang, progress.quizAnswers[q.id], wrongSet.has(q.id), splitOpen)
       );
     }
-    container.appendChild(list);
+
+    if (splitOpen) {
+      const splitWrap = el('div', { className: 'quiz-split-workbench is-split-visual' });
+      splitWrap.appendChild(list);
+      if (!this.splitPane) {
+        this.splitPane = new SplitVisualPane(this.store, this.visualSession, () =>
+          this.store.setQuizSplitOpen(false)
+        );
+      }
+      splitWrap.appendChild(this.splitPane.root);
+      container.appendChild(splitWrap);
+      const focusedQ = filtered.find((q) => q.id === this.focusedQuizId) ?? filtered[0];
+      this.syncSplitPaneForQuiz(focusedQ);
+    } else {
+      container.appendChild(list);
+    }
   }
 
   private renderQuestionCard(
     q: QuizQuestion,
     lang: LangMode,
     savedAnswer: number | undefined,
-    isInWrongBook: boolean
+    isInWrongBook: boolean,
+    splitOpen: boolean
   ): HTMLElement {
+    const isFocused = splitOpen && this.focusedQuizId === q.id;
     const card = el('article', {
-      className: 'card',
+      className: `card quiz-card${isFocused ? ' is-split-focused' : ''}`,
       attrs: { id: `quiz-${q.id}`, 'data-quiz-id': q.id },
     });
 
     const isUnlockedForRetry = this.unlockedQuestions.has(q.id);
     const hasAnswered = savedAnswer !== undefined && !isUnlockedForRetry;
+    const linkedSb = getSandboxForKp(q.kpId);
 
     // Meta Header
     const head = el('div', { className: 'flashcard-meta' });
@@ -195,22 +292,60 @@ export class QuizView {
         text: `${formatCourseItemCode(q.id).toUpperCase()} · ${q.mod.toUpperCase()} · ${pickLangText(lang, q.topicZh, q.topicEn)}`,
       })
     );
+
+    const metaRight = el('div', { className: 'quiz-meta-right' });
     if (isInWrongBook) {
-      head.appendChild(
+      metaRight.appendChild(
         el('span', {
           className: 'status-pill warn',
           text: pickLangText(lang, '错题本', 'Wrong Book'),
         })
       );
     } else if (savedAnswer === q.ans) {
-      head.appendChild(
+      metaRight.appendChild(
         el('span', {
           className: 'status-pill ok',
           text: pickLangText(lang, '已答对', 'Correct'),
         })
       );
     }
+
+    const visBtn = el('button', {
+      className: `btn btn-sm${isFocused ? ' btn-quant' : ''}`,
+      text: isFocused
+        ? pickUiText(lang, '对照中', 'Active')
+        : linkedSb
+          ? pickUiText(lang, '对照图解/沙盒', 'Visual / Sandbox')
+          : pickUiText(lang, '对照图解', 'Visual'),
+      attrs: {
+        type: 'button',
+        'data-quiz-visual': q.id,
+        'aria-pressed': String(isFocused),
+      },
+    });
+    visBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.focusedQuizId = q.id;
+      if (!this.store.getUi().quizSplitOpen) {
+        this.store.setQuizSplitOpen(true);
+      } else {
+        this.syncSplitPaneForQuiz(q);
+      }
+    });
+    metaRight.appendChild(visBtn);
+    head.appendChild(metaRight);
     card.appendChild(head);
+
+    // Clicking a question card while split mode is open syncs the right visual pane cleanly
+    if (splitOpen) {
+      card.addEventListener('click', (e) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button')) return;
+        if (this.focusedQuizId !== q.id) {
+          this.syncSplitPaneForQuiz(q);
+        }
+      });
+    }
 
     // Stem
     const stem = el('h3', { className: 'kp-title' });
@@ -247,6 +382,7 @@ export class QuizView {
       btn.appendChild(createBiSpan(lang, optZh, optEn));
 
       btn.addEventListener('click', () => {
+        this.focusedQuizId = q.id;
         this.unlockedQuestions.delete(q.id);
         this.store.answerQuiz(q, idx);
       });
@@ -305,12 +441,30 @@ export class QuizView {
       jumpBtn.addEventListener('click', () => this.store.jumpToKp(q.kpId));
       actionRow.appendChild(jumpBtn);
 
+      if (linkedSb) {
+        const sbBtn = el('button', {
+          className: 'btn btn-sm',
+          text: `${pickUiText(lang, `用 ${linkedSb.code} 沙盒验算`, `Verify in ${linkedSb.code}`)}`,
+          attrs: { type: 'button', 'data-quiz-sandbox': linkedSb.id },
+        });
+        sbBtn.addEventListener('click', () => {
+          this.focusedQuizId = q.id;
+          if (this.store.getUi().quizSplitOpen) {
+            this.syncSplitPaneForQuiz(q, 'sandbox');
+          } else {
+            this.store.openSandbox(linkedSb.id);
+          }
+        });
+        actionRow.appendChild(sbBtn);
+      }
+
       const retryBtn = el('button', {
         className: 'btn btn-sm',
         text: pickLangText(lang, '重做此题', 'Retry Question'),
         attrs: { type: 'button' },
       });
       retryBtn.addEventListener('click', () => {
+        this.focusedQuizId = q.id;
         this.unlockedQuestions.add(q.id);
         if (this.activeContainer) {
           this.render(this.activeContainer);

@@ -17,7 +17,7 @@
   /* Ink & Borders */
   --ink: #1d1b18;
   --ink-2: #4e4840;
-  --muted: #655d52;
+  --muted: #5c5449;
   --rule: #ddd3c2;
   --rule-strong: #c5b8a2;
 
@@ -30,12 +30,19 @@
   --ok: #256445;
   --ok-soft: rgba(37, 100, 69, 0.11);
   --warn: #a86416;
+  --warn-ink: #7c470b;
   --warn-soft: rgba(168, 100, 22, 0.12);
   --danger: #a62b2b;
   --danger-soft: rgba(166, 43, 43, 0.11);
 
+  /* Translucent Chrome & Highlights */
+  --header-glass: rgba(247, 243, 234, 0.96);
+  --nav-glass: rgba(255, 253, 249, 0.97);
+  --mark-bg: rgba(235, 190, 72, 0.38);
+  --mark-ink: var(--ink);
+
   /* Shadows */
-  --shadow-sm: 0 1px 2px rgba(29, 27, 24, 0.05);
+  --shadow-sm: 0 1px 2px rgba(29, 27, 24, 0.04);
   --shadow-md: 0 8px 24px rgba(29, 27, 24, 0.07), 0 1px 3px rgba(29, 27, 24, 0.04);
   --shadow-focus: 0 0 0 3px rgba(154, 63, 37, 0.22);
 
@@ -87,9 +94,16 @@
   --ok: #4ea87e;
   --ok-soft: rgba(78, 168, 126, 0.15);
   --warn: #e3a857;
+  --warn-ink: #e3a857;
   --warn-soft: rgba(227, 168, 87, 0.15);
   --danger: #e26464;
   --danger-soft: rgba(226, 100, 100, 0.15);
+
+  /* Translucent Chrome & Highlights */
+  --header-glass: rgba(18, 24, 34, 0.96);
+  --nav-glass: rgba(24, 32, 45, 0.97);
+  --mark-bg: rgba(227, 168, 87, 0.34);
+  --mark-ink: #fff8eb;
 
   /* Shadows */
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
@@ -128,7 +142,7 @@ h4,
 .font-serif {
   font-family: var(--font-serif);
   font-weight: 600;
-  letter-spacing: -0.012em;
+  letter-spacing: -0.005em;
 }
 
 .mono,
@@ -154,9 +168,21 @@ button {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
-textarea:focus-visible {
-  outline: none;
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
   box-shadow: var(--shadow-focus);
+}
+
+@media (forced-colors: active) {
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  a:focus-visible {
+    outline: 2px solid Highlight;
+  }
 }
 
 img,

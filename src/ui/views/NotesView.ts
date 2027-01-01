@@ -1,8 +1,8 @@
 import { formatCourseItemCode } from '../../core/dynamicCourse';
-import { calcBsmOption } from '../../core/finance';
+import { getSandboxForKp } from '../../data/sandboxes';
 import '../../styles/content-blocks.css';
 import '../../styles/course.css';
-import type { KnowledgeFigure, KnowledgePoint, LangMode, ModuleId } from '../../data/types';
+import type { KnowledgePoint, LangMode, ModuleId } from '../../data/types';
 import {
   clearEl,
   createBiSpan,
@@ -11,36 +11,30 @@ import {
   pickUiText,
   pulseHighlight,
 } from '../dom';
+import {
+  createKpVisualSession,
+  type KpVisualSession,
+  renderEmbeddedDiagramParts,
+  renderLogicFigure,
+} from '../kpVisuals';
+import { type SplitPaneMode, SplitVisualPane } from '../splitVisualPane';
 import type { AppStore } from '../store';
-import {
-  type AccountingEquationSessionState,
-  createAccountingEquationSession,
-  renderAccountingEquationParts,
-} from '../accountingEquation';
-import {
-  CCP_WATERFALL_LAYERS,
-  renderBsmPayoffSvg,
-  renderCcpWaterfallSvg,
-  renderTermStructureSvg,
-} from '../svgCharts';
 import { getActiveCourseContext } from './courseContext';
 
 export class NotesView {
-  private termStoragePct = 2.0;
-  private termConveniencePct = 5.5;
-  private termSpot = 100;
-  private bsmSigmaPct = 25;
-  private bsmTenor = 0.5;
-  private bsmOptionType: 'call' | 'put' = 'call';
-  private selectedWaterfallLayer = 'l1';
-  private acctEquationSession: AccountingEquationSessionState = createAccountingEquationSession();
+  private visualSession: KpVisualSession = createKpVisualSession();
   private unpinnedDiagramIds = new Set<string>();
+  private splitPane: SplitVisualPane | null = null;
+  private currentFilteredKps: readonly KnowledgePoint[] = [];
 
   private activeKpId: string | null = null;
   private lastCourseId: string | null = null;
   private compactDrawerOpen = false;
   private tocNotice: string | null = null;
   private noticeFromToc = false;
+  private pendingNavTargetKpId: string | null = null;
+  private pendingNavTimer: number | null = null;
+  private navInterruptCleanup: (() => void) | null = null;
   private lastContainer: HTMLElement | null = null;
   private observer: IntersectionObserver | null = null;
   private compactKeydownHandler: ((e: KeyboardEvent) => void) | null = null;
@@ -56,7 +50,59 @@ export class NotesView {
     this.noticeFromToc = false;
   }
 
+  private clearPendingNavLock(): void {
+    this.pendingNavTargetKpId = null;
+    if (this.pendingNavTimer !== null) {
+      window.clearTimeout(this.pendingNavTimer);
+      this.pendingNavTimer = null;
+    }
+    if (this.navInterruptCleanup) {
+      this.navInterruptCleanup();
+      this.navInterruptCleanup = null;
+    }
+  }
+
+  private lockScrollSpyUntilTarget(kpId: string): void {
+    this.clearPendingNavLock();
+    this.pendingNavTargetKpId = kpId;
+    const onUserInterrupt = () => this.clearPendingNavLock();
+    const onKeyInterrupt = (e: KeyboardEvent) => {
+      if (
+        e.key === 'PageDown' ||
+        e.key === 'PageUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'Home' ||
+        e.key === 'End' ||
+        e.key === ' '
+      ) {
+        this.clearPendingNavLock();
+      }
+    };
+    const onScrollEnd = () => this.clearPendingNavLock();
+    const hasScrollEnd = typeof window !== 'undefined' && 'onscrollend' in window;
+    window.addEventListener('wheel', onUserInterrupt, { passive: true, once: true });
+    window.addEventListener('touchstart', onUserInterrupt, { passive: true, once: true });
+    window.addEventListener('pointerdown', onUserInterrupt, { passive: true, once: true });
+    window.addEventListener('keydown', onKeyInterrupt);
+    if (hasScrollEnd) {
+      window.addEventListener('scrollend', onScrollEnd, { once: true });
+    }
+    this.navInterruptCleanup = () => {
+      window.removeEventListener('wheel', onUserInterrupt);
+      window.removeEventListener('touchstart', onUserInterrupt);
+      window.removeEventListener('pointerdown', onUserInterrupt);
+      window.removeEventListener('keydown', onKeyInterrupt);
+      if (hasScrollEnd) {
+        window.removeEventListener('scrollend', onScrollEnd);
+      }
+    };
+    // Fallback safety cap only when browser lacks scrollend or target is already settled without firing scroll
+    this.pendingNavTimer = window.setTimeout(() => this.clearPendingNavLock(), hasScrollEnd ? 4000 : 1800);
+  }
+
   private cleanupObservers(): void {
+    this.clearPendingNavLock();
     if (this.observer) {
       this.observer.disconnect();
       this.observer = null;
@@ -74,18 +120,57 @@ export class NotesView {
     return `${node.step} · ${pickUiText(lang, node.titleZh, node.titleEn)}`;
   }
 
-  private updateTocCurrentMarker(kpId: string): void {
-    this.activeKpId = kpId;
-    if (!this.lastContainer) return;
-    const links = this.lastContainer.querySelectorAll<HTMLButtonElement>('[data-toc-kp]');
-    for (const btn of links) {
-      const isCurrent = btn.getAttribute('data-toc-kp') === kpId;
-      btn.classList.toggle('is-current', isCurrent);
-      if (isCurrent) {
-        btn.setAttribute('aria-current', 'location');
-      } else {
-        btn.removeAttribute('aria-current');
+  private syncSplitPaneForKp(kpId: string | null, preferredMode?: SplitPaneMode): void {
+    if (!this.splitPane || !this.store.getUi().notesSplitOpen) return;
+    const kp =
+      (kpId ? this.currentFilteredKps.find((k) => k.id === kpId) : null) ??
+      this.currentFilteredKps[0] ??
+      null;
+    this.splitPane.setContext(
+      {
+        kp,
+        contextLabelZh: '笔记图文对照',
+        contextLabelEn: 'NOTE VISUAL SYNC',
+        spoilerSafe: false,
+        showJumpToNote: false,
+      },
+      preferredMode
+    );
+    if (this.lastContainer && kp) {
+      const cards = this.lastContainer.querySelectorAll<HTMLElement>('[data-kp-id]');
+      for (const c of cards) {
+        const isCurrent = c.getAttribute('data-kp-id') === kp.id;
+        c.classList.toggle('is-split-focused', isCurrent);
       }
+      const focusBtns = this.lastContainer.querySelectorAll<HTMLButtonElement>('[data-notes-focus-kp]');
+      const lang = this.store.getLang();
+      for (const b of focusBtns) {
+        const isCurrent = b.getAttribute('data-notes-focus-kp') === kp.id;
+        b.classList.toggle('btn-quant', isCurrent);
+        b.setAttribute('aria-pressed', String(isCurrent));
+        b.textContent = isCurrent
+          ? pickUiText(lang, '对照中', 'Active')
+          : pickUiText(lang, '对照图解', 'Inspect');
+      }
+    }
+  }
+
+  private updateTocCurrentMarker(kpId: string, syncSplit = true): void {
+    this.activeKpId = kpId;
+    if (this.lastContainer) {
+      const links = this.lastContainer.querySelectorAll<HTMLButtonElement>('[data-toc-kp]');
+      for (const btn of links) {
+        const isCurrent = btn.getAttribute('data-toc-kp') === kpId;
+        btn.classList.toggle('is-current', isCurrent);
+        if (isCurrent) {
+          btn.setAttribute('aria-current', 'location');
+        } else {
+          btn.removeAttribute('aria-current');
+        }
+      }
+    }
+    if (syncSplit) {
+      this.syncSplitPaneForKp(kpId);
     }
   }
 
@@ -119,9 +204,9 @@ export class NotesView {
       return;
     }
 
-    // Already mounted in DOM -> close compact drawer cleanly (sync caret + focus), then smooth scroll + highlight
     this.activeKpId = kp.id;
-    this.updateTocCurrentMarker(kp.id);
+    this.lockScrollSpyUntilTarget(kp.id);
+    this.updateTocCurrentMarker(kp.id, true);
     if (wasCompactOpen) {
       this.setCompactDrawerOpen?.(false, true);
     }
@@ -234,7 +319,10 @@ export class NotesView {
           },
         });
         kpBtn.appendChild(
-          el('span', { className: 'notes-toc-kp-code mono', text: formatCourseItemCode(kp.id).toUpperCase() })
+          el('span', {
+            className: 'notes-toc-kp-code mono',
+            text: formatCourseItemCode(kp.id).toUpperCase(),
+          })
         );
         kpBtn.appendChild(
           el('span', {
@@ -277,12 +365,14 @@ export class NotesView {
     const { meta: course, corpus } = getActiveCourseContext(this.store);
     const KNOWLEDGE_POINTS = corpus.knowledgePoints;
     const MODULES = course.modules;
+    const splitOpen = ui.notesSplitOpen;
 
     const filtered = KNOWLEDGE_POINTS.filter((kp) => {
       if (ui.notesModFilter !== 'all' && kp.mod !== ui.notesModFilter) return false;
       if (ui.notesBookmarksOnly && !bookmarks.has(kp.id)) return false;
       return true;
     });
+    this.currentFilteredKps = filtered;
 
     if (ui.highlightedKpId) {
       this.activeKpId = ui.highlightedKpId;
@@ -299,7 +389,7 @@ export class NotesView {
         ? null
         : MODULES.find((m) => m.id === ui.notesModFilter) ?? null;
 
-    // Compact Editorial Header
+    // Compact Editorial Header + Split Visual Mode Toggle
     const header = el('div', { className: 'view-header notes-view-header' });
     const titleWrap = el('div');
     titleWrap.appendChild(
@@ -307,7 +397,11 @@ export class NotesView {
         className: 'view-title',
         text: activeModMeta
           ? `${activeModMeta.code} · ${pickUiText(lang, activeModMeta.titleZh, activeModMeta.titleEn)}`
-          : pickUiText(lang, `${course.titleZh} · 核心笔记 · 全部模块`, `${course.titleEn} · Core Notes`),
+          : pickUiText(
+              lang,
+              `${course.titleZh} · 核心笔记 · 全部模块`,
+              `${course.titleEn} · Core Notes`
+            ),
       })
     );
     const stageCue = activeModMeta ? this.getStageLabelForModule(activeModMeta.id, lang) : '';
@@ -317,25 +411,49 @@ export class NotesView {
         text: activeModMeta
           ? stageCue
             ? `${stageCue} · ${pickUiText(lang, `本模块共 ${filtered.length} 个高频知识点`, `${filtered.length} KPs in this module`)}`
-            : pickUiText(lang, `本模块共 ${filtered.length} 个高频知识点`, `${filtered.length} KPs in this module`)
+            : pickUiText(
+                lang,
+                `本模块共 ${filtered.length} 个高频知识点`,
+                `${filtered.length} KPs in this module`
+              )
           : pickUiText(
               lang,
-              `${course.titleZh} · 共 ${MODULES.length} 大模块 ${KNOWLEDGE_POINTS.length} 个高频知识点 · 点击左侧/顶部目录可快速定位`,
-              `${MODULES.length} modules, ${KNOWLEDGE_POINTS.length} structured KPs · use the sticky TOC to jump`
+              `${course.titleZh} · 共 ${MODULES.length} 大模块 ${KNOWLEDGE_POINTS.length} 个高频知识点 · 点击目录快速定位`,
+              `${MODULES.length} modules, ${KNOWLEDGE_POINTS.length} structured KPs · use the TOC to jump`
             ),
       })
     );
     header.appendChild(titleWrap);
+
+    const headerActions = el('div', { className: 'view-header-actions' });
+    const splitBtn = el('button', {
+      className: `btn btn-sm${splitOpen ? ' btn-quant' : ''}`,
+      text: splitOpen
+        ? `◫ ${pickUiText(lang, '退出图文分屏', 'Exit Split')}`
+        : `◫ ${pickUiText(lang, '图文分屏', 'Split Visual')}`,
+      attrs: {
+        type: 'button',
+        'data-action': 'toggle-notes-split',
+        'aria-pressed': String(splitOpen),
+      },
+    });
+    splitBtn.addEventListener('click', () => this.store.setNotesSplitOpen(!splitOpen));
+    headerActions.appendChild(splitBtn);
+    header.appendChild(headerActions);
     container.appendChild(header);
 
-    // Compact (<1200px) Sticky Chapter Drawer / Dropdown
+    // Compact Sticky Chapter Drawer (also shown on desktop when Split Visual hides left TOC)
     const compactBar = el('div', {
-      className: 'notes-mobile-toc',
+      className: `notes-mobile-toc${splitOpen ? ' is-force-visible' : ''}`,
       attrs: { 'data-notes-toc': 'compact' },
     });
     const triggerLabel = activeModMeta
       ? `${activeModMeta.code} ${pickUiText(lang, activeModMeta.titleZh, activeModMeta.titleEn)} (${filtered.length})`
-      : pickUiText(lang, `全部模块 (${filtered.length}/${KNOWLEDGE_POINTS.length})`, `All Modules (${filtered.length}/${KNOWLEDGE_POINTS.length})`);
+      : pickUiText(
+          lang,
+          `全部模块 (${filtered.length}/${KNOWLEDGE_POINTS.length})`,
+          `All Modules (${filtered.length}/${KNOWLEDGE_POINTS.length})`
+        );
 
     const triggerBtn = el('button', {
       className: 'notes-compact-trigger',
@@ -403,30 +521,38 @@ export class NotesView {
       container.appendChild(el('div', { className: 'info-banner', text: this.tocNotice }));
     }
 
-    // Two-Column Notes Workbench (>=1200px sticky left TOC + focused reading pane)
-    const workbench = el('div', { className: 'notes-workbench' });
-
-    const tocAside = el('aside', {
-      className: 'card notes-toc-sidebar',
-      attrs: {
-        'aria-label': pickUiText(lang, '笔记模块与知识点目录', 'Notes Module & KP Table of Contents'),
-        'data-notes-toc': 'desktop',
-      },
+    // Main Workbench: either [Sticky TOC + Notes] OR [Notes + Sticky Split Visual/Sandbox Pane]
+    const workbench = el('div', {
+      className: `notes-workbench${splitOpen ? ' is-split-visual' : ''}`,
     });
-    tocAside.appendChild(
-      el('div', {
-        className: 'notes-toc-head mono',
-        text: pickUiText(
-          lang,
-          `模块目录 · ${MODULES[0]?.code ?? 'M1'}–${MODULES[MODULES.length - 1]?.code ?? 'M6'}`,
-          `MODULE OUTLINE · ${MODULES[0]?.code ?? 'M1'}–${MODULES[MODULES.length - 1]?.code ?? 'M6'}`
-        ),
-      })
-    );
-    tocAside.appendChild(
-      this.buildTocTreeContent(lang, ui.notesModFilter, ui.notesBookmarksOnly, bookmarks, 'desktop')
-    );
-    workbench.appendChild(tocAside);
+
+    if (!splitOpen) {
+      const tocAside = el('aside', {
+        className: 'card notes-toc-sidebar',
+        attrs: {
+          'aria-label': pickUiText(
+            lang,
+            '笔记模块与知识点目录',
+            'Notes Module & KP Table of Contents'
+          ),
+          'data-notes-toc': 'desktop',
+        },
+      });
+      tocAside.appendChild(
+        el('div', {
+          className: 'notes-toc-head mono',
+          text: pickUiText(
+            lang,
+            `模块目录 · ${MODULES[0]?.code ?? 'M1'}–${MODULES[MODULES.length - 1]?.code ?? 'M6'}`,
+            `MODULE OUTLINE · ${MODULES[0]?.code ?? 'M1'}–${MODULES[MODULES.length - 1]?.code ?? 'M6'}`
+          ),
+        })
+      );
+      tocAside.appendChild(
+        this.buildTocTreeContent(lang, ui.notesModFilter, ui.notesBookmarksOnly, bookmarks, 'desktop')
+      );
+      workbench.appendChild(tocAside);
+    }
 
     const readingPane = el('div', {
       className: 'notes-reading-pane',
@@ -470,7 +596,13 @@ export class NotesView {
     const collapseLongByDefault = ui.notesModFilter === 'all';
 
     for (const kp of filtered) {
-      const card = this.renderKpCard(kp, lang, bookmarks.has(kp.id), collapseLongByDefault);
+      const card = this.renderKpCard(
+        kp,
+        lang,
+        bookmarks.has(kp.id),
+        collapseLongByDefault,
+        splitOpen
+      );
       if (ui.highlightedKpId === kp.id) {
         highlightTarget = card;
       }
@@ -521,16 +653,37 @@ export class NotesView {
     }
 
     workbench.appendChild(readingPane);
+
+    // Split Visual Reference Pane (sticky right on >=1024px, sticky collapsible top dock on <1024px)
+    if (splitOpen) {
+      if (!this.splitPane) {
+        this.splitPane = new SplitVisualPane(this.store, this.visualSession, () =>
+          this.store.setNotesSplitOpen(false)
+        );
+      }
+      workbench.appendChild(this.splitPane.root);
+      this.syncSplitPaneForKp(this.activeKpId);
+    }
+
     container.appendChild(workbench);
 
-    // Scroll spy for Sticky TOC active highlight
+    // Scroll spy for Sticky TOC & Split Visual Pane active sync
     if (typeof IntersectionObserver !== 'undefined' && filtered.length > 1) {
       this.observer = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
-            if (entry.isIntersecting) {
-              const id = entry.target.getAttribute('data-kp-id');
-              if (id) this.updateTocCurrentMarker(id);
+            if (!entry.isIntersecting) continue;
+            const id = entry.target.getAttribute('data-kp-id');
+            if (!id) continue;
+            if (this.pendingNavTargetKpId) {
+              if (id === this.pendingNavTargetKpId) {
+                this.clearPendingNavLock();
+              } else {
+                continue;
+              }
+            }
+            if (id !== this.activeKpId) {
+              this.updateTocCurrentMarker(id, true);
             }
           }
         },
@@ -544,7 +697,9 @@ export class NotesView {
 
     if (highlightTarget) {
       const target = highlightTarget;
+      const targetId = target.getAttribute('data-kp-id');
       this.store.clearHighlightedKp();
+      if (targetId) this.lockScrollSpyUntilTarget(targetId);
       window.requestAnimationFrame(() => {
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
         pulseHighlight(target);
@@ -556,18 +711,21 @@ export class NotesView {
     kp: KnowledgePoint,
     lang: LangMode,
     isBookmarked: boolean,
-    collapseLongByDefault: boolean
+    collapseLongByDefault: boolean,
+    splitOpen: boolean
   ): HTMLElement {
-    const hasMedia = Boolean(kp.diagram || kp.figure);
+    const hasInlineMedia = !splitOpen && Boolean(kp.diagram || kp.figure);
+    const hasAnyVisualOrSandbox = Boolean(kp.diagram || kp.figure || getSandboxForKp(kp.id));
+    const isFocusedInSplit = splitOpen && this.activeKpId === kp.id;
     const card = el('article', {
-      className: `card kp-card${hasMedia ? ' has-media' : ''}`,
+      className: `card kp-card${hasInlineMedia ? ' has-media' : ''}${isFocusedInSplit ? ' is-split-focused' : ''}`,
       attrs: { id: kp.id, 'data-kp-id': kp.id },
     });
 
     // Head
     const head = el('div', { className: 'kp-head' });
     const titleBox = el('div');
-    const anchorText = lang === 'en' ? (kp.anchorEn || kp.anchor) : kp.anchor;
+    const anchorText = lang === 'en' ? kp.anchorEn || kp.anchor : kp.anchor;
     titleBox.appendChild(
       el('span', {
         className: 'kp-mod-tag',
@@ -587,6 +745,41 @@ export class NotesView {
     }
     head.appendChild(titleBox);
 
+    const headBtns = el('div', { className: 'kp-head-actions' });
+    if (splitOpen) {
+      const inspectBtn = el('button', {
+        className: `btn btn-sm${isFocusedInSplit ? ' btn-quant' : ''}`,
+        text: isFocusedInSplit
+          ? pickUiText(lang, '对照中', 'Active')
+          : pickUiText(lang, '对照图解', 'Inspect'),
+        attrs: {
+          type: 'button',
+          'data-notes-focus-kp': kp.id,
+          'aria-pressed': String(isFocusedInSplit),
+        },
+      });
+      inspectBtn.addEventListener('click', () => {
+        this.lockScrollSpyUntilTarget(kp.id);
+        this.updateTocCurrentMarker(kp.id, true);
+      });
+      headBtns.appendChild(inspectBtn);
+    } else if (hasAnyVisualOrSandbox) {
+      const splitQuickBtn = el('button', {
+        className: 'btn btn-sm',
+        text: `◫ ${pickUiText(lang, '分屏对照', 'Split')}`,
+        attrs: {
+          type: 'button',
+          'data-notes-open-split': kp.id,
+          title: pickUiText(lang, '在右侧分屏中对照本知识点图解与沙盒', 'Inspect figure or sandbox in split pane'),
+        },
+      });
+      splitQuickBtn.addEventListener('click', () => {
+        this.activeKpId = kp.id;
+        this.store.setNotesSplitOpen(true);
+      });
+      headBtns.appendChild(splitQuickBtn);
+    }
+
     const bmBtn = el('button', {
       className: `btn btn-sm${isBookmarked ? ' btn-primary' : ''}`,
       text: isBookmarked ? '★' : '☆',
@@ -597,7 +790,8 @@ export class NotesView {
       },
     });
     bmBtn.addEventListener('click', () => this.store.toggleBookmarkKp(kp.id));
-    head.appendChild(bmBtn);
+    headBtns.appendChild(bmBtn);
+    head.appendChild(headBtns);
     card.appendChild(head);
 
     // Core Essence
@@ -611,16 +805,12 @@ export class NotesView {
     essence.appendChild(createBiSpan(lang, kp.essenceZh, kp.essenceEn));
     card.appendChild(essence);
 
-    // 图随数动 Figure-beside-Data layout: when a KP owns a figure/diagram, the table +
-    // formula (data) and the figure sit in ONE split block. Desktop (>=1360px): figure sits
-    // in a sticky right column level with the rows it explains. Mobile/narrow (<1360px):
-    // interactive diagram docks sticky at top (with 1-tap pin toggle) while data scrolls beneath.
-    const dataHost = hasMedia ? el('div', { className: 'kp-media-main' }) : card;
+    const dataHost = hasInlineMedia ? el('div', { className: 'kp-media-main' }) : card;
 
-    // Collapsible Comparison Matrix Table (open in focused single-module view, collapsible anytime)
+    // Collapsible Comparison Matrix Table
     const tableFold = el('details', {
       className: 'kp-fold',
-      attrs: collapseLongByDefault && kp.rows.length >= 4 && !hasMedia ? {} : { open: '' },
+      attrs: collapseLongByDefault && kp.rows.length >= 4 && !hasInlineMedia ? {} : { open: '' },
     });
     tableFold.appendChild(
       el('summary', {
@@ -661,13 +851,13 @@ export class NotesView {
     dataHost.appendChild(tableFold);
 
     // Formula
-    const formulaText = lang === 'en' ? (kp.formulaEn || kp.formula) : kp.formula;
+    const formulaText = lang === 'en' ? kp.formulaEn || kp.formula : kp.formula;
     if (formulaText.trim()) {
       const formulaBox = el('pre', { className: 'formula-box', text: formulaText });
       dataHost.appendChild(formulaBox);
     }
 
-    if (hasMedia) {
+    if (hasInlineMedia) {
       const isInteractive = Boolean(kp.diagram);
       const split = el('div', {
         className: `kp-media-split${isInteractive ? ' is-interactive' : ' is-static'}`,
@@ -709,10 +899,8 @@ export class NotesView {
         dockBar.appendChild(pinBtn);
         aside.appendChild(dockBar);
 
-        // Split compact visual (pinned on mobile) from interactive controls (regular flow on mobile).
-        // `.kp-media-rail` uses `display: contents` on <1360px and `position: sticky` column on >=1360px.
         const rail = el('div', { className: 'kp-media-rail' });
-        const parts = this.renderEmbeddedDiagramParts(kp.diagram, lang);
+        const parts = renderEmbeddedDiagramParts(kp.diagram, lang, this.visualSession);
         aside.appendChild(parts.visualEl);
         rail.appendChild(aside);
         if (parts.controlsEl) {
@@ -722,7 +910,7 @@ export class NotesView {
         split.appendChild(rail);
         split.appendChild(dataHost);
       } else if (kp.figure) {
-        aside.appendChild(this.renderLogicFigure(kp.figure, lang));
+        aside.appendChild(renderLogicFigure(kp.figure, lang));
         split.appendChild(aside);
         split.appendChild(dataHost);
       }
@@ -761,322 +949,28 @@ export class NotesView {
       this.store.jumpToModuleQuiz(kp.mod, this.store.getActiveCourseId())
     );
     actions.appendChild(toQuiz);
+
+    const linkedSb = getSandboxForKp(kp.id);
+    if (linkedSb) {
+      const toSb = el('button', {
+        className: 'btn btn-sm',
+        text: `${pickUiText(lang, `演练 ${linkedSb.code} 沙盒`, `Open ${linkedSb.code} Sandbox`)} →`,
+        attrs: { type: 'button', 'data-kp-sandbox': linkedSb.id },
+      });
+      toSb.addEventListener('click', () => {
+        if (splitOpen) {
+          this.activeKpId = kp.id;
+          this.lockScrollSpyUntilTarget(kp.id);
+          this.updateTocCurrentMarker(kp.id, false);
+          this.syncSplitPaneForKp(kp.id, 'sandbox');
+        } else {
+          this.store.openSandbox(linkedSb.id);
+        }
+      });
+      actions.appendChild(toSb);
+    }
     card.appendChild(actions);
 
     return card;
-  }
-
-  /** Static logic figure (flow chain / cycle) rendered as accessible HTML nodes + arrows. */
-  private renderLogicFigure(fig: KnowledgeFigure, lang: LangMode): HTMLElement {
-    const panel = el('figure', { className: `diagram-panel logic-figure is-${fig.kind}` });
-    panel.appendChild(
-      el('strong', {
-        className: 'logic-figure-title',
-        text: `${fig.kind === 'cycle' ? '↻' : '→'} ${pickLangText(lang, fig.titleZh, fig.titleEn ?? '')}`,
-      })
-    );
-    const chain = el('ol', { className: 'logic-figure-chain' });
-    fig.nodesZh.forEach((nodeZh, idx) => {
-      const li = el('li', { className: 'logic-figure-node' });
-      li.appendChild(el('span', { className: 'logic-figure-step mono', text: String(idx + 1) }));
-      li.appendChild(createBiSpan(lang, nodeZh, fig.nodesEn?.[idx] ?? ''));
-      chain.appendChild(li);
-    });
-    if (fig.kind === 'cycle' && fig.nodesZh.length > 0) {
-      const hasEnNodes = Boolean(fig.nodesEn && fig.nodesEn.length > 0);
-      const back = el('li', { className: 'logic-figure-node is-return', attrs: { 'aria-hidden': 'true' } });
-      back.appendChild(el('span', { className: 'logic-figure-step mono', text: '↺' }));
-      back.appendChild(
-        el('span', {
-          text: pickUiText(
-            lang,
-            `回到「${fig.nodesZh[0]}」螺旋上升`,
-            `Back to "${hasEnNodes ? fig.nodesEn![0] : fig.nodesZh[0]}" (spiral)`
-          ),
-        })
-      );
-      chain.appendChild(back);
-    }
-    panel.appendChild(chain);
-    if (fig.captionZh) {
-      const cap = el('figcaption', { className: 'logic-figure-caption' });
-      cap.appendChild(createBiSpan(lang, fig.captionZh, fig.captionEn ?? ''));
-      panel.appendChild(cap);
-    }
-    return panel;
-  }
-
-  private renderEmbeddedDiagramParts(
-    diagram: NonNullable<KnowledgePoint['diagram']>,
-    lang: LangMode
-  ): { visualEl: HTMLElement; controlsEl?: HTMLElement } {
-    if (diagram === 'accounting-equation') {
-      return renderAccountingEquationParts(lang, this.acctEquationSession);
-    }
-
-    const panel = el('div', { className: 'diagram-panel' });
-
-    if (diagram === 'term-structure') {
-      panel.appendChild(
-        el('strong', {
-          className: 'diagram-panel-title',
-          text: pickLangText(
-            lang,
-            '交互图解 · 商品期货期限结构 (Contango vs Backwardation)',
-            'Interactive Diagram · Commodity Futures Term Structure'
-          ),
-        })
-      );
-
-      const kpiStrip = el('div', { className: 'live-kpi-strip' });
-      const chartSlot = el('div');
-      const controlsCard = el('div', { className: 'diagram-controls-card' });
-      const controls = el('div', { className: 'diagram-controls' });
-
-      const yValSpan = el('span', { text: `${this.termConveniencePct.toFixed(1)}%` });
-      const uValSpan = el('span', { text: `${this.termStoragePct.toFixed(1)}%` });
-
-      const redraw = () => {
-        const netCarry = 3.0 + this.termStoragePct - this.termConveniencePct;
-        const f1y = this.termSpot * Math.exp(netCarry / 100);
-        const regime =
-          netCarry > 0.15
-            ? pickUiText(lang, 'Contango 正向', 'Contango')
-            : netCarry < -0.15
-              ? pickUiText(lang, 'Backwardation 反向', 'Backwardation')
-              : pickUiText(lang, 'Flat 持平', 'Flat');
-        clearEl(kpiStrip);
-        kpiStrip.appendChild(
-          el('span', { className: 'live-kpi-chip mono', text: `${pickUiText(lang, '形态', 'Curve')} ${regime}` })
-        );
-        kpiStrip.appendChild(
-          el('span', {
-            className: 'live-kpi-chip mono',
-            text: `r+u−y = ${netCarry >= 0 ? '+' : ''}${netCarry.toFixed(1)}%`,
-          })
-        );
-        kpiStrip.appendChild(
-          el('span', { className: 'live-kpi-chip mono', text: `F(1Y) = ${f1y.toFixed(2)}` })
-        );
-
-        clearEl(chartSlot);
-        chartSlot.appendChild(
-          renderTermStructureSvg({
-            spot: this.termSpot,
-            rPct: 3.0,
-            storagePct: this.termStoragePct,
-            conveniencePct: this.termConveniencePct,
-            lang,
-          })
-        );
-      };
-
-      const yInput = el('input', {
-        attrs: {
-          type: 'range',
-          min: '0',
-          max: '15',
-          step: '0.5',
-          value: String(this.termConveniencePct),
-          'aria-label': 'Convenience yield y (%)',
-        },
-      });
-      yInput.addEventListener('input', () => {
-        this.termConveniencePct = Number(yInput.value);
-        yValSpan.textContent = `${this.termConveniencePct.toFixed(1)}%`;
-        redraw();
-      });
-
-      const uInput = el('input', {
-        attrs: {
-          type: 'range',
-          min: '0',
-          max: '10',
-          step: '0.5',
-          value: String(this.termStoragePct),
-          'aria-label': 'Storage cost u (%)',
-        },
-      });
-      uInput.addEventListener('input', () => {
-        this.termStoragePct = Number(uInput.value);
-        uValSpan.textContent = `${this.termStoragePct.toFixed(1)}%`;
-        redraw();
-      });
-
-      const yLabel = el('label', { className: 'slider-label' });
-      yLabel.appendChild(document.createTextNode('y (Convenience): '));
-      yLabel.appendChild(yInput);
-      yLabel.appendChild(yValSpan);
-
-      const uLabel = el('label', { className: 'slider-label' });
-      uLabel.appendChild(document.createTextNode('u (Storage): '));
-      uLabel.appendChild(uInput);
-      uLabel.appendChild(uValSpan);
-
-      controls.appendChild(yLabel);
-      controls.appendChild(uLabel);
-      controlsCard.appendChild(controls);
-      panel.appendChild(kpiStrip);
-      panel.appendChild(chartSlot);
-      redraw();
-      return { visualEl: panel, controlsEl: controlsCard };
-    }
-
-    if (diagram === 'ccp-waterfall') {
-      panel.appendChild(
-        el('strong', {
-          className: 'diagram-panel-title',
-          text: pickLangText(
-            lang,
-            '交互图解 · CCP 四层违约瀑布 (点击各层查看吸收顺序)',
-            'Interactive Diagram · CCP 4-Layer Default Waterfall (Click Layers)'
-          ),
-        })
-      );
-
-      const chartSlot = el('div');
-      const controlsCard = el('div', { className: 'diagram-controls-card' });
-      const detailBox = el('div', { className: 'info-banner' });
-
-      const redraw = () => {
-        clearEl(chartSlot);
-        const svg = renderCcpWaterfallSvg(this.selectedWaterfallLayer, lang, (layerId) => {
-          this.selectedWaterfallLayer = layerId;
-          redraw();
-        });
-        chartSlot.appendChild(svg);
-
-        const activeLayer =
-          CCP_WATERFALL_LAYERS.find((l) => l.id === this.selectedWaterfallLayer) ??
-          CCP_WATERFALL_LAYERS[0];
-        clearEl(detailBox);
-        detailBox.appendChild(createBiSpan(lang, activeLayer.detailZh, activeLayer.detailEn));
-      };
-
-      redraw();
-      panel.appendChild(chartSlot);
-      controlsCard.appendChild(detailBox);
-      return { visualEl: panel, controlsEl: controlsCard };
-    }
-
-    // diagram === 'bsm-payoff'
-    panel.appendChild(
-      el('strong', {
-        className: 'diagram-panel-title',
-        text: pickLangText(
-          lang,
-          '交互图解 · BSM 欧式期权现值曲线 vs 到期损益',
-          'Interactive Diagram · BSM Option Value Curve vs Expiry Payoff'
-        ),
-      })
-    );
-
-    const kpiStrip = el('div', { className: 'live-kpi-strip' });
-    const chartSlot = el('div');
-    const controlsCard = el('div', { className: 'diagram-controls-card' });
-    const controls = el('div', { className: 'diagram-controls' });
-
-    const tValSpan = el('span', { text: `${this.bsmTenor.toFixed(2)}Y` });
-    const sigValSpan = el('span', { text: `${this.bsmSigmaPct.toFixed(0)}%` });
-
-    const redraw = () => {
-      clearEl(chartSlot);
-      clearEl(kpiStrip);
-      const res = calcBsmOption({
-        S: 100,
-        K: 100,
-        rPct: 4,
-        qPct: 0,
-        sigmaPct: this.bsmSigmaPct,
-        T: this.bsmTenor,
-      });
-      if (res.ok) {
-        const d = res.data;
-        const price = this.bsmOptionType === 'call' ? d.callPrice : d.putPrice;
-        const delta = this.bsmOptionType === 'call' ? d.callDelta : d.putDelta;
-        kpiStrip.appendChild(
-          el('span', {
-            className: 'live-kpi-chip mono',
-            text: `${this.bsmOptionType === 'call' ? 'Call' : 'Put'} ${price.toFixed(2)}`,
-          })
-        );
-        kpiStrip.appendChild(
-          el('span', { className: 'live-kpi-chip mono', text: `Δ ${delta.toFixed(3)}` })
-        );
-        kpiStrip.appendChild(
-          el('span', { className: 'live-kpi-chip mono', text: `Vega ${d.vega.toFixed(3)}` })
-        );
-        chartSlot.appendChild(
-          renderBsmPayoffSvg({
-            curve: d.curve,
-            spot: 100,
-            strike: 100,
-            optionType: this.bsmOptionType,
-            lang,
-          })
-        );
-      }
-    };
-
-    const callPutSeg = el('div', { className: 'segmented' });
-    const callBtn = el('button', {
-      className: `seg-btn${this.bsmOptionType === 'call' ? ' active' : ''}`,
-      text: 'Call',
-      attrs: { type: 'button' },
-    });
-    const putBtn = el('button', {
-      className: `seg-btn${this.bsmOptionType === 'put' ? ' active' : ''}`,
-      text: 'Put',
-      attrs: { type: 'button' },
-    });
-    callBtn.addEventListener('click', () => {
-      this.bsmOptionType = 'call';
-      callBtn.classList.add('active');
-      putBtn.classList.remove('active');
-      redraw();
-    });
-    putBtn.addEventListener('click', () => {
-      this.bsmOptionType = 'put';
-      putBtn.classList.add('active');
-      callBtn.classList.remove('active');
-      redraw();
-    });
-    callPutSeg.appendChild(callBtn);
-    callPutSeg.appendChild(putBtn);
-    controls.appendChild(callPutSeg);
-
-    const tInput = el('input', {
-      attrs: { type: 'range', min: '0', max: '2', step: '0.1', value: String(this.bsmTenor), 'aria-label': 'Tenor T (years)' },
-    });
-    tInput.addEventListener('input', () => {
-      this.bsmTenor = Number(tInput.value);
-      tValSpan.textContent = `${this.bsmTenor.toFixed(2)}Y`;
-      redraw();
-    });
-    const tLabel = el('label', { className: 'slider-label' });
-    tLabel.appendChild(document.createTextNode('T: '));
-    tLabel.appendChild(tInput);
-    tLabel.appendChild(tValSpan);
-    controls.appendChild(tLabel);
-
-    const sigInput = el('input', {
-      attrs: { type: 'range', min: '5', max: '60', step: '5', value: String(this.bsmSigmaPct), 'aria-label': 'Volatility sigma (%)' },
-    });
-    sigInput.addEventListener('input', () => {
-      this.bsmSigmaPct = Number(sigInput.value);
-      sigValSpan.textContent = `${this.bsmSigmaPct.toFixed(0)}%`;
-      redraw();
-    });
-    const sigLabel = el('label', { className: 'slider-label' });
-    sigLabel.appendChild(document.createTextNode('σ: '));
-    sigLabel.appendChild(sigInput);
-    sigLabel.appendChild(sigValSpan);
-    controls.appendChild(sigLabel);
-
-    controlsCard.appendChild(controls);
-    panel.appendChild(kpiStrip);
-    panel.appendChild(chartSlot);
-    redraw();
-    return { visualEl: panel, controlsEl: controlsCard };
   }
 }

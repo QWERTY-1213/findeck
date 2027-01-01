@@ -16,7 +16,6 @@ import {
 import {
   exportProgressJson,
   importProgressJson,
-  LEGACY_STORAGE_KEY,
   parseAndMigrateProgress,
   STORAGE_KEY,
 } from '../../src/core/progress';
@@ -67,7 +66,6 @@ describe('FinDeck Black-Box Acceptance & Integration Suite', () => {
       // Step 1: Cold start from empty storage initializes clean v2 defaults
       let state = parseAndMigrateProgress(
         storage.getItem(STORAGE_KEY),
-        storage.getItem(LEGACY_STORAGE_KEY),
         BASE_TIME
       );
       expect(state.schemaVersion).toBe(2);
@@ -192,7 +190,6 @@ describe('FinDeck Black-Box Acceptance & Integration Suite', () => {
 
       const reloadedFromAdapter = parseAndMigrateProgress(
         storage.getItem(STORAGE_KEY),
-        null,
         BASE_TIME + 6000
       );
       expect(reloadedFromAdapter).toEqual(state);
@@ -209,28 +206,48 @@ describe('FinDeck Black-Box Acceptance & Integration Suite', () => {
       }
     });
 
-    it('migrates legacy v1 data from MemoryStorageAdapter and seamlessly integrates with SM-2 & Quiz engines', () => {
-      const legacyPayload = JSON.stringify({
-        mastered: { c01: true, c10: true },
-        hard: { c02: true },
-        answers: { q01: QUIZZES[0].ans, q02: (QUIZZES[1].ans + 1) % 4 },
-        wrong: { q02: true },
+    it('recovers partial v2 data from MemoryStorageAdapter and seamlessly integrates with SM-2 & Quiz engines', () => {
+      const partialPayload = JSON.stringify({
+        lang: 'invalid-lang',
+        cards: {
+          c01: {
+            easiness: 2.5,
+            intervalDays: 6,
+            repetitions: 2,
+            lapses: 0,
+            dueAt: BASE_TIME + 6 * DAY_MS,
+            lastRatedAt: BASE_TIME,
+            status: 'mastered',
+          },
+          c02: {
+            easiness: 2.36,
+            intervalDays: 1,
+            repetitions: 1,
+            lapses: 1,
+            dueAt: BASE_TIME,
+            lastRatedAt: BASE_TIME,
+            status: 'learning',
+          },
+        },
+        quizAnswers: { q01: QUIZZES[0].ans, q02: (QUIZZES[1].ans + 1) % 4 },
+        wrongQuizIds: ['q02'],
       });
       const storage = new MemoryStorageAdapter({
-        [LEGACY_STORAGE_KEY]: legacyPayload,
+        [STORAGE_KEY]: partialPayload,
       });
 
-      const migrated = parseAndMigrateProgress(
+      const recovered = parseAndMigrateProgress(
         storage.getItem(STORAGE_KEY),
-        storage.getItem(LEGACY_STORAGE_KEY),
         BASE_TIME
       );
-      expect(migrated.cards['c01']?.status).toBe('mastered');
-      expect(migrated.cards['c02']?.status).toBe('learning');
+      expect(recovered.schemaVersion).toBe(2);
+      expect(recovered.lang).toBe('bi');
+      expect(recovered.cards['c01']?.status).toBe('mastered');
+      expect(recovered.cards['c02']?.status).toBe('learning');
 
       const queueAllDue = buildSessionQueue(
         FLASHCARDS,
-        migrated.cards,
+        recovered.cards,
         'm1',
         'due',
         BASE_TIME + 1000
@@ -242,7 +259,7 @@ describe('FinDeck Black-Box Acceptance & Integration Suite', () => {
       expect(queueAllDue).toEqual(expectedM1Due);
       expect(queueAllDue).toEqual(['c02', 'c03', 'c17']);
 
-      const analytics = computeQuizAnalytics(QUIZZES, migrated.quizAnswers);
+      const analytics = computeQuizAnalytics(QUIZZES, recovered.quizAnswers);
       expect(analytics.answered).toBe(2);
       expect(analytics.correct).toBe(1);
       expect(analytics.wrong).toBe(1);

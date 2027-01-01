@@ -50,7 +50,6 @@ export function applyAccountingTransaction(
   tx: EquationTxType,
   amount: number
 ): EquationTxResult {
-  const amt = Math.max(1, Math.round(amount));
   const noop = (errorZh: string, errorEn: string): EquationTxResult => ({
     ok: false,
     next: { ...state },
@@ -65,6 +64,14 @@ export function applyAccountingTransaction(
     errorZh,
     errorEn,
   });
+
+  if (!Number.isFinite(amount) || amount < 1) {
+    return noop(
+      '单笔业务金额必须为 ≥ 1 万的有效数值。',
+      'Transaction amount must be a finite number >= 1.'
+    );
+  }
+  const amt = Math.round(amount);
 
   if (tx === 'asset-swap') {
     if (state.cash < amt) {
@@ -187,7 +194,7 @@ export function renderAccountingEquationSvg(
   const scaleMax = Math.max(120, totalAssets, totalClaims);
 
   const w = 520;
-  const h = 186;
+  const h = 194;
   const barX = 24;
   const barW = 472;
   const barH = 38;
@@ -237,12 +244,31 @@ export function renderAccountingEquationSvg(
   );
 
   // Row 1: Assets bar (Cash + Other Assets)
-  const y1 = 44;
+  const y1 = 48;
   svg.appendChild(
     svgEl(
       'text',
-      { x: barX, y: y1 - 6, fill: 'var(--muted)', 'font-size': 11, 'font-weight': 600 },
-      pickUiText(lang, '资金占用 · 资产（借增贷减）', 'USES OF FUNDS · ASSETS (Dr + / Cr -)')
+      { x: barX, y: y1 - 6, fill: 'var(--muted)', 'font-size': 10.5, 'font-weight': 600 },
+      pickUiText(lang, '资金占用 · 资产（借增贷减）', 'ASSETS (Dr + / Cr -)')
+    )
+  );
+  svg.appendChild(
+    svgEl(
+      'text',
+      {
+        x: barX + barW,
+        y: y1 - 6,
+        'text-anchor': 'end',
+        fill: 'var(--ink-2)',
+        'font-family': 'var(--font-mono)',
+        'font-size': 10,
+        'font-weight': 600,
+      },
+      pickUiText(
+        lang,
+        `存款 ${state.cash}${fmtDelta(last?.deltaCash ?? 0)} + 存货/设备 ${state.otherAssets}${fmtDelta(last?.deltaOtherAssets ?? 0)}`,
+        `Cash ${state.cash}${fmtDelta(last?.deltaCash ?? 0)} + Other ${state.otherAssets}${fmtDelta(last?.deltaOtherAssets ?? 0)}`
+      )
     )
   );
   svg.appendChild(
@@ -321,12 +347,31 @@ export function renderAccountingEquationSvg(
   }
 
   // Row 2: Liabilities + Equity bar
-  const y2 = 114;
+  const y2 = 120;
   svg.appendChild(
     svgEl(
       'text',
-      { x: barX, y: y2 - 6, fill: 'var(--muted)', 'font-size': 11, 'font-weight': 600 },
-      pickUiText(lang, '资金来源 · 负债 + 所有者权益（贷增借减）', 'SOURCES · LIABILITIES + EQUITY (Cr + / Dr -)')
+      { x: barX, y: y2 - 6, fill: 'var(--muted)', 'font-size': 10.5, 'font-weight': 600 },
+      pickUiText(lang, '资金来源 · 负债 + 权益（贷增借减）', 'LIABILITIES + EQUITY (Cr + / Dr -)')
+    )
+  );
+  svg.appendChild(
+    svgEl(
+      'text',
+      {
+        x: barX + barW,
+        y: y2 - 6,
+        'text-anchor': 'end',
+        fill: 'var(--ink-2)',
+        'font-family': 'var(--font-mono)',
+        'font-size': 10,
+        'font-weight': 600,
+      },
+      pickUiText(
+        lang,
+        `负债 ${state.liabilities}${fmtDelta(last?.deltaLiabilities ?? 0)} + 权益 ${state.equity}${fmtDelta(last?.deltaEquity ?? 0)}`,
+        `Liab ${state.liabilities}${fmtDelta(last?.deltaLiabilities ?? 0)} + Equity ${state.equity}${fmtDelta(last?.deltaEquity ?? 0)}`
+      )
     )
   );
   svg.appendChild(
@@ -436,8 +481,18 @@ export function renderAccountingEquationSvg(
   return svg;
 }
 
+export const ACCOUNTING_SLIDER_MIN = 1;
+export const ACCOUNTING_SLIDER_MAX = 50;
+export const ACCOUNTING_DEFAULT_AMOUNT = 10;
+
 export interface AccountingEquationSessionState {
   balance: AccountingBalanceState;
+  /** Balance right before the currently live-linked transaction so slider edits stay reversible. */
+  baseBalance: AccountingBalanceState;
+  /** Currently live-linked transaction type controlled by the amount slider (null before first action). */
+  activeTx: EquationTxType | null;
+  /** True when the user dragged the slider from a fresh/reset state before explicitly clicking a tx button. */
+  isAutoPreview: boolean;
   amount: number;
   lastResult: EquationTxResult | null;
 }
@@ -445,15 +500,89 @@ export interface AccountingEquationSessionState {
 export function createAccountingEquationSession(): AccountingEquationSessionState {
   return {
     balance: { ...INITIAL_EQUATION_STATE },
-    amount: 10,
+    baseBalance: { ...INITIAL_EQUATION_STATE },
+    activeTx: null,
+    isAutoPreview: false,
+    amount: ACCOUNTING_DEFAULT_AMOUNT,
     lastResult: null,
   };
 }
 
 /**
+ * Commits a transaction button click:
+ *  - If currently in uncommitted `isAutoPreview` (user dragged slider before clicking any button),
+ *    evaluates `tx` directly against `session.baseBalance` so clicking the previewed button confirms
+ *    it without double-applying, and clicking another button switches cleanly without leaving a ghost entry.
+ *  - Otherwise commits the current balance as the new `baseBalance` and stacks `tx` on top.
+ */
+export function commitAccountingTransaction(
+  session: AccountingEquationSessionState,
+  tx: EquationTxType
+): EquationTxResult {
+  const prevBase: AccountingBalanceState = session.isAutoPreview
+    ? { ...session.baseBalance }
+    : { ...session.balance };
+  const res = applyAccountingTransaction(prevBase, tx, session.amount);
+  session.baseBalance = prevBase;
+  session.activeTx = tx;
+  session.isAutoPreview = false;
+  session.balance = res.ok ? res.next : { ...prevBase };
+  session.lastResult = res;
+  return res;
+}
+
+/**
+ * Updates the slider amount and immediately re-evaluates the live-linked transaction from
+ * `session.baseBalance`. If no transaction has been selected yet, enters uncommitted `isAutoPreview`
+ * with `'both-increase'` so dragging always moves the chart immediately without double-applying later.
+ */
+export function updateAccountingSliderAmount(
+  session: AccountingEquationSessionState,
+  rawAmount: number
+): EquationTxResult {
+  if (!Number.isFinite(rawAmount)) {
+    return applyAccountingTransaction(
+      session.baseBalance,
+      session.activeTx ?? 'both-increase',
+      rawAmount
+    );
+  }
+  session.amount = Math.max(
+    ACCOUNTING_SLIDER_MIN,
+    Math.min(ACCOUNTING_SLIDER_MAX, Math.round(rawAmount))
+  );
+  if (session.activeTx === null) {
+    session.activeTx = 'both-increase';
+    session.isAutoPreview = true;
+  }
+  const res = applyAccountingTransaction(session.baseBalance, session.activeTx, session.amount);
+  session.balance = res.ok ? res.next : { ...session.baseBalance };
+  session.lastResult = res;
+  return res;
+}
+
+export function resetAccountingEquationSession(
+  session: AccountingEquationSessionState
+): void {
+  session.balance = { ...INITIAL_EQUATION_STATE };
+  session.baseBalance = { ...INITIAL_EQUATION_STATE };
+  session.activeTx = null;
+  session.isAutoPreview = false;
+  session.amount = ACCOUNTING_DEFAULT_AMOUNT;
+  session.lastResult = null;
+}
+
+const EQUATION_ACTIONS: ReadonlyArray<{ tx: EquationTxType; zh: string; en: string }> = [
+  { tx: 'asset-swap', zh: '① 资产一增一减（购料）', en: '1. Asset Swap' },
+  { tx: 'claim-swap', zh: '② 权益一增一减（债转股）', en: '2. Debt → Equity' },
+  { tx: 'both-increase', zh: '③ 双方同增（借款）', en: '3. Both Increase' },
+  { tx: 'both-decrease', zh: '④ 双方同减（还款）', en: '4. Both Decrease' },
+];
+
+/**
  * Splits the interactive Accounting Equation into:
  *  - `visualEl`: compact live KPI strip + SVG balance bars (pinned on mobile)
- *  - `controlsEl`: amount slider + 4 transaction preset buttons + live journal feedback
+ *  - `controlsEl`: live-linked amount slider + 4 transaction buttons + live journal feedback
  * On wide desktop (>=1360px), both render stacked together in the sticky right column.
  */
 export function renderAccountingEquationParts(
@@ -481,26 +610,39 @@ export function renderAccountingEquationParts(
   visualEl.appendChild(chartSlot);
 
   const controlsEl = el('div', { className: 'diagram-controls-card acct-eq-controls-card' });
+  const liveHint = el('div', { className: 'acct-eq-live-hint' });
   const feedbackSlot = el('div', { className: 'acct-eq-feedback' });
 
   const amountLabel = el('span', {
-    className: 'mono',
+    className: 'mono acct-eq-amount-val',
     text: pickUiText(lang, `${session.amount} 万`, String(session.amount)),
   });
   const amountSlider = el('input', {
     attrs: {
       type: 'range',
-      min: '5',
-      max: '30',
-      step: '5',
+      min: String(ACCOUNTING_SLIDER_MIN),
+      max: String(ACCOUNTING_SLIDER_MAX),
+      step: '1',
       value: String(session.amount),
+      'data-acct-slider': 'amount',
       'aria-label': pickUiText(lang, '单笔业务金额（万元）', 'Transaction amount'),
     },
   }) as HTMLInputElement;
+  amountSlider.value = String(session.amount);
+
+  const btnEntries: Array<{
+    tx: EquationTxType;
+    btn: HTMLButtonElement;
+    metaEl: HTMLSpanElement;
+  }> = [];
 
   const redraw = () => {
     const st = session.balance;
     const totalA = st.cash + st.otherAssets;
+
+    amountSlider.value = String(session.amount);
+    amountLabel.textContent = pickUiText(lang, `${session.amount} 万`, String(session.amount));
+
     clearEl(kpiStrip);
     kpiStrip.appendChild(
       el('span', {
@@ -524,6 +666,65 @@ export function renderAccountingEquationParts(
     clearEl(chartSlot);
     chartSlot.appendChild(renderAccountingEquationSvg(st, session.lastResult, lang));
 
+    const activeAction = session.activeTx
+      ? EQUATION_ACTIONS.find((a) => a.tx === session.activeTx)
+      : undefined;
+    liveHint.textContent = activeAction
+      ? session.isAutoPreview
+        ? pickUiText(
+            lang,
+            `实时预览：${activeAction.zh} · 点此按钮确认入账，或点其他业务切换预览`,
+            `Live preview: ${activeAction.en} · Click it to confirm, or click another button to switch preview`
+          )
+        : pickUiText(
+            lang,
+            `当前滑块联动：${activeAction.zh} · 拖滑块实时调本笔金额，点按钮叠加下一笔`,
+            `Slider live-linked: ${activeAction.en} · Drag to adjust this entry, click any button to stack next`
+          )
+      : pickUiText(
+          lang,
+          '拖动滑块实时预览金额变动，或点击下方四类业务累加记账。',
+          'Drag the slider to preview live, or click any transaction below to stack entries.'
+        );
+
+    const nextBase = session.isAutoPreview ? session.baseBalance : st;
+    for (const entry of btnEntries) {
+      const actionMeta = EQUATION_ACTIONS.find((a) => a.tx === entry.tx)!;
+      const isActive = session.activeTx === entry.tx;
+      const isOverLimit = isActive && session.lastResult?.ok === false;
+      const canRunNext = isActive
+        ? true
+        : applyAccountingTransaction(nextBase, entry.tx, session.amount).ok;
+
+      entry.btn.classList.toggle('active', isActive);
+      entry.btn.classList.toggle('is-over-limit', isOverLimit);
+      entry.btn.classList.toggle('is-insufficient', !isActive && !canRunNext);
+      entry.btn.setAttribute('aria-pressed', String(isActive));
+
+      let statusLabel: string;
+      if (isActive) {
+        if (isOverLimit) {
+          statusLabel = pickUiText(lang, `超额 ${session.amount}万`, `Over ${session.amount}`);
+        } else if (session.isAutoPreview) {
+          statusLabel = pickUiText(lang, `预览 ${session.amount}万`, `Preview ${session.amount}`);
+        } else {
+          statusLabel = pickUiText(lang, `再记 +${session.amount}万`, `+${session.amount} again`);
+        }
+      } else if (!canRunNext) {
+        statusLabel =
+          entry.tx === 'both-increase'
+            ? pickUiText(lang, '超上限', 'Cap')
+            : pickUiText(lang, '余额不足', 'Low bal');
+      } else {
+        statusLabel = pickUiText(lang, `${session.amount}万`, String(session.amount));
+      }
+      entry.metaEl.textContent = statusLabel;
+      entry.btn.setAttribute(
+        'aria-label',
+        `${pickUiText(lang, actionMeta.zh, actionMeta.en)} (${statusLabel})`
+      );
+    }
+
     clearEl(feedbackSlot);
     if (!session.lastResult) {
       feedbackSlot.appendChild(
@@ -531,8 +732,8 @@ export function renderAccountingEquationParts(
           className: 'info-banner',
           text: pickUiText(
             lang,
-            '初始状态：银行存款 60 + 存货/设备 40 = 负债 30 + 所有者权益 70（总额 100 万）。点击四类业务按钮观察恒等式实时联动。',
-            'Initial state: Cash 60 + Other 40 = Liabilities 30 + Equity 70. Click any transaction below to watch the balance update live.'
+            '初始状态：银行存款 60 + 存货/设备 40 = 负债 30 + 所有者权益 70（总额 100 万）。拖动金额滑块或点击四类业务观察恒等式实时联动。',
+            'Initial state: Cash 60 + Other 40 = Liabilities 30 + Equity 70. Drag the slider or click any transaction below to watch the balance update live.'
           ),
         })
       );
@@ -567,8 +768,8 @@ export function renderAccountingEquationParts(
   };
 
   amountSlider.addEventListener('input', () => {
-    session.amount = Number(amountSlider.value);
-    amountLabel.textContent = pickUiText(lang, `${session.amount} 万`, String(session.amount));
+    updateAccountingSliderAmount(session, Number(amountSlider.value));
+    redraw();
   });
 
   const controls = el('div', { className: 'diagram-controls acct-eq-controls' });
@@ -586,35 +787,40 @@ export function renderAccountingEquationParts(
     attrs: { type: 'button', 'data-acct-tx': 'reset' },
   });
   resetBtn.addEventListener('click', () => {
-    session.balance = { ...INITIAL_EQUATION_STATE };
-    session.lastResult = null;
+    resetAccountingEquationSession(session);
     redraw();
   });
   controls.appendChild(resetBtn);
 
   const btnGrid = el('div', { className: 'acct-eq-btn-grid' });
-  const actions: Array<{ tx: EquationTxType; zh: string; en: string }> = [
-    { tx: 'asset-swap', zh: '① 资产一增一减（购料）', en: '1. Asset Swap' },
-    { tx: 'claim-swap', zh: '② 权益一增一减（债转股）', en: '2. Debt → Equity' },
-    { tx: 'both-increase', zh: '③ 双方同增（借款）', en: '3. Both Increase' },
-    { tx: 'both-decrease', zh: '④ 双方同减（还款）', en: '4. Both Decrease' },
-  ];
-  for (const act of actions) {
+  for (const act of EQUATION_ACTIONS) {
     const btn = el('button', {
       className: 'pill-btn acct-eq-tx-btn',
-      text: pickUiText(lang, act.zh, act.en),
-      attrs: { type: 'button', 'data-acct-tx': act.tx },
-    });
+      attrs: {
+        type: 'button',
+        'data-acct-tx': act.tx,
+        'aria-pressed': 'false',
+      },
+    }) as HTMLButtonElement;
+    btn.appendChild(
+      el('span', {
+        className: 'acct-eq-tx-label',
+        text: pickUiText(lang, act.zh, act.en),
+      })
+    );
+    const metaEl = el('span', { className: 'acct-eq-tx-meta mono' }) as HTMLSpanElement;
+    btn.appendChild(metaEl);
+
     btn.addEventListener('click', () => {
-      const res = applyAccountingTransaction(session.balance, act.tx, session.amount);
-      if (res.ok) session.balance = res.next;
-      session.lastResult = res;
+      commitAccountingTransaction(session, act.tx);
       redraw();
     });
+    btnEntries.push({ tx: act.tx, btn, metaEl });
     btnGrid.appendChild(btn);
   }
 
   controlsEl.appendChild(controls);
+  controlsEl.appendChild(liveHint);
   controlsEl.appendChild(btnGrid);
   controlsEl.appendChild(feedbackSlot);
   redraw();

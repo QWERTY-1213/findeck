@@ -1,12 +1,21 @@
 import { localizeGeneratedBoilerplate } from '../../core/catalog';
+import { resolveBilingualPair } from '../../core/i18nPack';
 import type {
   CoursePackQuizItem,
   MaterialRecord,
+  MaterialTranslationQuizItem,
   PolicyAnalysis,
   PolicyClauseItem,
 } from '../../data/materialsTypes';
 import type { LangMode } from '../../data/types';
-import { appendHighlightedText, el, pickUiText } from '../dom';
+import {
+  appendBilingualText,
+  appendHighlightedText,
+  createBiBlock,
+  el,
+  pickLangText,
+  pickUiText,
+} from '../dom';
 import type { AppStore } from '../store';
 
 export interface PolicyInteractiveState {
@@ -33,13 +42,43 @@ export function renderPolicyAnalysisPanels(options: {
   lang: LangMode;
   record: MaterialRecord;
   policy: PolicyAnalysis;
+  enPolicy?: PolicyAnalysis | null;
   store: AppStore;
   uiState: PolicyInteractiveState;
   onJumpClause: (anchor: string) => void;
   onRerender: () => void;
 }): HTMLElement[] {
-  const { lang, record, policy, store, uiState, onJumpClause, onRerender } = options;
+  const { lang, record, policy, enPolicy, store, uiState, onJumpClause, onRerender } = options;
   const sections: HTMLElement[] = [];
+
+  const enRedById = new Map((enPolicy?.redLines ?? []).map((r) => [r.id, r]));
+  const enDecById = new Map((enPolicy?.decisionRules ?? []).map((r) => [r.id, r]));
+  const enProcByStep = new Map((enPolicy?.procedures ?? []).map((p) => [p.step, p]));
+  const enCheckById = new Map((enPolicy?.checklist ?? []).map((c) => [c.id, c]));
+  const enFaqById = new Map((enPolicy?.faqs ?? []).map((f) => [f.id, f]));
+
+  const resolveField = (raw: string, explicitEn?: string | null): { primary: string; secondary?: string } => {
+    const fallbackEn =
+      explicitEn && explicitEn.trim()
+        ? explicitEn.trim()
+        : lang !== 'zh'
+          ? localizeGeneratedBoilerplate(raw, 'en')
+          : undefined;
+    const effectiveEn = fallbackEn && fallbackEn !== raw ? fallbackEn : explicitEn;
+    return resolveBilingualPair(lang, raw, effectiveEn);
+  };
+
+  const renderInlineField = (
+    container: HTMLElement,
+    raw: string,
+    explicitEn?: string | null
+  ): void => {
+    const pair = resolveField(raw, explicitEn);
+    container.appendChild(document.createTextNode(pair.primary));
+    if (pair.secondary) {
+      container.appendChild(el('span', { className: 'bilingual-secondary', text: pair.secondary }));
+    }
+  };
 
   // 1. Scope & Eligibility (#policy-scope)
   const scopeSec = el('div', {
@@ -49,36 +88,39 @@ export function renderPolicyAnalysisPanels(options: {
   scopeSec.appendChild(
     el('h4', {
       className: 'analysis-subhead',
-      text: `01 · ${pickUiText(lang, '适用对象与生效口径', 'Scope & Eligibility')}`,
+      text: `01 · ${pickLangText(lang, '适用对象与生效口径', 'Scope & Eligibility')}`,
     })
   );
   const scopeGrid = el('div', { className: 'policy-scope-grid' });
   const scopePairs = [
     {
-      label: pickUiText(lang, '适用对象', 'Audience'),
-      val: localizeGeneratedBoilerplate(policy.scope.audience, lang),
+      label: pickLangText(lang, '适用对象', 'Audience'),
+      zh: policy.scope.audience,
+      en: enPolicy?.scope.audience,
     },
     {
-      label: pickUiText(lang, '生效口径', 'Effective'),
-      val: localizeGeneratedBoilerplate(policy.scope.effectiveDate, lang),
+      label: pickLangText(lang, '生效口径', 'Effective'),
+      zh: policy.scope.effectiveDate,
+      en: enPolicy?.scope.effectiveDate,
     },
     {
-      label: pickUiText(lang, '主管口径', 'Authority'),
-      val: localizeGeneratedBoilerplate(policy.scope.issuingBody, lang),
+      label: pickLangText(lang, '主管口径', 'Authority'),
+      zh: policy.scope.issuingBody,
+      en: enPolicy?.scope.issuingBody,
     },
   ];
   for (const item of scopePairs) {
     const box = el('div', { className: 'policy-scope-cell' });
     box.appendChild(el('span', { className: 'metric-label', text: item.label }));
-    box.appendChild(el('strong', { className: 'policy-scope-val', text: item.val }));
+    const strongEl = el('strong', { className: 'policy-scope-val' });
+    renderInlineField(strongEl, item.zh, item.en);
+    box.appendChild(strongEl);
     scopeGrid.appendChild(box);
   }
   scopeSec.appendChild(scopeGrid);
   if (policy.scope.summary) {
     const summaryCallout = el('div', { className: 'callout-essence' });
-    summaryCallout.appendChild(
-      document.createTextNode(localizeGeneratedBoilerplate(policy.scope.summary, lang))
-    );
+    renderInlineField(summaryCallout, policy.scope.summary, enPolicy?.scope.summary);
     scopeSec.appendChild(summaryCallout);
   }
   sections.push(scopeSec);
@@ -92,11 +134,12 @@ export function renderPolicyAnalysisPanels(options: {
     redSec.appendChild(
       el('h4', {
         className: 'analysis-subhead',
-        text: `02 · ${pickUiText(lang, '红线禁区与必守条款', 'Red Lines & Mandatory Rules')} (${policy.redLines.length})`,
+        text: `02 · ${pickLangText(lang, '红线禁区与必守条款', 'Red Lines & Mandatory Rules')} (${policy.redLines.length})`,
       })
     );
     const grid = el('div', { className: 'redline-grid' });
     for (const rl of policy.redLines) {
+      const enRl = enRedById.get(rl.id);
       const card = el('article', {
         className: `redline-card sev-${rl.severity}`,
         attrs: { 'data-redline-id': rl.id },
@@ -111,7 +154,10 @@ export function renderPolicyAnalysisPanels(options: {
               : pickUiText(lang, '必守底线', 'MUST'),
         })
       );
-      const localizedClauseRef = localizeGeneratedBoilerplate(rl.clauseRef, lang);
+      const localizedClauseRef =
+        lang === 'en' && enRl?.clauseRef
+          ? enRl.clauseRef
+          : localizeGeneratedBoilerplate(rl.clauseRef, lang);
       if (rl.clauseAnchor) {
         const jump = el('button', {
           className: 'clause-jump-btn',
@@ -124,19 +170,21 @@ export function renderPolicyAnalysisPanels(options: {
         top.appendChild(el('span', { className: 'search-hit-meta', text: localizedClauseRef }));
       }
       card.appendChild(top);
-      card.appendChild(el('strong', { className: 'redline-title', text: rl.title }));
-      card.appendChild(el('p', { className: 'redline-detail', text: rl.detail }));
+      card.appendChild(
+        createBiBlock('strong', lang, rl.title, enRl?.title, { className: 'redline-title' })
+      );
+      card.appendChild(
+        createBiBlock('p', lang, rl.detail, enRl?.detail, { className: 'redline-detail' })
+      );
       if (rl.consequence) {
         const cons = el('div', { className: 'redline-consequence' });
         cons.appendChild(
           el('span', {
             className: 'callout-label',
-            text: pickUiText(lang, '触发后果', 'Consequence'),
+            text: pickLangText(lang, '触发后果', 'Consequence'),
           })
         );
-        cons.appendChild(
-          document.createTextNode(localizeGeneratedBoilerplate(rl.consequence, lang))
-        );
+        renderInlineField(cons, rl.consequence, enRl?.consequence);
         card.appendChild(cons);
       }
       grid.appendChild(card);
@@ -154,15 +202,28 @@ export function renderPolicyAnalysisPanels(options: {
     decSec.appendChild(
       el('h4', {
         className: 'analysis-subhead',
-        text: `03 · ${pickUiText(lang, '10 秒条件判定矩阵（If-Then）', '10-Second Eligibility Matrix (If-Then)')}`,
+        text: `03 · ${pickLangText(lang, '10 秒条件判定矩阵（If-Then）', '10-Second Eligibility Matrix (If-Then)')}`,
       })
     );
 
     const toolbar = el('div', { className: 'decision-toolbar' });
-    const scenarioForRule = (raw: string): string => localizeGeneratedBoilerplate(raw, lang);
-    // Key scenario filtering by the stable raw `r.scenario` value so boilerplate localization
-    // across ZH <-> EN toggles never invalidates an active filter, while still falling back
-    // to `scenarioIdx` when switching between separate ZH/EN built-in policy records.
+    const scenarioEnByRaw = new Map<string, string>();
+    for (const r of policy.decisionRules) {
+      const enRule = enDecById.get(r.id);
+      if (enRule?.scenario && !scenarioEnByRaw.has(r.scenario)) {
+        scenarioEnByRaw.set(r.scenario, enRule.scenario);
+      }
+    }
+    const scenarioForRule = (raw: string): string => {
+      if (lang === 'en') {
+        return scenarioEnByRaw.get(raw) ?? localizeGeneratedBoilerplate(raw, 'en');
+      }
+      if (lang === 'bi') {
+        const enSc = scenarioEnByRaw.get(raw);
+        return enSc && enSc !== raw ? `${raw} · ${enSc}` : raw;
+      }
+      return localizeGeneratedBoilerplate(raw, lang);
+    };
     const rawScenarios = Array.from(new Set(policy.decisionRules.map((r) => r.scenario)));
 
     const scenarioRow = el('div', { className: 'filter-strip decision-pills' });
@@ -241,14 +302,18 @@ export function renderPolicyAnalysisPanels(options: {
       while (rulesListWrap.firstChild) rulesListWrap.removeChild(rulesListWrap.firstChild);
       const kw = uiState.keyword.trim().toLowerCase();
       const matched = policy.decisionRules.filter((r) => {
+        const enRule = enDecById.get(r.id);
         const sc = scenarioForRule(r.scenario);
-        const refText = localizeGeneratedBoilerplate(r.clauseRef, lang);
+        const refText =
+          lang === 'en' && enRule?.clauseRef
+            ? enRule.clauseRef
+            : localizeGeneratedBoilerplate(r.clauseRef, lang);
         if (uiState.scenarioFilter !== 'all' && r.scenario !== uiState.scenarioFilter) return false;
         if (uiState.eligibilityFilter !== 'all' && r.eligibilityTag !== uiState.eligibilityFilter) {
           return false;
         }
         if (kw) {
-          const hay = `${sc} ${r.condition} ${r.outcome} ${r.exceptions ?? ''} ${refText}`.toLowerCase();
+          const hay = `${sc} ${r.condition} ${r.outcome} ${r.exceptions ?? ''} ${enRule?.condition ?? ''} ${enRule?.outcome ?? ''} ${enRule?.exceptions ?? ''} ${refText}`.toLowerCase();
           if (!hay.includes(kw)) return false;
         }
         return true;
@@ -258,7 +323,7 @@ export function renderPolicyAnalysisPanels(options: {
         rulesListWrap.appendChild(
           el('div', {
             className: 'info-banner',
-            text: pickUiText(
+            text: pickLangText(
               lang,
               '未匹配到对应判定规则，请尝试清空筛选词或切换场景。',
               'No decision rules match the current filter.'
@@ -269,6 +334,7 @@ export function renderPolicyAnalysisPanels(options: {
       }
 
       for (const rule of matched) {
+        const enRule = enDecById.get(rule.id);
         const card = el('div', {
           className: `decision-card elig-${rule.eligibilityTag}`,
           attrs: { 'data-decision-id': rule.id },
@@ -291,7 +357,10 @@ export function renderPolicyAnalysisPanels(options: {
         );
         top.appendChild(metaBadges);
 
-        const ruleClauseRef = localizeGeneratedBoilerplate(rule.clauseRef, lang);
+        const ruleClauseRef =
+          lang === 'en' && enRule?.clauseRef
+            ? enRule.clauseRef
+            : localizeGeneratedBoilerplate(rule.clauseRef, lang);
         if (rule.clauseAnchor) {
           const jBtn = el('button', {
             className: 'clause-jump-btn',
@@ -307,21 +376,30 @@ export function renderPolicyAnalysisPanels(options: {
 
         const ifRow = el('div', { className: 'decision-row' });
         ifRow.appendChild(el('span', { className: 'decision-k', text: 'IF' }));
-        ifRow.appendChild(el('span', { className: 'decision-v', text: rule.condition }));
+        ifRow.appendChild(
+          createBiBlock('span', lang, rule.condition, enRule?.condition, { className: 'decision-v' })
+        );
         card.appendChild(ifRow);
 
         const thenRow = el('div', { className: 'decision-row' });
         thenRow.appendChild(el('span', { className: 'decision-k decision-k-then', text: 'THEN' }));
-        thenRow.appendChild(el('strong', { className: 'decision-v', text: rule.outcome }));
+        thenRow.appendChild(
+          createBiBlock('strong', lang, rule.outcome, enRule?.outcome, { className: 'decision-v' })
+        );
         card.appendChild(thenRow);
 
         if (rule.exceptions) {
-          card.appendChild(
-            el('p', {
-              className: 'decision-exception',
-              text: `${pickUiText(lang, '例外 / 提示：', 'Note: ')}${rule.exceptions}`,
-            })
+          const exP = el('p', { className: 'decision-exception' });
+          const exPair = resolveField(rule.exceptions, enRule?.exceptions);
+          exP.appendChild(
+            document.createTextNode(`${pickUiText(lang, '例外 / 提示：', 'Note: ')}${exPair.primary}`)
           );
+          if (exPair.secondary) {
+            exP.appendChild(
+              el('span', { className: 'bilingual-secondary', text: `Note: ${exPair.secondary}` })
+            );
+          }
+          card.appendChild(exP);
         }
         rulesListWrap.appendChild(card);
       }
@@ -347,13 +425,15 @@ export function renderPolicyAnalysisPanels(options: {
     procSec.appendChild(
       el('h4', {
         className: 'analysis-subhead',
-        text: `04 · ${pickUiText(lang, '办事流程时间轴与材料准备清单', 'Workflow Timeline & Preparation Checklist')}`,
+        text: `04 · ${pickLangText(lang, '办事流程时间轴与材料准备清单', 'Workflow Timeline & Preparation Checklist')}`,
       })
     );
 
     if (policy.procedures.length > 0) {
       const timeline = el('ol', { className: 'timeline-list' });
-      for (const st of policy.procedures) {
+      policy.procedures.forEach((st, pIdx) => {
+        const idxMatch = enPolicy?.procedures?.[pIdx];
+        const enSt = idxMatch && idxMatch.step === st.step ? idxMatch : enProcByStep.get(st.step);
         const li = el('li', { className: 'timeline-step' });
         li.appendChild(
           el('span', {
@@ -363,16 +443,16 @@ export function renderPolicyAnalysisPanels(options: {
         );
         const body = el('div', { className: 'timeline-body' });
         const head = el('div', { className: 'redline-head' });
-        head.appendChild(
-          el('strong', {
-            className: 'timeline-title',
-            text: localizeGeneratedBoilerplate(st.title, lang),
-          })
-        );
+        const titleStrong = el('strong', { className: 'timeline-title' });
+        renderInlineField(titleStrong, st.title, enSt?.title);
+        head.appendChild(titleStrong);
         if (st.clauseAnchor) {
-          const stClauseRef = st.clauseRef
-            ? localizeGeneratedBoilerplate(st.clauseRef, lang)
-            : pickUiText(lang, '原文', 'Clause');
+          const stClauseRef =
+            lang === 'en' && enSt?.clauseRef
+              ? enSt.clauseRef
+              : st.clauseRef
+                ? localizeGeneratedBoilerplate(st.clauseRef, lang)
+                : pickUiText(lang, '原文', 'Clause');
           const jBtn = el('button', {
             className: 'clause-jump-btn',
             text: `${stClauseRef} ↗`,
@@ -384,24 +464,28 @@ export function renderPolicyAnalysisPanels(options: {
         body.appendChild(head);
 
         const meta = el('div', { className: 'material-card-badges' });
-        meta.appendChild(
-          el('span', {
-            className: 'status-pill neutral',
-            text: localizeGeneratedBoilerplate(st.actor, lang),
-          })
-        );
-        meta.appendChild(
-          el('span', {
-            className: 'status-pill warn',
-            text: localizeGeneratedBoilerplate(st.deadline, lang),
-          })
-        );
+        const actorVal =
+          lang === 'en'
+            ? (enSt?.actor ?? localizeGeneratedBoilerplate(st.actor, 'en'))
+            : lang === 'bi' && enSt?.actor && enSt.actor !== st.actor
+              ? `${st.actor} · ${enSt.actor}`
+              : localizeGeneratedBoilerplate(st.actor, lang);
+        const deadlineVal =
+          lang === 'en'
+            ? (enSt?.deadline ?? localizeGeneratedBoilerplate(st.deadline, 'en'))
+            : lang === 'bi' && enSt?.deadline && enSt.deadline !== st.deadline
+              ? `${st.deadline} · ${enSt.deadline}`
+              : localizeGeneratedBoilerplate(st.deadline, lang);
+        meta.appendChild(el('span', { className: 'status-pill neutral', text: actorVal }));
+        meta.appendChild(el('span', { className: 'status-pill warn', text: deadlineVal }));
         body.appendChild(meta);
 
-        body.appendChild(el('p', { className: 'redline-detail', text: st.action }));
+        body.appendChild(
+          createBiBlock('p', lang, st.action, enSt?.action, { className: 'redline-detail' })
+        );
         li.appendChild(body);
         timeline.appendChild(li);
-      }
+      });
       procSec.appendChild(timeline);
     }
 
@@ -414,7 +498,7 @@ export function renderPolicyAnalysisPanels(options: {
       const ckHead = el('div', { className: 'control-row' });
       ckHead.appendChild(
         el('strong', {
-          text: pickUiText(lang, '材料准备清单（本地自动保存勾选）', 'Material Checklist (Auto-Saved)'),
+          text: pickLangText(lang, '材料准备清单（本地自动保存勾选）', 'Material Checklist (Auto-Saved)'),
         })
       );
       ckHead.appendChild(
@@ -434,6 +518,7 @@ export function renderPolicyAnalysisPanels(options: {
 
       const list = el('div', { className: 'checklist-items' });
       for (const item of policy.checklist) {
+        const enItem = enCheckById.get(item.id);
         const checked = store.isChecklistItemChecked(record.id, item.id);
         const row = el('label', {
           className: `checklist-row${checked ? ' checked' : ''}`,
@@ -463,14 +548,21 @@ export function renderPolicyAnalysisPanels(options: {
           lineTop.appendChild(
             el('span', {
               className: 'search-hit-meta',
-              text: localizeGeneratedBoilerplate(item.clauseRef, lang),
+              text:
+                lang === 'en' && enItem?.clauseRef
+                  ? enItem.clauseRef
+                  : localizeGeneratedBoilerplate(item.clauseRef, lang),
             })
           );
         }
         textWrap.appendChild(lineTop);
-        textWrap.appendChild(el('span', { className: 'checklist-label', text: item.label }));
+        textWrap.appendChild(
+          createBiBlock('span', lang, item.label, enItem?.label, { className: 'checklist-label' })
+        );
         if (item.note) {
-          textWrap.appendChild(el('span', { className: 'search-hit-meta', text: item.note }));
+          textWrap.appendChild(
+            createBiBlock('span', lang, item.note, enItem?.note, { className: 'search-hit-meta' })
+          );
         }
         row.appendChild(textWrap);
         list.appendChild(row);
@@ -491,7 +583,7 @@ export function renderPolicyAnalysisPanels(options: {
     faqSec.appendChild(
       el('h4', {
         className: 'analysis-subhead',
-        text: `05 · ${pickUiText(lang, '高频误区与实操 FAQ', 'Common Traps & Practical FAQ')} (${policy.faqs.length})`,
+        text: `05 · ${pickLangText(lang, '高频误区与实操 FAQ', 'Common Traps & Practical FAQ')} (${policy.faqs.length})`,
       })
     );
 
@@ -502,6 +594,7 @@ export function renderPolicyAnalysisPanels(options: {
 
     const acc = el('div', { className: 'faq-accordion' });
     policy.faqs.forEach((fq, idx) => {
+      const enFq = enFaqById.get(fq.id);
       const isOpen = uiState.openFaqIds.has(fq.id);
       const item = el('div', { className: `faq-item${isOpen ? ' open' : ''}` });
       const trigger = el('button', {
@@ -512,12 +605,13 @@ export function renderPolicyAnalysisPanels(options: {
           'data-faq-id': fq.id,
         },
       });
-      trigger.appendChild(
-        el('span', {
-          className: 'faq-q-text',
-          text: `Q${idx + 1}. ${localizeGeneratedBoilerplate(fq.question, lang)}`,
-        })
-      );
+      const qSpan = el('span', { className: 'faq-q-text' });
+      const qPair = resolveField(fq.question, enFq?.question);
+      qSpan.appendChild(document.createTextNode(`Q${idx + 1}. ${qPair.primary}`));
+      if (qPair.secondary) {
+        qSpan.appendChild(el('span', { className: 'bilingual-secondary', text: qPair.secondary }));
+      }
+      trigger.appendChild(qSpan);
       trigger.appendChild(el('span', { className: 'mono faq-toggle-icon', text: isOpen ? '−' : '+' }));
       trigger.addEventListener('click', () => {
         if (uiState.openFaqIds.has(fq.id)) {
@@ -531,22 +625,27 @@ export function renderPolicyAnalysisPanels(options: {
 
       if (isOpen) {
         const body = el('div', { className: 'faq-body' });
-        body.appendChild(el('p', { className: 'redline-detail', text: fq.answer }));
+        body.appendChild(
+          createBiBlock('p', lang, fq.answer, enFq?.answer, { className: 'redline-detail' })
+        );
         if (fq.trapWarning) {
           const trap = el('div', { className: 'callout-pitfall' });
           trap.appendChild(
             el('span', {
               className: 'callout-label',
-              text: pickUiText(lang, '反直觉避坑', 'Counter-Intuitive Trap'),
+              text: pickLangText(lang, '反直觉避坑', 'Counter-Intuitive Trap'),
             })
           );
-          trap.appendChild(
-            document.createTextNode(localizeGeneratedBoilerplate(fq.trapWarning, lang))
-          );
+          renderInlineField(trap, fq.trapWarning, enFq?.trapWarning);
           body.appendChild(trap);
         }
         if (fq.clauseAnchor) {
-          const fqRef = fq.clauseRef ? localizeGeneratedBoilerplate(fq.clauseRef, lang) : '';
+          const fqRef =
+            lang === 'en' && enFq?.clauseRef
+              ? enFq.clauseRef
+              : fq.clauseRef
+                ? localizeGeneratedBoilerplate(fq.clauseRef, lang)
+                : '';
           const jBtn = el('button', {
             className: 'clause-jump-btn',
             text: `${pickUiText(lang, '定位原文', 'Read Clause')} ${fqRef} ↗`,
@@ -569,14 +668,16 @@ export function renderPolicyAnalysisPanels(options: {
 
 /**
  * Renders structured anchored clauses in the Original Pane for dual-pane proof & instant jump,
- * with optional in-document search highlighting (zero innerHTML).
+ * with optional in-document search highlighting (zero innerHTML) and full EN/Bilingual pairing.
  */
 export function renderPolicyClausesPane(
   lang: LangMode,
   clauses: readonly PolicyClauseItem[],
-  searchQuery = ''
+  searchQuery = '',
+  enClauses?: readonly PolicyClauseItem[] | null
 ): { element: HTMLElement; hitCount: number } {
   const q = searchQuery.trim();
+  const enById = new Map((enClauses ?? []).map((c) => [c.id, c]));
   const wrap = el('div', {
     className: 'clauses-reader',
     attrs: { id: 'policy-clauses' },
@@ -584,7 +685,7 @@ export function renderPolicyClausesPane(
   wrap.appendChild(
     el('p', {
       className: 'search-hit-meta',
-      text: pickUiText(
+      text: pickLangText(
         lang,
         `已锚定 ${clauses.length} 条核心原文条款：点击左侧任意红线、判定规则或 FAQ 中的条号即可自动滚动高亮定位。`,
         `${clauses.length} anchored clauses: click any article reference on the left to jump and highlight here.`
@@ -595,7 +696,13 @@ export function renderPolicyClausesPane(
   let hitIdx = 0;
   let lastChapter = '';
   for (const cl of clauses) {
-    const chapText = cl.chapter ? localizeGeneratedBoilerplate(cl.chapter, lang) : '';
+    const enCl = enById.get(cl.id);
+    const chapText =
+      lang === 'en' && enCl?.chapter
+        ? enCl.chapter
+        : cl.chapter
+          ? localizeGeneratedBoilerplate(cl.chapter, lang)
+          : '';
     if (chapText && chapText !== lastChapter) {
       lastChapter = chapText;
       const chapEl = el('h4', { className: 'clause-chapter-head' });
@@ -603,6 +710,14 @@ export function renderPolicyClausesPane(
         markClass: 'doc-search-hit',
         startHitIndex: hitIdx,
       });
+      if (lang === 'bi' && enCl?.chapter && enCl.chapter !== chapText) {
+        const sub = el('span', { className: 'bilingual-secondary' });
+        hitIdx = appendHighlightedText(sub, enCl.chapter, q, {
+          markClass: 'doc-search-hit',
+          startHitIndex: hitIdx,
+        });
+        chapEl.appendChild(sub);
+      }
       wrap.appendChild(chapEl);
     }
 
@@ -613,26 +728,45 @@ export function renderPolicyClausesPane(
     });
     const head = el('div', { className: 'clause-card-head' });
     const numSpan = el('span', { className: 'kp-mod-tag' });
-    hitIdx = appendHighlightedText(numSpan, cl.clauseNo, q, {
+    const numText = lang === 'en' && enCl?.clauseNo ? enCl.clauseNo : cl.clauseNo;
+    hitIdx = appendHighlightedText(numSpan, numText, q, {
       markClass: 'doc-search-hit',
       startHitIndex: hitIdx,
     });
     head.appendChild(numSpan);
     if (cl.title) {
       const titleEl = el('strong', { className: 'clause-card-title' });
-      hitIdx = appendHighlightedText(titleEl, cl.title, q, {
+      const titlePrimary = lang === 'en' && enCl?.title ? enCl.title : cl.title;
+      hitIdx = appendHighlightedText(titleEl, titlePrimary, q, {
         markClass: 'doc-search-hit',
         startHitIndex: hitIdx,
       });
+      if (lang === 'bi' && enCl?.title && enCl.title !== cl.title) {
+        const sub = el('span', { className: 'bilingual-secondary' });
+        hitIdx = appendHighlightedText(sub, enCl.title, q, {
+          markClass: 'doc-search-hit',
+          startHitIndex: hitIdx,
+        });
+        titleEl.appendChild(sub);
+      }
       head.appendChild(titleEl);
     }
     card.appendChild(head);
 
     const bodyEl = el('p', { className: 'clause-card-body' });
-    hitIdx = appendHighlightedText(bodyEl, cl.body, q, {
+    const bodyPrimary = lang === 'en' && enCl?.body ? enCl.body : cl.body;
+    hitIdx = appendHighlightedText(bodyEl, bodyPrimary, q, {
       markClass: 'doc-search-hit',
       startHitIndex: hitIdx,
     });
+    if (lang === 'bi' && enCl?.body && enCl.body !== cl.body) {
+      const sub = el('span', { className: 'bilingual-secondary' });
+      hitIdx = appendHighlightedText(sub, enCl.body, q, {
+        markClass: 'doc-search-hit',
+        startHitIndex: hitIdx,
+      });
+      bodyEl.appendChild(sub);
+    }
     card.appendChild(bodyEl);
 
     if (q && hitIdx > startHits) {
@@ -652,10 +786,11 @@ export function renderCoursePackQuizzesSection(options: {
   lang: LangMode;
   recordId: string;
   quizzes: readonly CoursePackQuizItem[];
+  enQuizzes?: readonly MaterialTranslationQuizItem[] | null;
   answersMap: Map<string, number>;
   onRerender: () => void;
 }): HTMLElement {
-  const { lang, recordId, quizzes, answersMap, onRerender } = options;
+  const { lang, recordId, quizzes, enQuizzes, answersMap, onRerender } = options;
   const sec = el('div', {
     className: 'analysis-block',
     attrs: { id: 'analysis-quizzes' },
@@ -663,7 +798,7 @@ export function renderCoursePackQuizzesSection(options: {
   sec.appendChild(
     el('h4', {
       className: 'analysis-subhead',
-      text: pickUiText(
+      text: pickLangText(
         lang,
         `随堂诊断测验（${quizzes.length} 题 · 导入课程包）`,
         `Diagnostic Quiz (${quizzes.length} items · Course Pack)`
@@ -675,16 +810,19 @@ export function renderCoursePackQuizzesSection(options: {
   const letters = ['A', 'B', 'C', 'D'];
 
   quizzes.forEach((q, qIdx) => {
+    const enQ = enQuizzes?.[qIdx];
     const key = `${recordId}::${q.id}`;
     const chosen = answersMap.get(key);
     const answered = chosen !== undefined;
 
     const card = el('div', { className: 'card' });
-    card.appendChild(
-      el('strong', {
-        text: `Q${qIdx + 1}. ${q.question}`,
-      })
-    );
+    const qHead = el('strong');
+    const qPair = resolveBilingualPair(lang, q.question, enQ?.question);
+    qHead.appendChild(document.createTextNode(`Q${qIdx + 1}. ${qPair.primary}`));
+    if (qPair.secondary) {
+      qHead.appendChild(el('span', { className: 'bilingual-secondary', text: qPair.secondary }));
+    }
+    card.appendChild(qHead);
 
     const optList = el('div', { className: 'quiz-options' });
     q.options.forEach((optText, oIdx) => {
@@ -695,9 +833,13 @@ export function renderCoursePackQuizzesSection(options: {
       }
       const btn = el('button', {
         className: cls,
-        text: `${letters[oIdx]}. ${optText}`,
         attrs: { type: 'button' },
       });
+      const oPair = resolveBilingualPair(lang, optText, enQ?.options[oIdx]);
+      btn.appendChild(document.createTextNode(`${letters[oIdx]}. ${oPair.primary}`));
+      if (oPair.secondary) {
+        btn.appendChild(el('span', { className: 'bilingual-secondary', text: oPair.secondary }));
+      }
       btn.addEventListener('click', () => {
         answersMap.set(key, oIdx);
         onRerender();
@@ -712,18 +854,28 @@ export function renderCoursePackQuizzesSection(options: {
         el('strong', {
           text:
             chosen === q.answerIndex
-              ? pickUiText(lang, '回答正确', 'Correct')
-              : pickUiText(lang, `回答有误 · 正确答案：${letters[q.answerIndex]}`, `Incorrect · Answer: ${letters[q.answerIndex]}`),
+              ? pickLangText(lang, '回答正确', 'Correct')
+              : pickLangText(lang, `回答有误 · 正确答案：${letters[q.answerIndex]}`, `Incorrect · Answer: ${letters[q.answerIndex]}`),
         })
       );
-      fb.appendChild(el('span', { text: localizeGeneratedBoilerplate(q.explanation, lang) }));
+      const expSpan = el('span');
+      appendBilingualText(
+        expSpan,
+        lang,
+        q.explanation,
+        enQ?.explanation ?? (lang !== 'zh' ? localizeGeneratedBoilerplate(q.explanation, 'en') : undefined)
+      );
+      fb.appendChild(expSpan);
       if (q.trapNote) {
-        fb.appendChild(
-          el('div', {
-            className: 'callout-pitfall',
-            text: `${pickUiText(lang, '干扰项拆解：', 'Distractor Trap: ')}${q.trapNote}`,
+        const trapDiv = el('div', { className: 'callout-pitfall' });
+        trapDiv.appendChild(
+          el('span', {
+            className: 'callout-label',
+            text: pickLangText(lang, '干扰项拆解', 'Distractor Trap'),
           })
         );
+        appendBilingualText(trapDiv, lang, q.trapNote, enQ?.trapNote);
+        fb.appendChild(trapDiv);
       }
       card.appendChild(fb);
     }

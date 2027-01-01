@@ -714,6 +714,71 @@ export function sanitizeAnalysisPayload(
     sanitized.extractionWarning = src.extractionWarning.trim().slice(0, 400);
   }
 
+  if (src.i18nEn !== undefined && src.i18nEn !== null && typeof src.i18nEn === 'object' && !Array.isArray(src.i18nEn)) {
+    const trSrc = src.i18nEn as Record<string, unknown>;
+    const trOut: Record<string, unknown> = {};
+    // Preserve positional index alignment for translated arrays (do NOT compact empty slots).
+    const safePositionalStringArray = (val: unknown, maxLen: number, itemMax: number): string[] => {
+      if (!Array.isArray(val)) return [];
+      const mapped = val
+        .slice(0, maxLen)
+        .map((x) => (typeof x === 'string' ? x.replace(/\u0000/g, '').trim().slice(0, itemMax) : ''));
+      return mapped.some(Boolean) ? mapped : [];
+    };
+    const tTitle = safeStr(trSrc.title, 180);
+    if (tTitle) trOut.title = tTitle;
+    const tSummary = safeStr(trSrc.summary, 900);
+    if (tSummary) trOut.summary = tSummary;
+    const tOutline = safePositionalStringArray(trSrc.outline, 30, 160);
+    if (tOutline.length > 0) trOut.outline = tOutline;
+    const tKeyPoints = safePositionalStringArray(trSrc.keyPoints, 16, 360);
+    if (tKeyPoints.length > 0) trOut.keyPoints = tKeyPoints;
+    const tPitfalls = safePositionalStringArray(trSrc.pitfalls, 12, 360);
+    if (tPitfalls.length > 0) trOut.pitfalls = tPitfalls;
+    const tGlossDefs = safePositionalStringArray(trSrc.glossaryDefinitions, 20, 340);
+    if (tGlossDefs.length > 0) trOut.glossaryDefinitions = tGlossDefs;
+    if (Array.isArray(trSrc.flashcardDrafts)) {
+      const fds = trSrc.flashcardDrafts
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        .slice(0, 16)
+        .map((c) => ({ q: safeStr(c.q, 300), a: safeStr(c.a, 500) }))
+        .filter((c) => c.q.length > 0 || c.a.length > 0);
+      if (fds.length > 0) trOut.flashcardDrafts = fds;
+    }
+    if (Array.isArray(trSrc.courseQuizzes)) {
+      const cqs = trSrc.courseQuizzes
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        .slice(0, 24)
+        .map((q) => {
+          const opts = Array.isArray(q.options) ? q.options.slice(0, 4).map((o) => safeStr(o, 240)) : [];
+          const question = safeStr(q.question, 360);
+          if (!question || opts.length !== 4 || opts.some((o) => !o)) return null;
+          const trapNote = safeStr(q.trapNote, 360);
+          return {
+            question,
+            options: opts,
+            explanation: safeStr(q.explanation, 600),
+            ...(trapNote ? { trapNote } : {}),
+          };
+        })
+        .filter(Boolean);
+      if (cqs.length > 0) trOut.courseQuizzes = cqs;
+    }
+    const tPolicy = sanitizePolicyPayload(trSrc.policy);
+    if (tPolicy) trOut.policy = tPolicy;
+    const tEngine = safeStr(trSrc.engine, 40);
+    if (tEngine) trOut.engine = tEngine;
+    if (typeof trSrc.generatedAt === 'number' && Number.isFinite(trSrc.generatedAt) && trSrc.generatedAt > 0) {
+      trOut.generatedAt = Math.floor(trSrc.generatedAt);
+    }
+    if (Object.keys(trOut).length > 0) {
+      const candidateWithTr = { ...sanitized, i18nEn: trOut };
+      if (utf8ByteLength(JSON.stringify(candidateWithTr)) <= MAX_ANALYSIS_BYTES) {
+        sanitized.i18nEn = trOut;
+      }
+    }
+  }
+
   if (src.coursePack !== undefined) {
     const courseRes = normalizeCoursePackDataV2(src.coursePack);
     if (!courseRes.ok) {

@@ -19,6 +19,7 @@ import {
   loadAllCourseCorpora,
   loadCourseCorpus,
 } from '../data/courses/registry';
+import { getSandboxById, getSandboxCountForCourse } from '../data/sandboxes';
 import type { CatalogSectionId } from '../data/materialsTypes';
 import type { LangMode } from '../data/types';
 import {
@@ -113,8 +114,8 @@ export class FinDeckApp {
     else if (tab === 'quiz') void import('./views/QuizView');
     else if (tab === 'tools') void import('./views/ToolsView');
     else if (tab === 'materials') {
-      void import('./views/MaterialsView');
-      void this.store.ensureFullPolicyGuideLoaded();
+      void import('./views/MaterialsView').catch(() => undefined);
+      void this.store.ensureFullPolicyGuideLoaded().catch(() => undefined);
     }
   }
 
@@ -357,7 +358,6 @@ export class FinDeckApp {
 
     const searchWrap = el('div', { className: 'global-search-bar' });
     this.searchWrapEl = searchWrap;
-    searchWrap.style.padding = '12px 14px 0';
     const inputWrap = el('div', { className: 'search-input-wrap' });
     this.searchInputEl = el('input', {
       className: 'search-input',
@@ -492,7 +492,7 @@ export class FinDeckApp {
       notes: String(course.kpIndex.length),
       cards: `${dueCount}/${course.cardIndex.length}`,
       quiz: `${quizAnswered}/${course.quizIds.length}`,
-      tools: course.hasTools ? '5' : '—',
+      tools: course.hasTools ? String(getSandboxCountForCourse(course.id)) : '—',
       materials: String(matCount),
     };
   }
@@ -615,7 +615,7 @@ export class FinDeckApp {
       text: pickUiText(lang, '数据备份', 'Backup'),
       attrs: { type: 'button', 'data-action': 'sidebar-backup' },
     });
-    backupLink.addEventListener('click', () => this.store.setTab('tools'));
+    backupLink.addEventListener('click', () => this.store.openBackupUtility());
     utilRow.appendChild(backupLink);
     utilRow.appendChild(el('span', { className: 'sidebar-util-dot', text: '·' }));
     const sampleLink = el('button', {
@@ -932,7 +932,12 @@ export class FinDeckApp {
         })
       );
       cBtn.addEventListener('click', () => {
-        const keepTab = activeTab === 'cards' || activeTab === 'quiz' ? activeTab : 'notes';
+        const keepTab =
+          activeTab === 'cards' || activeTab === 'quiz'
+            ? activeTab
+            : activeTab === 'tools' && other.hasTools
+              ? 'tools'
+              : 'notes';
         this.store.openCourse(other.id, keepTab);
       });
       nav.appendChild(cBtn);
@@ -1089,11 +1094,65 @@ export class FinDeckApp {
 
     const tabMeta = TABS.find((t) => t.key === activeTab);
     const activeCourse = this.store.getCourseMetaById(this.store.getActiveCourseId());
-    if (activeTab === 'tools' && !activeCourse.hasTools) {
+    if (activeTab === 'tools') {
+      const sbId = this.store.getUi().activeSandboxId;
+      if (!activeCourse.hasTools || sbId === 'backup') {
+        if (sbId === 'backup') {
+          const dirBtn = el('button', {
+            className: 'breadcrumb-link',
+            text: pickUiText(lang, '课程工具沙盒', 'Course Sandboxes'),
+            attrs: { type: 'button' },
+          });
+          dirBtn.addEventListener('click', () => this.store.openSandbox(null));
+          this.breadcrumbEl.appendChild(dirBtn);
+          this.breadcrumbEl.appendChild(el('span', { className: 'breadcrumb-sep', text: '/' }));
+          this.breadcrumbEl.appendChild(
+            el('span', {
+              className: 'breadcrumb-current',
+              text: pickUiText(lang, '数据备份与迁移', 'Progress Backup'),
+            })
+          );
+          return;
+        }
+        this.breadcrumbEl.appendChild(
+          el('span', {
+            className: 'breadcrumb-current',
+            text: pickUiText(lang, '课程工具沙盒', 'Course Sandboxes'),
+          })
+        );
+        return;
+      }
+      this.breadcrumbEl.appendChild(
+        el('span', {
+          className: 'breadcrumb-mid',
+          text: pickUiText(lang, activeCourse.titleZh, activeCourse.titleEn),
+        })
+      );
+      this.breadcrumbEl.appendChild(el('span', { className: 'breadcrumb-sep', text: '/' }));
+      if (sbId) {
+        const sb = getSandboxById(sbId);
+        const dirBtn = el('button', {
+          className: 'breadcrumb-link',
+          text: tabMeta ? pickUiText(lang, tabMeta.zh, tabMeta.en) : activeTab,
+          attrs: { type: 'button' },
+        });
+        dirBtn.addEventListener('click', () => this.store.openSandbox(null));
+        this.breadcrumbEl.appendChild(dirBtn);
+        if (sb) {
+          this.breadcrumbEl.appendChild(el('span', { className: 'breadcrumb-sep', text: '/' }));
+          this.breadcrumbEl.appendChild(
+            el('span', {
+              className: 'breadcrumb-current',
+              text: `${sb.code} · ${pickUiText(lang, sb.titleZh, sb.titleEn)}`,
+            })
+          );
+        }
+        return;
+      }
       this.breadcrumbEl.appendChild(
         el('span', {
           className: 'breadcrumb-current',
-          text: pickUiText(lang, '量化沙盒与数据备份', 'Quantitative Sandboxes & Backup'),
+          text: tabMeta ? pickUiText(lang, tabMeta.zh, tabMeta.en) : activeTab,
         })
       );
       return;
@@ -1434,6 +1493,7 @@ export class FinDeckApp {
       isDesktop,
       ui.activeTab,
       ui.activeCourseId,
+      ui.activeSandboxId,
       ui.hubDomainFilter,
       ui.hubGroupFilter,
       ui.selectedMaterialId,
@@ -1458,15 +1518,18 @@ export class FinDeckApp {
     const stageKey = JSON.stringify([
       ui.activeTab,
       ui.activeCourseId,
+      ui.activeSandboxId,
       ui.hubDomainFilter,
       ui.hubGroupFilter,
       ui.hubSortMode,
       ui.notesModFilter,
       ui.notesBookmarksOnly,
+      ui.notesSplitOpen,
       ui.cardsModFilter,
       ui.cardsQueueMode,
       ui.quizModFilter,
       ui.quizWrongOnly,
+      ui.quizSplitOpen,
       ui.materialsDocTypeFilter,
       ui.materialsModFilter,
       ui.materialsFormatFilter,
@@ -1493,6 +1556,9 @@ export class FinDeckApp {
     }
     if (ui.activeTab !== 'notes') {
       this.notesView?.dispose();
+    }
+    if (ui.activeTab !== 'tools') {
+      this.toolsView?.dispose();
     }
 
     if (ui.activeTab === 'hub') {

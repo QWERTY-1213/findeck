@@ -623,9 +623,15 @@ export function renderOriginalBodyContent(ctx: MaterialsViewHost,
       return;
     }
 
-    // Mode A: Structured Anchored Clauses (with in-place <mark> search!)
+    // Mode A: Structured Anchored Clauses (with in-place <mark> search + EN/Bilingual pairing!)
     if (activeView === 'clauses' && hasStructuredClauses && record.analysis.policy?.clauses) {
-      const rendered = renderPolicyClausesPane(lang, record.analysis.policy.clauses, q);
+      const enPack = ctx.getActiveTranslationPack(lang, record);
+      const rendered = renderPolicyClausesPane(
+        lang,
+        record.analysis.policy.clauses,
+        q,
+        enPack?.policy?.clauses
+      );
       host.appendChild(rendered.element);
       ctx.originalSearchHitCount = rendered.hitCount;
       updateOrigSearchControls(ctx, lang);

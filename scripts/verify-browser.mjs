@@ -936,32 +936,52 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   assert(quizCheck.ok, 'Quiz interaction & KP jump failed');
 
   await cdp.evaluate(switchTabScript('tools'));
+  const desktopSandboxDirShot = path.join(shotDir, 'desktop-sandbox-dir.png');
+  await cdp.screenshot(desktopSandboxDirShot);
   const toolsCheck = await cdp.evaluate(`
-    const bodyText = document.body.innerText || '';
-    const svgs = Array.from(document.querySelectorAll('svg')).filter((s) => {
+    const hasDirectory = Boolean(document.querySelector('[data-sandbox-directory="true"]'));
+    const hasFrmFolder = Boolean(document.querySelector('[data-sandbox-course="frm"]'));
+    const hasAcctFolder = Boolean(document.querySelector('[data-sandbox-course="acct"]'));
+    const hasMarxFolder = Boolean(document.querySelector('[data-sandbox-course="marx"]'));
+    const dirText = document.body.innerText || '';
+    const dirOverflow = document.documentElement.scrollWidth > window.innerWidth;
+
+    // Click into FRM BSM sandbox from directory tree
+    document.querySelector('[data-open-sandbox="bsm"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const bsmMounted = Boolean(document.querySelector('[data-sandbox="bsm"]'));
+    const bsmText = document.body.innerText || '';
+    const bsmSvgs = Array.from(document.querySelectorAll('svg')).filter((s) => {
       const r = s.getBoundingClientRect();
       return r.width > 120 && r.height > 60;
     });
+
     return {
       ok:
-        /Beta/i.test(bodyText) &&
-        /IRP/i.test(bodyText) &&
-        /HWM/i.test(bodyText) &&
-        /BSM/i.test(bodyText) &&
-        /Margin|保证金/i.test(bodyText) &&
-        svgs.length >= 2 &&
-        !/\\bNaN\\b|\\bInfinity\\b/.test(bodyText),
+        hasDirectory &&
+        hasFrmFolder &&
+        hasAcctFolder &&
+        !hasMarxFolder &&
+        !dirOverflow &&
+        /Beta/i.test(dirText) &&
+        /IRP/i.test(dirText) &&
+        /HWM/i.test(dirText) &&
+        /BSM/i.test(dirText) &&
+        /Margin|保证金/i.test(dirText) &&
+        bsmMounted &&
+        bsmSvgs.length >= 1 &&
+        !/\\bNaN\\b|\\bInfinity\\b/.test(bsmText),
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
     };
   `);
-  assert(toolsCheck.ok, `Tools check failed: ${JSON.stringify(toolsCheck)}`);
+  assert(toolsCheck.ok, `Tools directory & BSM check failed: ${JSON.stringify(toolsCheck)}`);
   assert(
     toolsCheck.scrollWidth <= toolsCheck.innerWidth,
     `Tools desktop overflow: ${toolsCheck.scrollWidth} > ${toolsCheck.innerWidth}`
   );
 
-  // 6b. Multi-Course Parity (Accounting + Marxism) & Figure-Beside-Data Live Sync Regression
+  // 6b. Multi-Course Parity (Accounting Sandboxes + Notes/Quiz Split Visual + Marxism)
   const multiCourseCheck = await cdp.evaluate(`
     const bsmSec = document.querySelector('[data-sandbox="bsm"]');
     const bsmCtrl = bsmSec?.querySelector('.sandbox-live-controls')?.getBoundingClientRect();
@@ -969,26 +989,102 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     const bsmSideBySide = Boolean(bsmCtrl && bsmVis && bsmVis.left >= bsmCtrl.right - 2);
     const kpiBefore = bsmSec?.querySelector('.live-kpi-strip')?.textContent || '';
     const sInput = bsmSec?.querySelector('input[type="number"]');
+    const sSlider = bsmSec?.querySelector('input[type="range"]');
     if (sInput) {
       sInput.value = '125';
       sInput.dispatchEvent(new Event('input', { bubbles: true }));
     }
     const kpiAfter = bsmSec?.querySelector('.live-kpi-strip')?.textContent || '';
+    // Verify dragging Spot S slider to 160 (above 1.5*K=150) still renders an explicit edge indicator on the SVG
+    if (sSlider) {
+      sSlider.value = '160';
+      sSlider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const bsmEdgeText = bsmSec?.querySelector('svg')?.textContent || '';
+    const bsmEdgeOk = bsmEdgeText.includes('S=160.0');
+    if (sSlider) {
+      sSlider.value = '105';
+      sSlider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
 
-    // Switch to Accounting & verify Accounting Equation interactive diagram + state persistence
-    document.querySelector('[data-course-switch="acct"]')?.click();
+    // Return to directory tree, expand Accounting, open Bank Rec & Profit Health sandboxes
+    document.querySelector('[data-action="sandbox-back-dir"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    document.querySelector('[data-sandbox-folder-toggle="acct"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    document.querySelector('[data-open-sandbox="acct-bank-rec"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const acctBankRecOk = Boolean(
+      document.querySelector('[data-sandbox="acct-bank-rec"] svg') &&
+        (document.body.innerText || '').includes('174,500')
+    );
+    document.querySelector('[data-switch-sandbox="acct-profit-health"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const acctProfitOk = Boolean(
+      document.querySelector('[data-sandbox="acct-profit-health"] svg') &&
+        !/\\bNaN\\b|\\bInfinity\\b/.test(document.body.innerText || '')
+    );
+
+    // Switch to Accounting Notes -> verify Accounting Equation & Split Visual (+ Sandbox toggle)
+    document.querySelector('[data-tab="notes"]')?.click();
     await new Promise((r) => setTimeout(r, 300));
     document.querySelector('[data-toc-mod="m2"]')?.click();
     await new Promise((r) => setTimeout(r, 200));
     const eqBefore = document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '';
+    // First drag from fresh state enters live auto-preview immediately; clicking same button confirms without double-apply
+    const eqSlider = document.querySelector('[data-acct-slider="amount"]');
+    if (eqSlider) {
+      eqSlider.value = '25';
+      eqSlider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    const eqPreviewDrag = document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '';
+    document.querySelector('[data-acct-tx="both-increase"]')?.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const eqAfterConfirm = document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '';
+    document.querySelector('[data-acct-tx="reset"]')?.click();
+    await new Promise((r) => setTimeout(r, 80));
     document.querySelector('[data-acct-tx="both-increase"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
     const eqAfter = document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '';
+    // Verify live slider drag moves the committed accounting equation chart reversibly
+    if (eqSlider) {
+      eqSlider.value = '25';
+      eqSlider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    const eqAfterDrag = document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '';
+    document.querySelector('[data-acct-tx="reset"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    const eqAfterReset = document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '';
 
-    // Switch to Marxism & verify logic figure + flashcards + quiz
+    // Toggle Notes Split Visual -> verify right sticky pane & sandbox tab
+    document.querySelector('[data-action="toggle-notes-split"]')?.click();
+    await new Promise((r) => setTimeout(r, 180));
+    const notesSplitPane = document.querySelector('[data-split-visual-pane="true"]');
+    const notesSplitOk = Boolean(notesSplitPane && document.documentElement.scrollWidth <= window.innerWidth);
+    document.querySelector('[data-action="toggle-notes-split"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+
+    // Toggle Quiz Split Visual -> verify right sticky pane
+    document.querySelector('.workbench-sidebar [data-tab="quiz"]')?.click();
+    await new Promise((r) => setTimeout(r, 200));
+    document.querySelector('[data-action="toggle-quiz-split"]')?.click();
+    await new Promise((r) => setTimeout(r, 180));
+    const quizSplitOk = Boolean(
+      document.querySelector('[data-split-visual-pane="true"]') &&
+        document.documentElement.scrollWidth <= window.innerWidth
+    );
+    document.querySelector('[data-action="toggle-quiz-split"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+
+    // Switch to Marxism & verify logic figure + no tools tab
     document.querySelector('[data-course-switch="marx"]')?.click();
     await new Promise((r) => setTimeout(r, 300));
+    document.querySelector('.workbench-sidebar [data-tab="notes"]')?.click();
+    await new Promise((r) => setTimeout(r, 200));
     const hasMarxFig = Boolean(document.querySelector('.logic-figure'));
+    const marxHasToolsTab = Boolean(document.querySelector('.workbench-sidebar [data-tab="tools"]'));
 
     // Return cleanly to FRM so downstream steps keep expected baseline
     document.querySelector('[data-course-switch="frm"]')?.click();
@@ -997,20 +1093,81 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
       ok:
         bsmSideBySide &&
         kpiBefore !== kpiAfter &&
+        bsmEdgeOk &&
+        acctBankRecOk &&
+        acctProfitOk &&
         eqBefore.includes('Assets 100') &&
+        eqPreviewDrag.includes('Assets 125') &&
+        eqAfterConfirm.includes('Assets 125') &&
         eqAfter.includes('Assets 110') &&
+        eqAfterDrag.includes('Assets 125') &&
+        eqAfterReset.includes('Assets 100') &&
+        notesSplitOk &&
+        quizSplitOk &&
         hasMarxFig &&
+        !marxHasToolsTab &&
         document.documentElement.scrollWidth <= window.innerWidth,
       bsmSideBySide,
+      bsmEdgeOk,
+      acctBankRecOk,
+      acctProfitOk,
       eqBefore,
       eqAfter,
+      eqAfterDrag,
+      eqAfterReset,
+      notesSplitOk,
+      quizSplitOk,
       hasMarxFig,
+      marxHasToolsTab,
     };
   `);
   assert(
     multiCourseCheck.ok,
     `Multi-course & figure-beside-data gate failed: ${JSON.stringify(multiCourseCheck)}`
   );
+
+  // Capture visual proof screenshots of Accounting Sandbox, Notes Split Visual/Sandbox, and Quiz Split Visual
+  await cdp.evaluate(`
+    document.querySelector('[data-course-switch="acct"]')?.click();
+    await new Promise((r) => setTimeout(r, 200));
+    document.querySelector('.workbench-sidebar [data-tab="tools"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    document.querySelector('[data-open-sandbox="acct-profit-health"]')?.click();
+    await new Promise((r) => setTimeout(r, 180));
+  `);
+  const desktopAcctSandboxShot = path.join(shotDir, 'desktop-acct-sandbox.png');
+  await cdp.screenshot(desktopAcctSandboxShot);
+
+  await cdp.evaluate(`
+    document.querySelector('.workbench-sidebar [data-tab="notes"]')?.click();
+    await new Promise((r) => setTimeout(r, 220));
+    document.querySelector('[data-toc-mod="m4"]')?.click();
+    await new Promise((r) => setTimeout(r, 180));
+    document.querySelector('[data-action="toggle-notes-split"]')?.click();
+    await new Promise((r) => setTimeout(r, 180));
+    document.querySelector('[data-notes-focus-kp="kp-acct-m4-2"]')?.click();
+    await new Promise((r) => setTimeout(r, 180));
+    document.querySelector('[data-split-mode="sandbox"]')?.click();
+    await new Promise((r) => setTimeout(r, 220));
+  `);
+  const desktopNotesSplitShot = path.join(shotDir, 'desktop-notes-split.png');
+  await cdp.screenshot(desktopNotesSplitShot);
+  await cdp.evaluate(`
+    document.querySelector('[data-action="toggle-notes-split"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    document.querySelector('.workbench-sidebar [data-tab="quiz"]')?.click();
+    await new Promise((r) => setTimeout(r, 220));
+    document.querySelector('[data-action="toggle-quiz-split"]')?.click();
+    await new Promise((r) => setTimeout(r, 220));
+  `);
+  const desktopQuizSplitShot = path.join(shotDir, 'desktop-quiz-split.png');
+  await cdp.screenshot(desktopQuizSplitShot);
+  await cdp.evaluate(`
+    document.querySelector('[data-action="toggle-quiz-split"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    document.querySelector('[data-course-switch="frm"]')?.click();
+    await new Promise((r) => setTimeout(r, 180));
+  `);
 
   // 6c. Full EN-Mode Zero-CJK DOM Regression Gate (runs after cold-entry CSS gate and before Step 7 uploads Chinese test docs)
   const enZeroCjkGate = await cdp.evaluate(`
@@ -1185,9 +1342,45 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     allLeaks.push(...collectLeaks('frm-notes'));
     stepsCompleted.push('frm-notes');
 
-    clickRequired('.workbench-sidebar [data-tab="tools"]', 'FRM tools tab');
-    await waitFor(() => Boolean(document.querySelector('[data-sandbox="bsm"]')), 'FRM tools visible');
+    clickRequired('.workbench-sidebar [data-tab="tools"]', 'FRM tools directory');
+    await waitFor(() => Boolean(document.querySelector('[data-sandbox-directory="true"]')), 'Sandbox directory visible');
+    allLeaks.push(...collectLeaks('sandbox-directory'));
+    clickRequired('[data-open-sandbox="bsm"]', 'Open FRM BSM sandbox');
+    await waitFor(() => Boolean(document.querySelector('[data-sandbox="bsm"]')), 'FRM BSM sandbox visible');
     allLeaks.push(...collectLeaks('frm-tools'));
+    clickRequired('[data-action="sandbox-back-dir"]', 'Back to sandbox directory');
+    await waitFor(() => Boolean(document.querySelector('[data-sandbox-directory="true"]')), 'Sandbox directory back');
+    clickRequired('[data-sandbox-folder-toggle="acct"]', 'Expand Accounting sandbox folder');
+    await waitFor(() => Boolean(document.querySelector('[data-open-sandbox="acct-bank-rec"]')), 'Accounting sandboxes listed');
+    clickRequired('[data-open-sandbox="acct-bank-rec"]', 'Open Accounting Bank Rec sandbox');
+    await waitFor(() => Boolean(document.querySelector('[data-sandbox="acct-bank-rec"]')), 'Accounting Bank Rec visible');
+    allLeaks.push(...collectLeaks('acct-sandbox-bank-rec'));
+    clickRequired('[data-switch-sandbox="acct-reclass"]', 'Switch to Accounting Reclass sandbox');
+    await waitFor(() => Boolean(document.querySelector('[data-sandbox="acct-reclass"]')), 'Accounting Reclass visible');
+    allLeaks.push(...collectLeaks('acct-sandbox-reclass'));
+    clickRequired('[data-switch-sandbox="acct-profit-health"]', 'Switch to Accounting Profit Health sandbox');
+    await waitFor(() => Boolean(document.querySelector('[data-sandbox="acct-profit-health"]')), 'Accounting Profit Health visible');
+    allLeaks.push(...collectLeaks('acct-sandbox-profit-health'));
+    // Also verify Notes & Quiz Split Visual (both visual and sandbox modes) in EN mode for zero CJK leaks
+    clickRequired('.workbench-sidebar [data-tab="notes"]', 'Acct notes for EN split check');
+    await waitFor(() => Boolean(document.querySelector('[data-action="toggle-notes-split"]')), 'Notes split toggle visible');
+    clickRequired('[data-toc-mod="m4"]', 'Acct M4 for bank-rec sandbox split check');
+    await waitFor(() => Boolean(document.querySelector('#kp-acct-m4-2')), 'Acct M4-2 visible');
+    clickRequired('[data-action="toggle-notes-split"]', 'Open Notes split visual');
+    await waitFor(() => Boolean(document.querySelector('[data-split-visual-pane="true"]')), 'Notes split pane visible');
+    clickRequired('[data-notes-focus-kp="kp-acct-m4-2"]', 'Focus M4-2 in Notes split');
+    await waitFor(() => Boolean(document.querySelector('[data-split-mode="sandbox"]')), 'Notes split sandbox toggle visible');
+    allLeaks.push(...collectLeaks('notes-split-visual'));
+    clickRequired('[data-split-mode="sandbox"]', 'Switch Notes split pane to sandbox');
+    await waitFor(() => Boolean(document.querySelector('[data-split-sandbox="acct-bank-rec"] svg')), 'Notes embedded sandbox SVG visible');
+    allLeaks.push(...collectLeaks('notes-split-sandbox'));
+    clickRequired('[data-action="toggle-notes-split"]', 'Close Notes split visual');
+    clickRequired('.workbench-sidebar [data-tab="quiz"]', 'Acct quiz for EN split check');
+    await waitFor(() => Boolean(document.querySelector('[data-action="toggle-quiz-split"]')), 'Quiz split toggle visible');
+    clickRequired('[data-action="toggle-quiz-split"]', 'Open Quiz split visual');
+    await waitFor(() => Boolean(document.querySelector('[data-split-visual-pane="true"]')), 'Quiz split pane visible');
+    allLeaks.push(...collectLeaks('quiz-split-visual'));
+    clickRequired('[data-action="toggle-quiz-split"]', 'Close Quiz split visual');
     stepsCompleted.push('frm-tools');
 
     // Policy 6-Panel + Upload Panel + Submissions Dialog in EN mode
@@ -2126,6 +2319,10 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     screenshots: [
       desktopHubLightShot,
       desktopTreeLightShot,
+      desktopSandboxDirShot,
+      desktopAcctSandboxShot,
+      desktopNotesSplitShot,
+      desktopQuizSplitShot,
       desktopHubDarkShot,
       desktopDenseLightShot,
       desktopDenseDarkShot,

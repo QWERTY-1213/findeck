@@ -28,7 +28,6 @@ import {
   createDefaultProgress,
   exportProgressJson,
   importProgressJson,
-  LEGACY_STORAGE_KEY,
   parseAndMigrateProgress,
   STORAGE_KEY,
 } from '../core/progress';
@@ -52,6 +51,7 @@ import {
   moduleIdFromKpId,
   parseCourseIdStrict,
 } from '../data/courses/registry';
+import { getSandboxById, type SandboxId } from '../data/sandboxes';
 import { localizeErrorMessage, pickUiText } from './dom';
 import type {
   AdminVerifyResult,
@@ -99,10 +99,13 @@ export interface UiSessionState {
   hubSortMode: HubSortMode;
   notesModFilter: ModuleId | 'all';
   notesBookmarksOnly: boolean;
+  notesSplitOpen: boolean;
   cardsModFilter: ModuleId | 'all';
   cardsQueueMode: DeckQueueMode;
   quizModFilter: ModuleId | 'all';
   quizWrongOnly: boolean;
+  quizSplitOpen: boolean;
+  activeSandboxId: SandboxId | 'backup' | null;
   searchQuery: string;
   highlightedKpId: string | null;
   materialsDocTypeFilter: DocumentType | 'all';
@@ -232,11 +235,7 @@ export class AppStore {
   ) {
     this.storage = storage;
     const rawV2 = this.storage.getItem(STORAGE_KEY);
-    const rawLegacy = rawV2 ? null : this.storage.getItem(LEGACY_STORAGE_KEY);
-    this.progress = parseAndMigrateProgress(rawV2, rawLegacy);
-    if (!rawV2 && rawLegacy) {
-      this.persist();
-    }
+    this.progress = parseAndMigrateProgress(rawV2);
     this.policyChecklist = loadPolicyChecklist(this.storage);
     const savedCourse = this.storage.getItem(ACTIVE_COURSE_STORAGE_KEY);
 
@@ -248,10 +247,13 @@ export class AppStore {
       hubSortMode: 'grouped',
       notesModFilter: 'm1',
       notesBookmarksOnly: false,
+      notesSplitOpen: false,
       cardsModFilter: 'all',
       cardsQueueMode: 'due',
       quizModFilter: 'all',
       quizWrongOnly: false,
+      quizSplitOpen: false,
+      activeSandboxId: null,
       searchQuery: '',
       highlightedKpId: null,
       materialsDocTypeFilter: 'all',
@@ -342,6 +344,26 @@ export class AppStore {
 
   async ensureFullPolicyGuideLoaded(silent = false): Promise<MaterialRecord> {
     const targetLang = this.progress.lang;
+    if (targetLang === 'bi') {
+      const existingZh = getLoadedBuiltinPolicyGuide('zh');
+      const existingEn = getLoadedBuiltinPolicyGuide('en');
+      if (existingZh && existingEn) return existingZh;
+      const [zhRes, enRes] = await Promise.allSettled([
+        existingZh ? Promise.resolve(existingZh) : loadBuiltinPolicyGuide('zh'),
+        existingEn ? Promise.resolve(existingEn) : loadBuiltinPolicyGuide('en'),
+      ]);
+      const loadedZh = zhRes.status === 'fulfilled' ? zhRes.value : existingZh;
+      const loadedEn = enRes.status === 'fulfilled' ? enRes.value : existingEn;
+      const anyProgress =
+        (Boolean(loadedZh) && !existingZh) || (Boolean(loadedEn) && !existingEn);
+      if (anyProgress && !silent && this.progress.lang === targetLang) {
+        this.mutationRevision += 1;
+        this.notify();
+      }
+      if (loadedZh) return loadedZh;
+      if (zhRes.status === 'rejected') throw zhRes.reason;
+      throw new Error('Failed to load built-in policy guide.');
+    }
     const existing = getLoadedBuiltinPolicyGuide(targetLang);
     if (existing) return existing;
     const full = await loadBuiltinPolicyGuide(targetLang);
@@ -350,6 +372,14 @@ export class AppStore {
       this.notify();
     }
     return full;
+  }
+
+  /**
+   * Returns the paired English built-in policy guide (full record when loaded,
+   * otherwise instant EN stub) so `'bi'` mode renders full bilingual policy panels with 0ms flicker.
+   */
+  getPairedPolicyGuideEn(): MaterialRecord {
+    return getLoadedBuiltinPolicyGuide('en') ?? getBuiltinPolicyGuideStub('en');
   }
 
   subscribe(listener: StoreListener): () => void {
@@ -1259,7 +1289,7 @@ export class AppStore {
     this.notify();
     void this.ensureMaterialsLoaded();
     if (id === BUILTIN_POLICY_GUIDE_ID) {
-      void this.ensureFullPolicyGuideLoaded();
+      void this.ensureFullPolicyGuideLoaded().catch(() => undefined);
     }
   }
 
@@ -1308,11 +1338,19 @@ export class AppStore {
   }
 
   setTab(tab: WorkspaceTab): void {
-    if (this.ui.activeTab === tab) return;
+    if (this.ui.activeTab === tab) {
+      if (tab === 'tools' && this.ui.activeSandboxId !== null) {
+        this.ui = { ...this.ui, activeSandboxId: null };
+        this.mutationRevision += 1;
+        this.notify();
+      }
+      return;
+    }
     this.ui = {
       ...this.ui,
       activeTab: tab,
       ...(tab === 'hub' ? { searchQuery: '' } : {}),
+      ...(tab === 'tools' ? { activeSandboxId: null } : {}),
     };
     this.mutationRevision += 1;
     this.notify();
@@ -1320,8 +1358,57 @@ export class AppStore {
       void this.ensureMaterialsLoaded();
     }
     if (tab === 'materials') {
-      void this.ensureFullPolicyGuideLoaded();
+      void this.ensureFullPolicyGuideLoaded().catch(() => undefined);
     }
+  }
+
+  openSandbox(sandboxId: SandboxId | 'backup' | null): void {
+    let nextCourseId = this.ui.activeCourseId;
+    if (sandboxId && sandboxId !== 'backup') {
+      const sb = getSandboxById(sandboxId);
+      if (!sb) {
+        return;
+      }
+      if (sb.courseId !== nextCourseId) {
+        nextCourseId = sb.courseId;
+        this.storage.setItem(ACTIVE_COURSE_STORAGE_KEY, sb.courseId);
+      }
+    }
+    const courseChanged = nextCourseId !== this.ui.activeCourseId;
+    if (
+      !courseChanged &&
+      this.ui.activeTab === 'tools' &&
+      this.ui.activeSandboxId === sandboxId
+    ) {
+      return;
+    }
+    this.ui = {
+      ...this.ui,
+      activeTab: 'tools',
+      activeCourseId: nextCourseId,
+      activeSandboxId: sandboxId,
+      searchQuery: '',
+    };
+    this.mutationRevision += 1;
+    this.notify();
+  }
+
+  openBackupUtility(): void {
+    this.openSandbox('backup');
+  }
+
+  setNotesSplitOpen(open: boolean): void {
+    if (this.ui.notesSplitOpen === open) return;
+    this.ui = { ...this.ui, notesSplitOpen: open };
+    this.mutationRevision += 1;
+    this.notify();
+  }
+
+  setQuizSplitOpen(open: boolean): void {
+    if (this.ui.quizSplitOpen === open) return;
+    this.ui = { ...this.ui, quizSplitOpen: open };
+    this.mutationRevision += 1;
+    this.notify();
   }
 
   getActiveCourseId(): AnyCourseId {
@@ -1600,13 +1687,15 @@ export class AppStore {
     const meta = this.getCourseMetaById(courseId);
     const switching = this.ui.activeCourseId !== courseId;
     const nextTab = tab === 'tools' && !meta.hasTools ? 'notes' : tab;
-    if (!switching && this.ui.activeTab === nextTab) return;
+    const resetSandbox = nextTab === 'tools' && this.ui.activeSandboxId !== null;
+    if (!switching && this.ui.activeTab === nextTab && !resetSandbox) return;
     const firstMod = meta.modules[0]?.id ?? 'm1';
     this.ui = {
       ...this.ui,
       activeCourseId: courseId,
       activeTab: nextTab,
       searchQuery: '',
+      ...(nextTab === 'tools' || switching ? { activeSandboxId: null } : {}),
       ...(switching
         ? {
             notesModFilter: firstMod,
@@ -1668,9 +1757,14 @@ export class AppStore {
     this.applyThemeToDocument();
     this.persist();
     this.notify();
+    const needsPolicyLoad =
+      lang === 'bi'
+        ? !getLoadedBuiltinPolicyGuide('zh') || !getLoadedBuiltinPolicyGuide('en')
+        : !getLoadedBuiltinPolicyGuide(lang);
     if (
-      !getLoadedBuiltinPolicyGuide(lang) &&
-      (Boolean(getLoadedBuiltinPolicyGuide(lang === 'en' ? 'zh' : 'en')) ||
+      needsPolicyLoad &&
+      (Boolean(getLoadedBuiltinPolicyGuide('zh')) ||
+        Boolean(getLoadedBuiltinPolicyGuide('en')) ||
         (this.ui.activeTab === 'materials' &&
           (!this.ui.selectedMaterialId || this.ui.selectedMaterialId === BUILTIN_POLICY_GUIDE_ID)))
     ) {

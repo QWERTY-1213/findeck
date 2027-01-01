@@ -6,13 +6,8 @@ import {
   type ThemeMode,
   type UserProgressState,
 } from '../data/types';
-import { DAY_MS } from './sm2';
 
 export const STORAGE_KEY = 'findeck_progress_v2';
-export const LEGACY_STORAGE_KEY = 'frm_bilingual_demo_v1';
-
-const VALID_CARD_ID_RE = /^c(0[1-9]|1[0-9]|2[0-4])$/;
-const VALID_QUIZ_ID_RE = /^q(0[1-9]|1[0-9]|2[0-4])$/;
 
 function isValidLang(value: unknown): value is LangMode {
   return value === 'zh' || value === 'bi' || value === 'en';
@@ -141,89 +136,6 @@ function validateStrictV2(parsed: unknown): { ok: true; state: UserProgressState
   };
 }
 
-function migrateLegacyV1(legacyRaw: string, now: number): UserProgressState | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(legacyRaw);
-  } catch {
-    return null;
-  }
-  if (!isPlainObject(parsed)) {
-    return null;
-  }
-  const hasRecognizedV1Field =
-    isPlainObject(parsed.mastered) ||
-    isPlainObject(parsed.hard) ||
-    isPlainObject(parsed.answers) ||
-    isPlainObject(parsed.wrong);
-  if (!hasRecognizedV1Field) {
-    return null;
-  }
-
-  const mastered = isPlainObject(parsed.mastered) ? parsed.mastered : {};
-  const hard = isPlainObject(parsed.hard) ? parsed.hard : {};
-  const answers = isPlainObject(parsed.answers) ? parsed.answers : {};
-  const wrong = isPlainObject(parsed.wrong) ? parsed.wrong : {};
-
-  const cards: Record<string, SM2CardState> = {};
-  const candidateCardIds = new Set<string>([
-    ...Object.keys(mastered),
-    ...Object.keys(hard),
-  ]);
-
-  for (const id of candidateCardIds) {
-    if (!VALID_CARD_ID_RE.test(id)) continue;
-    if (mastered[id] === true) {
-      cards[id] = {
-        easiness: 2.5,
-        intervalDays: 6,
-        repetitions: 2,
-        lapses: 0,
-        dueAt: now + 6 * DAY_MS,
-        lastRatedAt: now,
-        status: 'mastered',
-      };
-    } else if (hard[id] === true) {
-      cards[id] = {
-        easiness: 2.36,
-        intervalDays: 1,
-        repetitions: 1,
-        lapses: 1,
-        dueAt: now,
-        lastRatedAt: now,
-        status: 'learning',
-      };
-    }
-  }
-
-  const quizAnswers: Record<string, number> = {};
-  for (const [qid, ans] of Object.entries(answers)) {
-    if (!VALID_QUIZ_ID_RE.test(qid)) continue;
-    if (typeof ans === 'number' && Number.isInteger(ans) && ans >= 0 && ans <= 3) {
-      quizAnswers[qid] = ans;
-    }
-  }
-
-  const wrongSet = new Set<string>();
-  for (const [qid, isWrong] of Object.entries(wrong)) {
-    if (!VALID_QUIZ_ID_RE.test(qid)) continue;
-    if (isWrong === true) {
-      wrongSet.add(qid);
-    }
-  }
-
-  return {
-    schemaVersion: 2,
-    lang: 'bi',
-    theme: 'light',
-    cards,
-    quizAnswers,
-    wrongQuizIds: Array.from(wrongSet),
-    bookmarkedKpIds: [],
-    updatedAt: now,
-  };
-}
-
 function recoverPartialV2Progress(
   parsed: Record<string, unknown>,
   now: number
@@ -308,7 +220,6 @@ function recoverPartialV2Progress(
 
 export function parseAndMigrateProgress(
   raw: string | null,
-  legacyRaw?: string | null,
   now: number = Date.now()
 ): UserProgressState {
   if (raw !== null && raw.trim() !== '') {
@@ -327,14 +238,7 @@ export function parseAndMigrateProgress(
         }
       }
     } catch {
-      // Malformed JSON falls through to valid legacy v1 migration if present, else safe 'zh' default
-    }
-  }
-
-  if (legacyRaw !== undefined && legacyRaw !== null && legacyRaw.trim() !== '') {
-    const migrated = migrateLegacyV1(legacyRaw, now);
-    if (migrated) {
-      return migrated;
+      // Malformed JSON falls through to safe 'zh' default
     }
   }
 

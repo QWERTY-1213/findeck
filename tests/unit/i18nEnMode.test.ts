@@ -65,7 +65,16 @@ describe('EN-Mode Localization Parity & Zero-CJK Leak Guardrails', () => {
     const stubEnP = BUILTIN_POLICY_GUIDE_STUB_EN.analysis.policy!;
 
     expect(enP.clauses?.map((c) => c.id)).toEqual(zhP.clauses?.map((c) => c.id));
-    expect(stubEnP.clauses?.map((c) => c.id)).toEqual(zhP.clauses?.map((c) => c.id));
+    // Slim policy stubs defer heavy clause arrays until lazy load while keeping outline anchors 100% aligned
+    expect(BUILTIN_POLICY_GUIDE_STUB_EN.rawTextLoaded).toBe(false);
+    expect(stubEnP.clauses).toEqual([]);
+    expect(BUILTIN_POLICY_GUIDE_STUB_EN.analysis.outline.map((o) => o.anchor)).toEqual(
+      BUILTIN_POLICY_GUIDE_STUB.analysis.outline.map((o) => o.anchor)
+    );
+    const fullClauseIdSet = new Set((zhP.clauses ?? []).map((c) => c.id));
+    for (const item of BUILTIN_POLICY_GUIDE_STUB_EN.analysis.outline) {
+      expect(fullClauseIdSet.has(item.anchor)).toBe(true);
+    }
     expect(enP.redLines.map((r) => r.id)).toEqual(zhP.redLines.map((r) => r.id));
     expect(enP.decisionRules.map((d) => d.id)).toEqual(zhP.decisionRules.map((d) => d.id));
     expect(enP.procedures.map((p) => p.step)).toEqual(zhP.procedures.map((p) => p.step));

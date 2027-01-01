@@ -14,8 +14,13 @@ import {
 import { BUILTIN_POLICY_GUIDE } from '../../src/data/builtinPolicyGuide';
 import {
   applyAccountingTransaction,
+  commitAccountingTransaction,
+  createAccountingEquationSession,
   INITIAL_EQUATION_STATE,
+  resetAccountingEquationSession,
+  updateAccountingSliderAmount,
 } from '../../src/ui/accountingEquation';
+import { computeSliderBounds } from '../../src/ui/sandboxWidgets';
 import { AppStore } from '../../src/ui/store';
 import type { StorageAdapter } from '../../src/data/types';
 
@@ -189,11 +194,142 @@ describe('Multi-Course Built-in Registry & Course Corpora (FRM + Acct + Marx)', 
     expect(state.cash + state.otherAssets).toBe(95);
     assertBalanced();
 
-    // Over-repayment guard rejects cleanly without mutating balance
+    // Over-repayment guard & NaN/zero guard reject cleanly without mutating balance
     const over = applyAccountingTransaction(state, 'both-decrease', 999);
     expect(over.ok).toBe(false);
     expect(over.next).toEqual(state);
-    expect(getCourseMeta('acct').hasTools).toBe(false);
+    const nanTx = applyAccountingTransaction(state, 'asset-swap', Number.NaN);
+    expect(nanTx.ok).toBe(false);
+    expect(nanTx.next).toEqual(state);
+    expect(getCourseMeta('acct').hasTools).toBe(true);
+    expect(getCourseMeta('marx').hasTools).toBe(false);
+  });
+
+  it('live-links the accounting equation slider reversibly without auto-preview double-apply or runaway compounding', () => {
+    const CJK_RE =
+      /[\p{Script=Han}\u3000-\u303f\ufe30-\ufe4f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]/u;
+    const session = createAccountingEquationSession();
+    expect(session.activeTx).toBeNull();
+    expect(session.isAutoPreview).toBe(false);
+    expect(session.balance).toEqual(INITIAL_EQUATION_STATE);
+
+    // 0. Non-finite slider input is rejected without activating auto-preview or mutating state
+    const badDrag = updateAccountingSliderAmount(session, Number.NaN);
+    expect(badDrag.ok).toBe(false);
+    expect(session.activeTx).toBeNull();
+    expect(session.isAutoPreview).toBe(false);
+    expect(session.balance).toEqual(INITIAL_EQUATION_STATE);
+
+    // 1. Dragging slider from fresh state enters uncommitted auto-preview on both-increase
+    const drag1 = updateAccountingSliderAmount(session, 25);
+    expect(drag1.ok).toBe(true);
+    expect(session.activeTx).toBe('both-increase');
+    expect(session.isAutoPreview).toBe(true);
+    expect(session.balance).toEqual({ cash: 85, otherAssets: 40, liabilities: 55, equity: 70 });
+
+    // 2. Clicking the SAME auto-previewed button confirms it WITHOUT double-applying (+25 stays 125, not 150)
+    const confirmSame = commitAccountingTransaction(session, 'both-increase');
+    expect(confirmSame.ok).toBe(true);
+    expect(session.isAutoPreview).toBe(false);
+    expect(session.balance).toEqual({ cash: 85, otherAssets: 40, liabilities: 55, equity: 70 });
+
+    // 3. Dragging slider back down adjusts the SAME transaction from baseBalance (zero runaway compounding)
+    const drag2 = updateAccountingSliderAmount(session, 15);
+    expect(drag2.ok).toBe(true);
+    expect(session.balance).toEqual({ cash: 75, otherAssets: 40, liabilities: 45, equity: 70 });
+
+    // 4. Clicking another button after confirmation commits current balance as new base and stacks next entry
+    const swap = commitAccountingTransaction(session, 'asset-swap');
+    expect(swap.ok).toBe(true);
+    expect(session.baseBalance).toEqual({ cash: 75, otherAssets: 40, liabilities: 45, equity: 70 });
+    expect(session.balance).toEqual({ cash: 60, otherAssets: 55, liabilities: 45, equity: 70 });
+    expect(session.activeTx).toBe('asset-swap');
+
+    // 5. Fresh state -> drag to 20 -> click DIFFERENT button (asset-swap) replaces preview cleanly (no ghost loan!)
+    resetAccountingEquationSession(session);
+    updateAccountingSliderAmount(session, 20);
+    expect(session.isAutoPreview).toBe(true);
+    expect(session.balance.cash + session.balance.otherAssets).toBe(120);
+    const switchPreview = commitAccountingTransaction(session, 'asset-swap');
+    expect(switchPreview.ok).toBe(true);
+    expect(session.isAutoPreview).toBe(false);
+    expect(session.balance).toEqual({ cash: 40, otherAssets: 60, liabilities: 30, equity: 70 });
+
+    // 5b. Auto-preview -> click insufficient-balance tx (claim-swap at 40 > initial liab 30) -> reverts preview cleanly, then drag down recovers!
+    resetAccountingEquationSession(session);
+    updateAccountingSliderAmount(session, 40);
+    expect(session.isAutoPreview).toBe(true);
+    expect(session.balance.cash + session.balance.otherAssets).toBe(140);
+    const failFromPreview = commitAccountingTransaction(session, 'claim-swap');
+    expect(failFromPreview.ok).toBe(false);
+    expect(session.isAutoPreview).toBe(false);
+    expect(session.activeTx).toBe('claim-swap');
+    expect(session.balance).toEqual(INITIAL_EQUATION_STATE);
+    const recoverFromPreviewFail = updateAccountingSliderAmount(session, 25);
+    expect(recoverFromPreviewFail.ok).toBe(true);
+    expect(session.balance).toEqual({ cash: 60, otherAssets: 40, liabilities: 5, equity: 95 });
+
+    // 6. Low cash (10) -> click asset-swap at 20 (fails) -> click self again (stays consistent) -> drag down to 10 (auto-recovers!)
+    session.balance = { cash: 10, otherAssets: 140, liabilities: 10, equity: 140 };
+    session.baseBalance = { cash: 10, otherAssets: 140, liabilities: 10, equity: 140 };
+    session.amount = 20;
+    const blocked = commitAccountingTransaction(session, 'asset-swap');
+    expect(blocked.ok).toBe(false);
+    expect(blocked.errorEn).not.toMatch(CJK_RE);
+    expect(session.balance).toEqual({ cash: 10, otherAssets: 140, liabilities: 10, equity: 140 });
+    expect(session.activeTx).toBe('asset-swap');
+
+    // Clicking another valid tx (both-increase) right after a failed tx succeeds cleanly from current balance
+    const borrowAfterFail = commitAccountingTransaction(session, 'both-increase');
+    expect(borrowAfterFail.ok).toBe(true);
+    expect(borrowAfterFail.entryEn).not.toMatch(CJK_RE);
+    expect(borrowAfterFail.summaryEn).not.toMatch(CJK_RE);
+    expect(session.balance).toEqual({ cash: 30, otherAssets: 140, liabilities: 30, equity: 140 });
+
+    // Re-test failed asset-swap -> drag down -> auto-recovers -> drag above base -> reverts to baseBalance
+    session.balance = { cash: 10, otherAssets: 140, liabilities: 10, equity: 140 };
+    session.amount = 20;
+    commitAccountingTransaction(session, 'asset-swap');
+    const recovered = updateAccountingSliderAmount(session, 10);
+    expect(recovered.ok).toBe(true);
+    expect(session.balance).toEqual({ cash: 0, otherAssets: 150, liabilities: 10, equity: 140 });
+
+    const overDrag = updateAccountingSliderAmount(session, 25);
+    expect(overDrag.ok).toBe(false);
+    expect(session.balance).toEqual({ cash: 10, otherAssets: 140, liabilities: 10, equity: 140 });
+
+    // 7. Reset restores initial 100=30+70, default amount 10, and clears activeTx & isAutoPreview
+    resetAccountingEquationSession(session);
+    expect(session.balance).toEqual(INITIAL_EQUATION_STATE);
+    expect(session.baseBalance).toEqual(INITIAL_EQUATION_STATE);
+    expect(session.activeTx).toBeNull();
+    expect(session.isAutoPreview).toBe(false);
+    expect(session.amount).toBe(10);
+    expect(session.lastResult).toBeNull();
+  });
+
+  it('computes safe step-aligned slider bounds without empty-string zeroing or runaway expansion', () => {
+    const bsmSpot = { min: 50, max: 160, step: 1 };
+    // Empty string must NOT treat Number('') === 0 as min=0
+    expect(computeSliderBounds('', bsmSpot)).toEqual({ min: 50, max: 160, syncValue: null });
+    // Negative / zero invalid for positive-only slider
+    expect(computeSliderBounds('0', bsmSpot)).toEqual({ min: 50, max: 160, syncValue: null });
+    expect(computeSliderBounds('-50', bsmSpot)).toEqual({ min: 50, max: 160, syncValue: null });
+    // Extreme huge input capped (ignored for slider range expansion)
+    expect(computeSliderBounds('1e20', bsmSpot)).toEqual({ min: 50, max: 160, syncValue: null });
+    // Reasonable out-of-range value expands cleanly and shrinks back when returned inside range
+    expect(computeSliderBounds('200', bsmSpot)).toEqual({ min: 50, max: 200, syncValue: 200 });
+    expect(computeSliderBounds('105', bsmSpot)).toEqual({ min: 50, max: 160, syncValue: 105 });
+    // Step-lattice preservation for fractional step specs (including IEEE-754 exact multiple 3.1)
+    const tenorSpec = { min: 0, max: 3, step: 0.05 };
+    expect(computeSliderBounds('0', tenorSpec)).toEqual({ min: 0, max: 3, syncValue: 0 });
+    expect(computeSliderBounds('3.1', tenorSpec)).toEqual({ min: 0, max: 3.1, syncValue: 3.1 });
+    expect(computeSliderBounds('3.12', tenorSpec)).toEqual({ min: 0, max: 3.15, syncValue: 3.12 });
+    const shiftedSpec = { min: 0.03, max: 1.03, step: 0.05 };
+    expect(computeSliderBounds('0.02', shiftedSpec)).toEqual({ min: 0.03, max: 1.03, syncValue: null });
+    expect(computeSliderBounds('1.06', shiftedSpec)).toEqual({ min: 0.03, max: 1.08, syncValue: 1.06 });
+    const shiftedPositive = { min: 0.08, max: 1.08, step: 0.05 };
+    expect(computeSliderBounds('0.06', shiftedPositive)).toEqual({ min: 0.03, max: 1.08, syncValue: 0.06 });
   });
 
   it('round-trips strict V2 progress export/import across all 3 courses and normalizes EN catalog groups', async () => {

@@ -9,8 +9,11 @@ import {
   type CoursePackQuizItem,
   type DocumentType,
   type MaterialAnalysis,
+  type MaterialFlashcardDraft,
   type MaterialHeading,
   type MaterialModuleTag,
+  type MaterialTranslationPack,
+  type MaterialTranslationQuizItem,
   type MaterialVisibility,
   type PolicyAnalysis,
   type PolicyChecklistItem,
@@ -782,6 +785,91 @@ export function normalizeCourseQuizzes(raw: unknown): CoursePackQuizItem[] {
   return out;
 }
 
+export function normalizeMaterialTranslationPack(
+  raw: unknown
+): MaterialTranslationPack | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const strArr = (v: unknown, max: number, itemMax: number): string[] | undefined => {
+    if (!Array.isArray(v)) return undefined;
+    const list = v.map((s) => safeStr(s, itemMax)).slice(0, max);
+    return list.some(Boolean) ? list : undefined;
+  };
+  const title = safeStr(raw.title, 180) || undefined;
+  const summary = safeStr(raw.summary, 900) || undefined;
+  const outline = strArr(raw.outline, 30, 160);
+  const keyPoints = strArr(raw.keyPoints, 16, 360);
+  const pitfalls = strArr(raw.pitfalls, 12, 360);
+  const glossaryDefinitions = strArr(raw.glossaryDefinitions, 20, 340);
+
+  let flashcardDrafts: MaterialFlashcardDraft[] | undefined;
+  if (Array.isArray(raw.flashcardDrafts)) {
+    const list = raw.flashcardDrafts
+      .filter(isPlainObject)
+      .slice(0, 16)
+      .map((c) => ({ q: safeStr(c.q, 300), a: safeStr(c.a, 500) }))
+      .filter((c) => c.q.length > 0 || c.a.length > 0);
+    if (list.length > 0) flashcardDrafts = list;
+  }
+
+  let courseQuizzes: MaterialTranslationQuizItem[] | undefined;
+  if (Array.isArray(raw.courseQuizzes)) {
+    const list: MaterialTranslationQuizItem[] = [];
+    for (let i = 0; i < raw.courseQuizzes.length && list.length < 24; i += 1) {
+      const q = raw.courseQuizzes[i];
+      if (!isPlainObject(q)) continue;
+      const question = safeStr(q.question, 360);
+      const opts = Array.isArray(q.options)
+        ? q.options.slice(0, 4).map((o) => safeStr(o, 240))
+        : [];
+      const explanation = safeStr(q.explanation, 600);
+      if (!question || opts.length !== 4 || opts.some((o) => !o)) continue;
+      const trapNote = safeStr(q.trapNote, 360) || undefined;
+      list.push({
+        question,
+        options: [opts[0], opts[1], opts[2], opts[3]],
+        explanation,
+        ...(trapNote ? { trapNote } : {}),
+      });
+    }
+    if (list.length > 0) courseQuizzes = list;
+  }
+
+  const policy = normalizePolicyAnalysis(raw.policy);
+  const engine = safeStr(raw.engine, 40) || undefined;
+  const generatedAt =
+    typeof raw.generatedAt === 'number' && Number.isFinite(raw.generatedAt) && raw.generatedAt > 0
+      ? Math.floor(raw.generatedAt)
+      : undefined;
+
+  if (
+    !title &&
+    !summary &&
+    !outline &&
+    !keyPoints &&
+    !pitfalls &&
+    !glossaryDefinitions &&
+    !flashcardDrafts &&
+    !courseQuizzes &&
+    !policy
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(title ? { title } : {}),
+    ...(summary ? { summary } : {}),
+    ...(outline ? { outline } : {}),
+    ...(keyPoints ? { keyPoints } : {}),
+    ...(pitfalls ? { pitfalls } : {}),
+    ...(glossaryDefinitions ? { glossaryDefinitions } : {}),
+    ...(flashcardDrafts ? { flashcardDrafts } : {}),
+    ...(courseQuizzes ? { courseQuizzes } : {}),
+    ...(policy ? { policy } : {}),
+    ...(engine ? { engine } : {}),
+    ...(generatedAt ? { generatedAt } : {}),
+  };
+}
+
 /**
  * Validate and hydrate a FinDeck Agent Document Pack (`.findeck.json`, schema `findeck-pack/v1`).
  * Blocks prototype pollution, enforces strict payload caps, and generates clean clause Markdown if rawText is omitted.
@@ -944,6 +1032,8 @@ export function parseFinDeckPackJson(
       ? Math.min(1, Math.round(((Math.min(zhChars, enWords) * 2) / wordCount) * 100) / 100)
       : 0;
 
+  const i18nEn = normalizeMaterialTranslationPack(parsed.i18nEn);
+
   const analysis: MaterialAnalysis = {
     docType: docTypeRaw,
     catalogSection,
@@ -964,6 +1054,7 @@ export function parseFinDeckPackJson(
     flashcardDrafts,
     policy,
     courseQuizzes: courseQuizzes.length > 0 ? courseQuizzes : undefined,
+    ...(i18nEn ? { i18nEn } : {}),
     aiEnhanced: true,
   };
 

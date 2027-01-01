@@ -105,10 +105,10 @@ export const COURSES: readonly CourseMeta[] = [
     kpIndex: ACCT_KP_INDEX,
     cardIndex: ACCT_CARD_INDEX,
     quizIds: ACCT_QUIZ_IDS,
-    hasTools: false,
+    hasTools: true,
     bilingual: true,
     searchText:
-      '会计学原理 会计学 基础会计 会计恒等式 借贷记账 复式记账 会计分录 财务报表 资产负债表 利润表 期末 Principles of Accounting SM-2 闪卡 记忆卡',
+      '会计学原理 会计学 基础会计 会计恒等式 借贷记账 复式记账 会计分录 财务报表 资产负债表 利润表 期末 量化沙盒 工具沙盒 银行存款余额调节表 往来重分类 偿债能力 盈利质量 Principles of Accounting SM-2 闪卡 记忆卡 Bank Reconciliation Reclassification Solvency',
   },
   {
     id: 'marx',

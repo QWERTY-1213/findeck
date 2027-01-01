@@ -218,6 +218,32 @@ export interface FinDeckCoursePackV2 {
   quizzes: QuizQuestion[];
 }
 
+export interface MaterialTranslationQuizItem {
+  question: string;
+  options: [string, string, string, string];
+  explanation: string;
+  trapNote?: string;
+}
+
+/**
+ * Pre-baked or on-device generated English translation layer for a MaterialRecord.
+ * Stored inside `.findeck.json` (`analysis.i18nEn`) so any device (including iOS Safari / WeChat)
+ * renders instant 0ms EN & Bilingual views with zero runtime model downloads.
+ */
+export interface MaterialTranslationPack {
+  title?: string;
+  summary?: string;
+  outline?: string[];
+  keyPoints?: string[];
+  pitfalls?: string[];
+  glossaryDefinitions?: string[];
+  flashcardDrafts?: MaterialFlashcardDraft[];
+  courseQuizzes?: MaterialTranslationQuizItem[];
+  policy?: PolicyAnalysis;
+  engine?: string;
+  generatedAt?: number;
+}
+
 export interface MaterialAnalysis {
   docType: DocumentType;
   catalogSection?: CatalogSectionId;
@@ -240,6 +266,8 @@ export interface MaterialAnalysis {
   courseQuizzes?: CoursePackQuizItem[];
   coursePack?: CoursePackDataV2;
   pptxMeta?: PptxDeckMeta;
+  /** Optional pre-baked English translation pack for instant EN / Bilingual rendering. */
+  i18nEn?: MaterialTranslationPack;
   aiEnhanced?: boolean;
   extractionWarning?: string;
 }
@@ -263,6 +291,7 @@ export interface FinDeckDocumentPackV1 {
   flashcardDrafts?: MaterialFlashcardDraft[];
   courseQuizzes?: CoursePackQuizItem[];
   policy?: PolicyAnalysis;
+  i18nEn?: MaterialTranslationPack;
   rawText?: string;
 }
 

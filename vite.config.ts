@@ -76,7 +76,6 @@ function findeckOfflineSwPlugin(): Plugin {
       const entryScriptUrl =
         assetFiles.find((u) => /^\.\/assets\/index-[^/]+\.js$/.test(u)) || '';
       const entryScriptBasename = entryScriptUrl ? path.basename(entryScriptUrl) : '';
-      const lazyAssetUrls = assetFiles.filter((u) => u !== entryScriptUrl);
       const coreUrls = entryScriptUrl
         ? ['./', './index.html', entryScriptUrl]
         : ['./', './index.html'];
@@ -93,7 +92,6 @@ function findeckOfflineSwPlugin(): Plugin {
 const BUILD_HASH = ${JSON.stringify(versionHash)};
 const CORE_URLS = ${JSON.stringify(coreUrls)};
 const ALL_ASSET_URLS = ${JSON.stringify(assetFiles)};
-const LAZY_ASSET_URLS = ${JSON.stringify(lazyAssetUrls)};
 const ALLOWED_ASSETS = new Set(ALL_ASSET_URLS);
 const ENTRY_SCRIPT_BASENAME = ${JSON.stringify(entryScriptBasename)};
 
@@ -126,26 +124,11 @@ async function safeFetchAndCache(cache, url, expectHtml) {
   await cache.put(url, resp);
 }
 
-async function precacheBounded(cache, urls, concurrency) {
-  let idx = 0;
-  const worker = async () => {
-    while (idx < urls.length) {
-      const u = urls[idx++];
-      try {
-        const hit = await cache.match(u);
-        if (!hit) await safeFetchAndCache(cache, u, false);
-      } catch {
-        // Best-effort for optional lazy chunks; core shell + entry JS already verified in install
-      }
-    }
-  };
-  const n = Math.min(concurrency, urls.length);
-  await Promise.all(Array.from({ length: n }, () => worker()));
-}
-
 // Install atomically caches canonical shell + critical entry JS.
 // Intentionally omits skipWaiting()/clients.claim() so already-open tabs keep their own
 // generation's cache intact across deploys until reload (zero mid-session broken lazy chunks).
+// Lazy chunks are cached on demand in the fetch handler instead of eagerly downloading all
+// routes/corpora on first activation.
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
@@ -167,7 +150,6 @@ self.addEventListener('activate', (event) => {
             .map((k) => caches.delete(k))
         )
       )
-      .then(() => caches.open(CACHE_NAME).then((cache) => precacheBounded(cache, LAZY_ASSET_URLS, 4)))
   );
 });
 
@@ -211,36 +193,43 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Canonical root navigation: network-first, only refresh this generation's cache when
-  // the returned HTML matches this worker's entry script hash (prevents v1/v2 cache skew).
+  // Canonical root navigation: Stale-While-Revalidate (cache-first + background refresh)
+  // Serving the cached HTML from CACHE_NAME is guaranteed to match ENTRY_SCRIPT_BASENAME
+  // (validated atomically during install), eliminating cross-border RTT wait on repeat visits
+  // while still refreshing in the background for subsequent loads.
+  const revalidateRoot = () =>
+    fetch(req).then((resp) => {
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (resp && resp.ok && resp.type === 'basic' && ct.includes('text/html') && !url.search) {
+        const inspectClone = resp.clone();
+        const cacheClone = resp.clone();
+        event.waitUntil(
+          inspectClone
+            .text()
+            .then((body) => {
+              if (!ENTRY_SCRIPT_BASENAME || body.includes(ENTRY_SCRIPT_BASENAME)) {
+                return caches
+                  .open(CACHE_NAME)
+                  .then((cache) => cache.put('./index.html', cacheClone));
+              }
+              return undefined;
+            })
+            .catch(() => {})
+        );
+      }
+      return resp;
+    });
+
   event.respondWith(
-    fetch(req)
-      .then((resp) => {
-        const ct = (resp.headers.get('content-type') || '').toLowerCase();
-        if (resp && resp.ok && resp.type === 'basic' && ct.includes('text/html') && !url.search) {
-          const inspectClone = resp.clone();
-          const cacheClone = resp.clone();
-          event.waitUntil(
-            inspectClone
-              .text()
-              .then((body) => {
-                if (!ENTRY_SCRIPT_BASENAME || body.includes(ENTRY_SCRIPT_BASENAME)) {
-                  return caches
-                    .open(CACHE_NAME)
-                    .then((cache) => cache.put('./index.html', cacheClone));
-                }
-                return undefined;
-              })
-              .catch(() => {})
-          );
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.match('./index.html').then((hit) => hit || cache.match('./')).then((cached) => {
+        if (cached && !url.search) {
+          event.waitUntil(revalidateRoot().catch(() => {}));
+          return cached;
         }
-        return resp;
+        return revalidateRoot().catch(() => cached || Response.error());
       })
-      .catch(() =>
-        caches
-          .open(CACHE_NAME)
-          .then((cache) => cache.match('./index.html').then((hit) => hit || cache.match('./')))
-      )
+    )
   );
 });
 `;

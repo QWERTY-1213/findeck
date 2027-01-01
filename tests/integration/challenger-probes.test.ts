@@ -302,12 +302,17 @@ describe('Gate 2 Challenger Empirical Probes', () => {
         }
       }
 
-      // Legacy v1 prototype pollution probe
-      const legacyPollute = '{"__proto__":{"polluted":true},"mastered":{"__proto__":true,"c01":true},"hard":{"constructor":true},"answers":{"__proto__":1},"wrong":{"prototype":true}}';
-      const migrated = parseAndMigrateProgress(null, legacyPollute, 1000);
+      // Partial v2 recovery prototype pollution probe
+      const partialPollute =
+        '{"__proto__":{"polluted":true},"cards":{"__proto__":{"easiness":2.5,"intervalDays":1,"repetitions":1,"lapses":0,"dueAt":1000,"lastRatedAt":1000,"status":"mastered"},"c01":{"easiness":2.5,"intervalDays":6,"repetitions":2,"lapses":0,"dueAt":1000,"lastRatedAt":1000,"status":"mastered"}},"quizAnswers":{"constructor":1},"wrongQuizIds":["prototype"],"bookmarkedKpIds":["__proto__"]}';
+      const recovered = parseAndMigrateProgress(partialPollute, 1000);
       expect(({} as Record<string, unknown>).polluted).toBeUndefined();
-      expect(migrated.cards['c01']?.status).toBe('mastered');
-      expect(Object.prototype.hasOwnProperty.call(migrated.cards, '__proto__')).toBe(false);
+      expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+      expect(recovered.cards['c01']?.status).toBe('mastered');
+      expect(Object.prototype.hasOwnProperty.call(recovered.cards, '__proto__')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(recovered.quizAnswers, 'constructor')).toBe(false);
+      expect(recovered.wrongQuizIds).toEqual([]);
+      expect(recovered.bookmarkedKpIds).toEqual([]);
     });
 
     it('clamps easiness >= 1.3 and keeps all SM-2 counters finite across 100 consecutive Again lapses and 100 Easy ratings', () => {

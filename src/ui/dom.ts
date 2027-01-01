@@ -1,3 +1,4 @@
+import { resolveBilingualPair } from '../core/i18nPack';
 import { splitTextByQuery } from '../core/textHighlight';
 import type { LangMode } from '../data/types';
 
@@ -253,20 +254,52 @@ export function appendHighlightedText(
 
 export function createBiSpan(lang: LangMode, zh: string, en: string): HTMLElement {
   const wrap = el('span');
-  if (lang === 'zh') {
-    wrap.textContent = zh;
-    return wrap;
-  }
-  if (lang === 'en') {
-    // Chinese-only courses leave *En fields empty -> fall back to the original Chinese text
-    wrap.textContent = en || zh;
-    return wrap;
-  }
-  wrap.appendChild(document.createTextNode(zh));
-  if (en && en !== zh) {
-    wrap.appendChild(el('span', { className: 'bilingual-secondary', text: en }));
+  const pair = resolveBilingualPair(lang, zh, en);
+  wrap.appendChild(document.createTextNode(pair.primary));
+  if (pair.secondary) {
+    wrap.appendChild(el('span', { className: 'bilingual-secondary', text: pair.secondary }));
   }
   return wrap;
+}
+
+/**
+ * Appends localized text directly to a block container (zero innerHTML).
+ * - `zh`: Chinese only
+ * - `en`: English (explicitEn -> L1 static pack -> fallback zh)
+ * - `bi`: Chinese primary + subtle `.bilingual-secondary` English line below
+ */
+export function appendBilingualText(
+  container: HTMLElement,
+  lang: LangMode,
+  zh: string,
+  explicitEn?: string | null
+): void {
+  const pair = resolveBilingualPair(lang, zh, explicitEn);
+  container.appendChild(document.createTextNode(pair.primary));
+  if (pair.secondary) {
+    container.appendChild(el('span', { className: 'bilingual-secondary', text: pair.secondary }));
+  }
+}
+
+/**
+ * Creates a block element (`h3`, `h4`, `p`, `div`, `strong`, `li`, `span`) with clean
+ * ZH / EN / stacked Bilingual content.
+ */
+export function createBiBlock<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  lang: LangMode,
+  zh: string,
+  explicitEn?: string | null,
+  options?: { className?: string; attrs?: Record<string, string>; prefix?: string }
+): HTMLElementTagNameMap[K] {
+  const node = el(tag, { className: options?.className, attrs: options?.attrs });
+  const pair = resolveBilingualPair(lang, zh, explicitEn);
+  const prefix = options?.prefix ?? '';
+  node.appendChild(document.createTextNode(`${prefix}${pair.primary}`));
+  if (pair.secondary) {
+    node.appendChild(el('span', { className: 'bilingual-secondary', text: pair.secondary }));
+  }
+  return node;
 }
 
 export function appendPlainMultiline(container: HTMLElement, text: string): void {

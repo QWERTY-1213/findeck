@@ -49,6 +49,10 @@
   font-family: var(--font-mono);
 }
 
+.slider-label input[type='range'] {
+  accent-color: var(--accent);
+}
+
 .svg-chart {
   display: block;
   width: 100%;
@@ -807,6 +811,18 @@
   justify-content: space-between;
 }
 
+.acct-eq-amount-val {
+  display: inline-block;
+  min-width: 3.4em;
+  text-align: right;
+}
+
+.acct-eq-live-hint {
+  font-size: 0.76rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
 .acct-eq-btn-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -814,9 +830,47 @@
 }
 
 .acct-eq-tx-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   text-align: left;
   font-size: 0.78rem;
-  padding: 7px 9px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  min-width: 0;
+}
+
+.acct-eq-tx-label {
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.acct-eq-tx-meta {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+.acct-eq-tx-btn.active .acct-eq-tx-meta {
+  opacity: 1;
+}
+
+.acct-eq-tx-btn.active.is-over-limit {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+.acct-eq-tx-btn.is-insufficient {
+  border-style: dashed;
+  opacity: 0.72;
+}
+
+.acct-eq-tx-btn.is-insufficient .acct-eq-tx-meta {
+  color: var(--danger);
+  opacity: 1;
 }
 
 .acct-eq-entry {
@@ -936,9 +990,373 @@
 }
 
 /* Off-screen rendering containment to cut mobile layout work (excluding sticky-chart hosts) */
-.kp-card:not(.has-media),
+.kp-card:not(.has-media):not(.is-split-focused),
 .tool-card,
-.quiz-card {
+.quiz-card:not(.is-split-focused) {
   content-visibility: auto;
   contain-intrinsic-size: auto 260px;
+}
+
+/* ==========================================================================
+   3. Course Sandbox Directory Tree & Focused Workspace (Hub-Matched Warm Paper)
+   ========================================================================== */
+
+.sandbox-dir-header,
+.view-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sandbox-dir-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sandbox-divider-static {
+  cursor: default;
+}
+
+.sandbox-divider-static:hover {
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.sandbox-folder-sub {
+  font-size: 0.76rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
+}
+
+.sandbox-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sandbox-dir-leaf {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.sandbox-dir-leaf:hover {
+  background: var(--card-soft);
+  border-color: var(--rule);
+}
+
+.sandbox-dir-leaf-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+}
+
+.sandbox-dir-leaf-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.sandbox-dir-leaf-desc {
+  font-size: 0.77rem;
+  color: var(--muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.sandbox-dir-leaf-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sandbox-visual-tag {
+  font-size: 0.66rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--quant-soft);
+  color: var(--quant);
+  white-space: nowrap;
+}
+
+.sandbox-open-cue {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.sandbox-dir-leaf:hover .sandbox-open-cue {
+  color: var(--accent);
+}
+
+@media (max-width: 639px) {
+  .sandbox-dir-leaf {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .sandbox-dir-leaf-right {
+    grid-column: 2;
+    justify-content: flex-start;
+    margin-top: 2px;
+  }
+}
+
+.sandbox-dir-footnote {
+  margin: 14px 2px 6px;
+  font-size: 0.79rem;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.sandbox-focus-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--card);
+}
+
+.sandbox-focus-left,
+.sandbox-focus-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sandbox-focus-course {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.sandbox-sibling-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sandbox-focus-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Compact Sandbox inside Split-Screen Right Pane */
+.sandbox-compact-card {
+  padding: 12px;
+  border-color: var(--rule);
+  box-shadow: none;
+}
+
+.sandbox-live-split.is-compact {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.sandbox-live-split.is-compact .sandbox-live-visual {
+  order: 0;
+  position: static;
+}
+
+.sandbox-live-split.is-compact .sandbox-live-controls {
+  order: 1;
+}
+
+.metrics-grid.is-compact {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* ==========================================================================
+   4. Split-Screen Visual & Sandbox Reference Pane (Notes & Quiz 图文对照)
+   ========================================================================== */
+
+.kp-head-actions,
+.quiz-meta-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.notes-mobile-toc.is-force-visible {
+  display: block;
+}
+
+.notes-workbench.is-split-visual,
+.quiz-split-workbench.is-split-visual {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.split-visual-pane {
+  background: var(--card);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.split-visual-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rule);
+  flex-wrap: wrap;
+}
+
+.split-visual-title-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.split-visual-kicker {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--quant);
+}
+
+.split-visual-title {
+  font-size: 0.88rem;
+  line-height: 1.38;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.split-visual-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.split-close-btn {
+  padding: 3px 8px;
+  line-height: 1.2;
+}
+
+.split-visual-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.split-visual-pane.is-collapsed-mobile .split-visual-body {
+  display: none;
+}
+
+.split-formula-ref {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.split-visual-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule);
+}
+
+.kp-card.is-split-focused,
+.quiz-card.is-split-focused {
+  border-left: 3px solid var(--quant);
+  border-color: var(--rule-strong);
+}
+
+/* Narrow / Mobile (<1024px): Sticky collapsible top dock so figures stay visible above text/questions */
+@media (max-width: 1023px) {
+  .notes-workbench.is-split-visual .split-visual-pane,
+  .quiz-split-workbench.is-split-visual .split-visual-pane {
+    order: -1;
+    position: sticky;
+    top: 8px;
+    z-index: 26;
+    max-height: 48dvh;
+    overflow-y: auto;
+    box-shadow: var(--shadow-md);
+  }
+
+  .split-visual-pane .svg-chart {
+    max-height: 185px;
+    width: auto;
+    max-width: 100%;
+    margin: 0 auto;
+  }
+}
+
+@media (max-width: 959px) {
+  .notes-workbench.is-split-visual .split-visual-pane {
+    top: calc(var(--mobile-header-h, 49px) + 52px);
+    max-height: 44dvh;
+  }
+
+  .quiz-split-workbench.is-split-visual .split-visual-pane {
+    top: calc(var(--mobile-header-h, 49px) + 6px);
+    max-height: 44dvh;
+  }
+}
+
+/* Desktop (>=1024px): True Book-Spread Side-by-Side Split (Notes/Quiz Left · Sticky Visual/Sandbox Right) */
+@media (min-width: 1024px) {
+  .notes-workbench.is-split-visual,
+  .quiz-split-workbench.is-split-visual {
+    grid-template-columns: minmax(0, 1.12fr) minmax(350px, 0.92fr);
+    gap: 18px;
+  }
+
+  .split-visual-pane {
+    position: sticky;
+    top: 16px;
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+  }
+
+  .split-visual-pane.is-collapsed-mobile .split-visual-body {
+    display: flex;
+  }
+
+  .split-mobile-collapse-btn {
+    display: none;
+  }
 }
