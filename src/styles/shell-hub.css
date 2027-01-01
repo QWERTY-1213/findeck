@@ -801,6 +801,8 @@
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .status-pill.ok {
@@ -932,6 +934,24 @@
   color: var(--ink-2);
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.breadcrumb-link {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 4px;
+  color: var(--ink-2);
+  font-size: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.breadcrumb-link:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .breadcrumb-current {
@@ -1916,6 +1936,47 @@ mark.doc-search-hit.active {
     padding: 14px;
   }
 
+  .view-header {
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .view-title {
+    font-size: 1.24rem;
+    line-height: 1.3;
+  }
+
+  .view-subtitle {
+    font-size: 0.84rem;
+  }
+
+  .breadcrumb-bar {
+    gap: 5px;
+    font-size: 0.78rem;
+  }
+
+  .breadcrumb-mid {
+    min-width: 0;
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 34vw;
+  }
+
+  .kp-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .kp-actions > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .kp-actions .btn {
+    width: 100%;
+  }
+
   .hub-dir-kbd {
     display: none;
   }
@@ -1994,6 +2055,17 @@ mark.doc-search-hit.active {
 }
 
 /* Lighthouse WCAG 2.2 mobile target-size compliance (>=28-34px mobile, <=56px header/row caps) */
+@media (max-width: 959px), (hover: none) and (pointer: coarse) {
+  .desktop-only-hint,
+  .hub-dir-kbd,
+  .search-kbd {
+    display: none;
+  }
+  .search-input {
+    padding-right: 12px;
+  }
+}
+
 @media (max-width: 959px) {
   .mobile-brand-btn {
     min-height: 30px;

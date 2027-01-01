@@ -20,6 +20,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { runMobileLayoutAuditSuite } from './mobile-layout-audit.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2313,7 +2314,14 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   await cdp.evaluate(`
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 100));
+    if (document.documentElement.getAttribute('data-theme') === 'dark') {
+      document.querySelector('.mobile-header-controls [data-action="toggle-theme"]')?.click();
+      await new Promise((r) => setTimeout(r, 150));
+    }
   `);
+
+  // 8c. Comprehensive 13-invariant Mobile Layout & Visual Regression Gate (360/390/640/768, ZH/BI/EN, Light/Dark)
+  const mobileAuditResult = await runMobileLayoutAuditSuite(cdp, shotDir, { captureAll: true });
 
   return {
     screenshots: [
@@ -2336,6 +2344,7 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
       mobilePolicyDarkShot,
       mobileToolsDarkShot,
       mobileSubmissionsDarkShot,
+      ...mobileAuditResult.screenshots,
     ],
   };
 }

@@ -620,13 +620,26 @@ export class MaterialsView implements MaterialsViewHost {
 
     // Header
     const header = el('div', { className: 'view-header materials-view-header' });
-    const titleWrap = el('div');
-    titleWrap.appendChild(
+    const titleWrap = el('div', { className: 'materials-title-wrap' });
+    const titleRow = el('div', { className: 'materials-title-row' });
+    titleRow.appendChild(
       el('h2', {
         className: 'view-title',
         text: pickUiText(lang, '文档拆解与原件工作台', 'Documents & Policy Workbench'),
       })
     );
+
+    const modeBadge = el('span', {
+      className: `mode-badge ${matState.mode === 'cloud' ? 'mode-cloud' : 'mode-local'}`,
+      text:
+        matState.mode === 'cloud'
+          ? pickUiText(lang, '云端同步', 'Cloud Sync')
+          : pickUiText(lang, '本地离线', 'Local Offline'),
+      attrs: { 'data-materials-mode': matState.mode },
+    });
+    titleRow.appendChild(modeBadge);
+    titleWrap.appendChild(titleRow);
+
     titleWrap.appendChild(
       el('p', {
         className: 'view-subtitle',
@@ -640,16 +653,10 @@ export class MaterialsView implements MaterialsViewHost {
     header.appendChild(titleWrap);
 
     const actionBar = el('div', { className: 'materials-action-bar' });
-
-    const modeBadge = el('span', {
-      className: `mode-badge ${matState.mode === 'cloud' ? 'mode-cloud' : 'mode-local'}`,
-      text:
-        matState.mode === 'cloud'
-          ? pickUiText(lang, '云端同步', 'Cloud Sync')
-          : pickUiText(lang, '本地离线', 'Local Offline'),
-      attrs: { 'data-materials-mode': matState.mode },
+    const hasInboxBtn = Boolean(matState.adminVerified && matState.inboxEnabled);
+    const secondaryActions = el('div', {
+      className: `materials-secondary-actions${hasInboxBtn ? ' cols-4' : ''}`,
     });
-    actionBar.appendChild(modeBadge);
 
     const passcodeBtn = el('button', {
       className: `btn btn-sm${matState.activePasscode ? ' btn-quant' : ''}`,
@@ -663,7 +670,7 @@ export class MaterialsView implements MaterialsViewHost {
       this.showCloudPanel = false;
       this.rerender();
     });
-    actionBar.appendChild(passcodeBtn);
+    secondaryActions.appendChild(passcodeBtn);
 
     const cloudBtn = el('button', {
       className: 'btn btn-sm',
@@ -683,7 +690,7 @@ export class MaterialsView implements MaterialsViewHost {
       this.showPasscodePanel = false;
       this.rerender();
     });
-    actionBar.appendChild(cloudBtn);
+    secondaryActions.appendChild(cloudBtn);
 
     const submitBtn = el('button', {
       className: 'btn btn-sm',
@@ -693,9 +700,9 @@ export class MaterialsView implements MaterialsViewHost {
     submitBtn.addEventListener('click', () => {
       this.store.openSubmissionPortal();
     });
-    actionBar.appendChild(submitBtn);
+    secondaryActions.appendChild(submitBtn);
 
-    if (matState.adminVerified && matState.inboxEnabled) {
+    if (hasInboxBtn) {
       const inboxBtn = el('button', {
         className: 'btn btn-sm btn-quant',
         text: pickUiText(
@@ -708,11 +715,13 @@ export class MaterialsView implements MaterialsViewHost {
       inboxBtn.addEventListener('click', () => {
         this.store.openAdminInbox();
       });
-      actionBar.appendChild(inboxBtn);
+      secondaryActions.appendChild(inboxBtn);
     }
 
+    actionBar.appendChild(secondaryActions);
+
     const uploadBtn = el('button', {
-      className: 'btn btn-sm btn-primary',
+      className: 'btn btn-sm btn-primary materials-primary-cta',
       text: this.showUploadPanel
         ? pickUiText(lang, '收起导入台', 'Close')
         : pickUiText(lang, '+ 导入文档 / 知识包', '+ Import'),
@@ -737,17 +746,21 @@ export class MaterialsView implements MaterialsViewHost {
     // Feedback banners
     if (matState.error) {
       container.appendChild(
-        el('div', { className: 'error-banner', text: localizeDualMessage(lang, matState.error) })
+        el('div', {
+          className: 'error-banner materials-view-banner',
+          text: localizeDualMessage(lang, matState.error),
+        })
       );
     }
     if (this.statusNotice) {
       const noticeEl = el('div', {
-        className: this.statusNotice.kind === 'error' ? 'error-banner' : 'info-banner',
+        className: `${this.statusNotice.kind === 'error' ? 'error-banner' : 'info-banner'} materials-view-banner materials-notice-banner`,
+        attrs: { role: 'status' },
       });
-      noticeEl.appendChild(document.createTextNode(this.statusNotice.text));
+      const bodyEl = el('div', { className: 'materials-notice-body' });
+      bodyEl.appendChild(document.createTextNode(this.statusNotice.text));
       if (this.statusNotice.actionHref && this.statusNotice.actionLabel) {
-        noticeEl.appendChild(document.createTextNode(' '));
-        noticeEl.appendChild(
+        bodyEl.appendChild(
           el('a', {
             className: 'btn btn-sm btn-primary',
             text: this.statusNotice.actionLabel,
@@ -759,6 +772,21 @@ export class MaterialsView implements MaterialsViewHost {
           })
         );
       }
+      noticeEl.appendChild(bodyEl);
+      const dismissBtn = el('button', {
+        className: 'materials-notice-dismiss',
+        text: '×',
+        attrs: {
+          type: 'button',
+          'data-action': 'dismiss-materials-notice',
+          'aria-label': pickUiText(lang, '关闭提示', 'Dismiss notice'),
+        },
+      });
+      dismissBtn.addEventListener('click', () => {
+        this.statusNotice = null;
+        this.rerender();
+      });
+      noticeEl.appendChild(dismissBtn);
       container.appendChild(noticeEl);
     }
 
@@ -772,8 +800,12 @@ export class MaterialsView implements MaterialsViewHost {
       container.appendChild(renderUploadPanel(this, lang));
     }
 
-    // Polymorphic Filters (DocType + Format)
-    const filterWrap = el('div', { className: 'filter-strip materials-filter-strip' });
+    // Polymorphic Filters (DocType + Format cleanly separated into two semantic rows)
+    const filtersStack = el('div', { className: 'materials-filters-stack' });
+    const docTypeStrip = el('div', {
+      className: 'filter-strip materials-doctype-strip',
+      attrs: { role: 'group', 'aria-label': pickUiText(lang, '按文体筛选', 'Filter by document type') },
+    });
     const typeOptions: Array<{ key: DocumentType | 'all'; label: string }> = [
       { key: 'all', label: pickUiText(lang, '全部文体', 'All Types') },
       { key: 'policy', label: pickUiText(lang, '规章制度', 'Policies') },
@@ -789,11 +821,27 @@ export class MaterialsView implements MaterialsViewHost {
       pill.addEventListener('click', () => {
         this.store.setMaterialsDocTypeFilter(opt.key);
       });
-      filterWrap.appendChild(pill);
+      docTypeStrip.appendChild(pill);
     }
+    filtersStack.appendChild(docTypeStrip);
 
+    const formatRow = el('div', { className: 'materials-format-row' });
+    formatRow.appendChild(
+      el('span', {
+        className: 'materials-format-label',
+        text: pickUiText(lang, '格式', 'Format'),
+      })
+    );
+    const formatStrip = el('div', {
+      className: 'filter-strip materials-format-strip',
+      attrs: {
+        role: 'group',
+        tabindex: '0',
+        'aria-label': pickUiText(lang, '按格式筛选', 'Filter by file format'),
+      },
+    });
     const fmtOptions: Array<{ key: MaterialFormat | 'all'; label: string }> = [
-      { key: 'all', label: pickUiText(lang, '全部格式', 'All Formats') },
+      { key: 'all', label: pickUiText(lang, '全部', 'All') },
       { key: 'json', label: 'PACK' },
       { key: 'md', label: 'MD' },
       { key: 'pdf', label: 'PDF' },
@@ -813,9 +861,11 @@ export class MaterialsView implements MaterialsViewHost {
       pill.addEventListener('click', () => {
         this.store.setMaterialsFilter(ui.materialsModFilter, fmt.key, ui.materialsDocTypeFilter);
       });
-      filterWrap.appendChild(pill);
+      formatStrip.appendChild(pill);
     }
-    container.appendChild(filterWrap);
+    formatRow.appendChild(formatStrip);
+    filtersStack.appendChild(formatRow);
+    container.appendChild(filtersStack);
 
     const filtered = matState.items.filter((item) => {
       if (ui.materialsDocTypeFilter !== 'all' && item.docType !== ui.materialsDocTypeFilter) {
@@ -1155,6 +1205,8 @@ export class MaterialsView implements MaterialsViewHost {
     }
     headControls.appendChild(seg);
 
+    const readerActions = el('div', { className: 'materials-reader-actions' });
+
     if (this.readerMode === 'analysis') {
       const openOrigQuickBtn = el('button', {
         className: 'btn btn-sm btn-primary',
@@ -1164,7 +1216,7 @@ export class MaterialsView implements MaterialsViewHost {
       openOrigQuickBtn.addEventListener('click', () => {
         void this.openOriginalInNativeFormat(lang, record);
       });
-      headControls.appendChild(openOrigQuickBtn);
+      readerActions.appendChild(openOrigQuickBtn);
     }
 
     const dlBtn = el('button', {
@@ -1177,7 +1229,7 @@ export class MaterialsView implements MaterialsViewHost {
     dlBtn.addEventListener('click', () => {
       void this.triggerDownload(record);
     });
-    headControls.appendChild(dlBtn);
+    readerActions.appendChild(dlBtn);
 
     if (!isBuiltin) {
       const isEditing = this.editDraft?.recordId === record.id;
@@ -1208,7 +1260,7 @@ export class MaterialsView implements MaterialsViewHost {
         this.confirmDeleteId = null;
         this.rerender();
       });
-      headControls.appendChild(editBtn);
+      readerActions.appendChild(editBtn);
 
       if (this.confirmDeleteId === record.id) {
         const confirmBtn = el('button', {
@@ -1239,7 +1291,7 @@ export class MaterialsView implements MaterialsViewHost {
           }
           this.rerender();
         });
-        headControls.appendChild(confirmBtn);
+        readerActions.appendChild(confirmBtn);
 
         const cancelDelBtn = el('button', {
           className: 'btn btn-sm',
@@ -1250,7 +1302,7 @@ export class MaterialsView implements MaterialsViewHost {
           this.confirmDeleteId = null;
           this.rerender();
         });
-        headControls.appendChild(cancelDelBtn);
+        readerActions.appendChild(cancelDelBtn);
       } else {
         const delBtn = el('button', {
           className: 'btn btn-sm btn-danger',
@@ -1261,9 +1313,11 @@ export class MaterialsView implements MaterialsViewHost {
           this.confirmDeleteId = record.id;
           this.rerender();
         });
-        headControls.appendChild(delBtn);
+        readerActions.appendChild(delBtn);
       }
     }
+
+    headControls.appendChild(readerActions);
 
     topBar.appendChild(headControls);
     wrap.appendChild(topBar);

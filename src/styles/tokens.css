@@ -27,13 +27,16 @@
   --accent-ink: #ffffff;
   --quant: #1b4965;
   --quant-soft: rgba(27, 73, 101, 0.1);
+  --badge-on-quant: #ffffff;
   --ok: #256445;
   --ok-soft: rgba(37, 100, 69, 0.11);
   --warn: #a86416;
   --warn-ink: #7c470b;
   --warn-soft: rgba(168, 100, 22, 0.12);
+  --badge-on-warn: #ffffff;
   --danger: #a62b2b;
   --danger-soft: rgba(166, 43, 43, 0.11);
+  --badge-on-danger: #ffffff;
 
   /* Translucent Chrome & Highlights */
   --header-glass: rgba(247, 243, 234, 0.96);
@@ -91,13 +94,16 @@
   --accent-ink: #11161f;
   --quant: #6ea8d8;
   --quant-soft: rgba(110, 168, 216, 0.14);
+  --badge-on-quant: #11161f;
   --ok: #4ea87e;
   --ok-soft: rgba(78, 168, 126, 0.15);
   --warn: #e3a857;
   --warn-ink: #e3a857;
   --warn-soft: rgba(227, 168, 87, 0.15);
+  --badge-on-warn: #11161f;
   --danger: #e26464;
   --danger-soft: rgba(226, 100, 100, 0.15);
+  --badge-on-danger: #11161f;
 
   /* Translucent Chrome & Highlights */
   --header-glass: rgba(18, 24, 34, 0.96);

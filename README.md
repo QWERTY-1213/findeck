@@ -134,7 +134,8 @@ npm run check:compliance
 # 5. Build static production bundle (dist/)
 npm run build
 
-# 6. Run headless Chromium/Edge E2E verification (Desktop 1440x900 & Mobile 390x844, Light & Dark)
+# 6. Run 13-invariant mobile layout regression gate (360/390/640/768px) & full headless E2E
+npm run verify:mobile
 npm run verify:browser
 ```
 

@@ -163,16 +163,21 @@ export class FlashcardsView {
         text: pickLangText(lang, `${course.titleZh} · SM-2 记忆卡`, `${course.titleEn} · SM-2 Deck`),
       })
     );
-    titleWrap.appendChild(
-      el('p', {
-        className: 'view-subtitle',
+    const subP = el('p', {
+      className: 'view-subtitle',
+      text: pickLangText(lang, `${deckSize} 张高频核心概念卡`, `${deckSize} Core Cards`),
+    });
+    subP.appendChild(
+      el('span', {
+        className: 'desktop-only-hint',
         text: pickLangText(
           lang,
-          `${deckSize} 张高频核心概念卡 · 快捷键: Space/Enter 翻转 · 1/2/3/4 评分 · ←/→ 切换`,
-          `${deckSize} Core Cards · Shortcuts: Space/Enter Flip · 1/2/3/4 Rate · ←/→ Navigate`
+          ' · 快捷键: Space/Enter 翻转 · 1/2/3/4 评分 · ←/→ 切换',
+          ' · Shortcuts: Space/Enter Flip · 1/2/3/4 Rate · ←/→ Navigate'
         ),
       })
     );
+    titleWrap.appendChild(subP);
     header.appendChild(titleWrap);
 
     // Queue Mode Segmented Switch
@@ -197,7 +202,14 @@ export class FlashcardsView {
     container.appendChild(header);
 
     // Module Filter Strip
-    const filterStrip = el('div', { className: 'filter-strip' });
+    const filterStrip = el('div', {
+      className: 'filter-strip course-mod-filter-strip',
+      attrs: {
+        role: 'group',
+        tabindex: '0',
+        'aria-label': pickLangText(lang, '按模块筛选记忆卡', 'Filter flashcards by module'),
+      },
+    });
     const addModPill = (label: string, mod: ModuleId | 'all') => {
       const pill = el('button', {
         className: `pill-btn${ui.cardsModFilter === mod ? ' active' : ''}`,
@@ -290,9 +302,14 @@ export class FlashcardsView {
     if (!this.isFlipped) {
       const flipBtn = el('button', {
         className: 'btn btn-primary',
-        text: pickLangText(lang, '翻转查看答案 (Space / Enter)', 'Flip to Show Answer (Space / Enter)'),
         attrs: { type: 'button', 'data-action': 'flip-card' },
       });
+      flipBtn.appendChild(
+        document.createTextNode(pickLangText(lang, '翻转查看答案', 'Flip to Show Answer'))
+      );
+      flipBtn.appendChild(
+        el('span', { className: 'desktop-only-hint', text: ' (Space / Enter)' })
+      );
       flipBtn.addEventListener('click', () => this.toggleFlip());
       cardEl.appendChild(flipBtn);
     } else {

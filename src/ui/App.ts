@@ -366,8 +366,8 @@ export class FinDeckApp {
         'data-search': 'global',
         placeholder: pickUiText(
           initLang,
-          '全库检索知识点、公式、规章红线、条款与 FAQ（快捷键 /）...',
-          'Search KPs, formulas, policy red lines, clauses, or FAQs (shortcut /)...'
+          '搜知识点、公式、规章与条款…',
+          'Search notes, formulas, policies…'
         ),
         'aria-label': 'Global search',
       },
@@ -1276,8 +1276,8 @@ export class FinDeckApp {
   private renderSearchDropdown(lang: LangMode, query: string): void {
     this.searchInputEl.placeholder = pickUiText(
       lang,
-      '全库检索知识点、公式、规章红线、条款与 FAQ（快捷键 /）...',
-      'Search KPs, formulas, policy red lines, clauses, or FAQs (shortcut /)...'
+      '搜知识点、公式、规章与条款…',
+      'Search notes, formulas, policies…'
     );
     if (this.searchInputEl.value !== query) {
       this.searchInputEl.value = query;

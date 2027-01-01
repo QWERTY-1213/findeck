@@ -84,6 +84,9 @@ jobs:
       - name: Check built-in course format & index parity
         run: npm run check:courses
 
+      - name: Check EN-mode localization zero-leak gate
+        run: npm run i18n:check
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -99,6 +102,9 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
           VITE_SUPABASE_FUNCTION_NAME: ${{ vars.VITE_SUPABASE_FUNCTION_NAME }}
         run: npm run build
+
+      - name: Run mobile layout regression gate (360px / 390px / 640px / 768px)
+        run: npm run verify:mobile
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3

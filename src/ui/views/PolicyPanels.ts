@@ -286,8 +286,8 @@ export function renderPolicyAnalysisPanels(options: {
         value: uiState.keyword,
         placeholder: pickUiText(
           lang,
-          '输入你的情况速查（如：挂科、缓考、体测、转专业）...',
-          'Filter your situation (e.g. deferred, GPA, transfer)...'
+          '情景速查（如：缓考、挂科）…',
+          'Filter scenarios (e.g. defer, GPA)…'
         ),
         'data-input': 'policy-decision-filter',
       },

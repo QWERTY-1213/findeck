@@ -216,8 +216,13 @@ export function renderOriginalPane(ctx: MaterialsViewHost,
         'data-search': 'original-doc',
         placeholder: pickUiText(
           lang,
-          '在原文件内搜索关键词（Enter 下一处 / Shift+Enter 上一处）...',
-          'Search inside this original document (Enter next / Shift+Enter prev)...'
+          '在原件内搜索关键词…',
+          'Search document…'
+        ),
+        title: pickUiText(
+          lang,
+          'Enter 下一处 / Shift+Enter 上一处',
+          'Enter next / Shift+Enter previous'
         ),
         'aria-label': pickUiText(lang, '原文件内全文搜索', 'Search inside original file'),
       },
@@ -371,8 +376,8 @@ export function updateDecoupledIframeSearch(ctx: MaterialsViewHost,
           q,
           pickUiText(
             lang,
-            '按 Enter 在下方 PDF 定位，或点「新标签开原格式 PDF」用原生 Ctrl+F',
-            'Press Enter to locate in PDF or open Native PDF for Ctrl+F'
+            '点击上方「新标签开原格式 PDF」可使用阅读器页内查找',
+            'Open Native PDF above to use the viewer built-in find'
           )
         );
         if (snipRes.element) ctx.origSnippetHostEl.appendChild(snipRes.element);

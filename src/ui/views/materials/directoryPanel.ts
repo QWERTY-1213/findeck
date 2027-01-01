@@ -223,6 +223,7 @@ function renderFileRow(
   const topLine = el('div', { className: 'materials-dir-file-top' });
   topLine.appendChild(el('span', { className: `hub-dot dot-${item.docType}` }));
 
+  const titleWrap = el('div', { className: 'materials-dir-file-title-wrap' });
   const titleSpan = el('span', { className: 'materials-dir-file-title' });
   const localizedTitle =
     item.source === 'builtin'
@@ -231,10 +232,10 @@ function renderFileRow(
         ? pickLangText(lang, item.title, item.analysis.i18nEn.title)
         : item.title;
   appendHighlightedText(titleSpan, localizedTitle, query);
-  topLine.appendChild(titleSpan);
+  titleWrap.appendChild(titleSpan);
 
   if (item.visibility === 'private') {
-    topLine.appendChild(
+    titleWrap.appendChild(
       el('span', {
         className: 'vis-badge vis-private',
         text: pickUiText(lang, '私密', 'Private'),
@@ -244,7 +245,7 @@ function renderFileRow(
   const hasFullI18nPack =
     Boolean(item.analysis.i18nEn) && item.analysis.i18nEn?.engine !== 'static-pack';
   if (lang === 'en' && !isBuiltin && !hasFullI18nPack && isChineseDominantMaterial(item)) {
-    topLine.appendChild(
+    titleWrap.appendChild(
       el('span', {
         className: 'vis-badge dir-zh-badge',
         text: 'ZH',
@@ -255,6 +256,7 @@ function renderFileRow(
       })
     );
   }
+  topLine.appendChild(titleWrap);
   mainBtn.appendChild(topLine);
 
   const metaLine = el('div', { className: 'materials-dir-file-meta' });
@@ -626,8 +628,8 @@ export function renderMaterialsDirectoryPanel(
       spellcheck: 'false',
       placeholder: pickUiText(
         lang,
-        '搜目录/科目/文件名或内容细节（如：马克思主义、会计学、考纲、星桥、PDF）…',
-        'Search folders, subjects, filenames, or details (e.g. Marxism, Accounting, PDF)…'
+        '搜目录、科目、文件名或正文…',
+        'Search folders, files, or content…'
       ),
       'aria-label': pickUiText(lang, '检索资料目录与文件细节', 'Search directory and file details'),
     },
@@ -718,9 +720,10 @@ export function renderMaterialsDirectoryPanel(
   toolbar.appendChild(searchWrap);
 
   const controls = el('div', { className: 'materials-dir-controls' });
+  const primaryControls = el('div', { className: 'materials-dir-controls-primary' });
 
   const countEl = el('span', { className: 'materials-dir-count mono' });
-  controls.appendChild(countEl);
+  primaryControls.appendChild(countEl);
 
   const sortSeg = el('div', {
     className: 'segmented segmented-compact materials-dir-sort',
@@ -747,8 +750,10 @@ export function renderMaterialsDirectoryPanel(
     });
     sortSeg.appendChild(sBtn);
   }
-  controls.appendChild(sortSeg);
+  primaryControls.appendChild(sortSeg);
+  controls.appendChild(primaryControls);
 
+  const secondaryControls = el('div', { className: 'materials-dir-controls-secondary' });
   const toggleAllBtn = el('button', {
     className: 'btn btn-xs',
     attrs: { type: 'button', 'data-action': 'toggle-all-dir-folders' },
@@ -781,7 +786,7 @@ export function renderMaterialsDirectoryPanel(
     }
     updateMaterialsDirectoryTreeDom(ctx);
   });
-  controls.appendChild(toggleAllBtn);
+  secondaryControls.appendChild(toggleAllBtn);
 
   const collapsePanelBtn = el('button', {
     className: 'btn btn-xs',
@@ -798,7 +803,8 @@ export function renderMaterialsDirectoryPanel(
     ctx.dirPanelCollapsed = !ctx.dirPanelCollapsed;
     applyPanelCollapseDom(ctx);
   });
-  controls.appendChild(collapsePanelBtn);
+  secondaryControls.appendChild(collapsePanelBtn);
+  controls.appendChild(secondaryControls);
 
   toolbar.appendChild(controls);
   panel.appendChild(toolbar);

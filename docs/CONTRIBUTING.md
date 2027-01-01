@@ -57,7 +57,10 @@ npm run build
 # 4. Static public-repo compliance & leak scan
 npm run check:compliance   # or: node scripts/check-compliance.mjs
 
-# 5. Headless Chromium/Edge Desktop + Mobile smoke & overflow check
+# 5. Headless Chromium/Edge Mobile 13-Invariant Layout Gate (360/390/640/768px)
+npm run verify:mobile      # or: node scripts/mobile-layout-audit.mjs
+
+# 6. Full Headless Chromium/Edge Desktop + Mobile E2E & Visual Smoke Suite
 npm run verify:browser     # or: node scripts/verify-browser.mjs
 ```
 
@@ -66,7 +69,8 @@ All checks must pass with zero errors before opening a PR:
 - [ ] `npx vitest run` passes `100%` of test suites
 - [ ] `npm run build` succeeds cleanly
 - [ ] `node scripts/check-compliance.mjs` reports zero findings
-- [ ] `node scripts/verify-browser.mjs` passes Desktop (`1440x900`) & Mobile (`390x844`) checks across Light & Dark themes with zero console/runtime errors and zero horizontal overflow
+- [ ] `npm run verify:mobile` passes all 13 mobile layout invariants at `360x780`, `390x844`, `640x360` & `768x1024` (zero placeholder truncation, zero banner collisions, zero orphan wraps, zero squished pills/headers/breadcrumbs, zero desktop shortcut clutter, zero internal button text clipping, valid touch target minimums)
+- [ ] `node scripts/verify-browser.mjs` passes Desktop (`1440x900`) & Mobile (`390x844` / `360x780` / `640x360` / `768x1024`) checks across Light & Dark themes with zero console/runtime errors and zero horizontal overflow
 - [ ] Public docs and UI remain free of institution-specific names, personal PII, secrets, or external CDNs
 
 ---

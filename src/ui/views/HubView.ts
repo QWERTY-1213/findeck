@@ -496,8 +496,8 @@ export class HubView {
         'data-search': 'hub-directory',
         placeholder: pickUiText(
           lang,
-          '搜科目、制度、奖学金、第二课堂或条款号…',
-          'Search courses, policies, scholarships, clauses…'
+          '搜科目、制度、奖助或条款…',
+          'Search courses, policies, clauses…'
         ),
         'aria-label': pickUiText(lang, '检索资料架', 'Search library'),
       },

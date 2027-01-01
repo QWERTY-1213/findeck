@@ -76,6 +76,18 @@
   .broadsheet-table td {
     padding: 7px 9px;
   }
+
+  .broadsheet-table th {
+    min-width: 4.5em;
+    max-width: 14em;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+  }
+
+  .broadsheet-table th:first-child,
+  .broadsheet-table td:first-child {
+    min-width: 5.5em;
+  }
 }
 
 /* Key Takeaways & Pitfalls Lists */

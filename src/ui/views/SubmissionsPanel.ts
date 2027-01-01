@@ -464,8 +464,8 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
     const dialog = el('div', { className: 'modal-card submissions-modal' });
 
     const header = el('div', { className: 'submissions-modal-header' });
-    const titleBox = el('div');
-    titleBox.appendChild(
+    const titleRow = el('div', { className: 'submissions-modal-title-row' });
+    titleRow.appendChild(
       el('h2', {
         className: 'section-title',
         text:
@@ -474,24 +474,6 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
             : pickUiText(lang, '单向隔离投稿箱（Write-Only）', 'Write-Only Submission Portal'),
       })
     );
-    titleBox.appendChild(
-      el('p', {
-        className: 'section-subtitle',
-        text:
-          this.mode === 'admin-inbox'
-            ? pickUiText(
-                lang,
-                '未审稿件与公开目录物理隔离；原件下载仅在隔离环境核验，转正或清理自动回收物理配额。',
-                'Quarantined submissions stay isolated from public catalogs until approved or purged.'
-              )
-            : pickUiText(
-                lang,
-                '免登录单向投递；文件未经站长审核绝不公开，严禁上传个人隐私表或未授权教材。',
-                'No login needed. Submissions remain strictly private until reviewed. Never upload PII or unauthorized textbooks.'
-              ),
-      })
-    );
-    header.appendChild(titleBox);
 
     const headBtns = el('div', { className: 'submissions-header-actions' });
     if (this.store.isAdminVerified()) {
@@ -511,12 +493,32 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
     }
     const closeBtn = el('button', {
       className: 'btn btn-sm',
-      text: pickUiText(lang, '关闭 (Esc)', 'Close (Esc)'),
       attrs: { type: 'button', 'data-action': 'close-submissions-dialog' },
     });
+    closeBtn.appendChild(document.createTextNode(pickUiText(lang, '关闭', 'Close')));
+    closeBtn.appendChild(el('span', { className: 'desktop-only-hint', text: ' (Esc)' }));
     closeBtn.addEventListener('click', () => this.close());
     headBtns.appendChild(closeBtn);
-    header.appendChild(headBtns);
+    titleRow.appendChild(headBtns);
+    header.appendChild(titleRow);
+
+    header.appendChild(
+      el('p', {
+        className: 'section-subtitle',
+        text:
+          this.mode === 'admin-inbox'
+            ? pickUiText(
+                lang,
+                '未审稿件与公开目录物理隔离；原件下载仅在隔离环境核验，转正或清理自动回收物理配额。',
+                'Quarantined submissions stay isolated from public catalogs until approved or purged.'
+              )
+            : pickUiText(
+                lang,
+                '免登录单向投递；文件未经站长审核绝不公开，严禁上传个人隐私表或未授权教材。',
+                'No login needed. Submissions remain strictly private until reviewed. Never upload PII or unauthorized textbooks.'
+              ),
+      })
+    );
     dialog.appendChild(header);
 
     if (this.notice) {

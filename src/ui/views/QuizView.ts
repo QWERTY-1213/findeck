@@ -136,9 +136,10 @@ export class QuizView {
       analytics.answered > 0
         ? Math.round((analytics.correct / analytics.answered) * 100)
         : 0;
-    const summaryLine = el('div', { className: 'control-row' });
+    const summaryLine = el('div', { className: 'control-row quiz-summary-line' });
     summaryLine.appendChild(
       el('strong', {
+        className: 'quiz-summary-text',
         text: pickLangText(
           lang,
           `总体作答 ${analytics.answered}/${analytics.total} · 正确 ${analytics.correct} · 错题本 ${wrongSet.size}`,
@@ -178,7 +179,14 @@ export class QuizView {
     container.appendChild(breakdownCard);
 
     // Filter Strip
-    const filterStrip = el('div', { className: 'filter-strip' });
+    const filterStrip = el('div', {
+      className: 'filter-strip course-mod-filter-strip',
+      attrs: {
+        role: 'group',
+        tabindex: '0',
+        'aria-label': pickUiText(lang, '按模块筛选测验题', 'Filter quizzes by module'),
+      },
+    });
     const addModPill = (label: string, mod: ModuleId | 'all') => {
       const pill = el('button', {
         className: `pill-btn${ui.quizModFilter === mod && !ui.quizWrongOnly ? ' active' : ''}`,

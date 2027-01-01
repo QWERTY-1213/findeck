@@ -1,0 +1,55 @@
+name: FinDeck CI & Mobile Layout Gate
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check Edge Function shared module parity
+        run: npm run check:edge-shared
+
+      - name: Check built-in course format & index parity
+        run: npm run check:courses
+
+      - name: Check EN-mode localization zero-leak gate
+        run: npm run i18n:check
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit & acceptance tests
+        run: npm test
+
+      - name: Run compliance scan
+        run: npm run check:compliance
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Run 13-invariant mobile layout regression gate (360 / 390 / 640 / 768px)
+        run: npm run verify:mobile
+
+      - name: Run full Desktop + Mobile headless browser E2E suite
+        run: npm run verify:browser

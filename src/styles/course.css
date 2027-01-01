@@ -785,7 +785,7 @@
 
 .logic-figure-node.is-return .logic-figure-step {
   background: var(--quant);
-  color: #ffffff;
+  color: var(--badge-on-quant);
 }
 
 .logic-figure-caption {
@@ -860,7 +860,7 @@
 .acct-eq-tx-btn.active.is-over-limit {
   background: var(--danger);
   border-color: var(--danger);
-  color: #ffffff;
+  color: var(--badge-on-danger);
 }
 
 .acct-eq-tx-btn.is-insufficient {
@@ -1358,5 +1358,70 @@
 
   .split-mobile-collapse-btn {
     display: none;
+  }
+}
+
+@media (max-width: 639px) {
+  .course-mod-filter-strip,
+  .sandbox-presets {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    margin-bottom: 12px;
+    padding-bottom: 2px;
+  }
+
+  .course-mod-filter-strip::-webkit-scrollbar,
+  .sandbox-presets::-webkit-scrollbar {
+    display: none;
+  }
+
+  .course-mod-filter-strip .pill-btn,
+  .sandbox-presets .pill-btn {
+    flex-shrink: 0;
+    min-height: 32px;
+    white-space: nowrap;
+    padding: 5px 10px;
+    font-size: 0.76rem;
+  }
+
+  .quiz-summary-line {
+    gap: 8px;
+    align-items: center;
+  }
+
+  .quiz-summary-text {
+    font-size: 0.82rem;
+    line-height: 1.35;
+    min-width: 0;
+  }
+
+  .kp-head {
+    gap: 8px;
+  }
+
+  .kp-mod-tag {
+    font-size: 0.68rem;
+    line-height: 1.35;
+  }
+
+  .split-visual-pane {
+    padding: 10px 12px;
+    gap: 7px;
+  }
+
+  .split-visual-empty {
+    padding: 7px 10px;
+    font-size: 0.8rem;
+    border-style: dashed;
+    border-color: var(--rule-strong);
+    background: var(--card-soft);
+  }
+
+  .sandbox-dir-header {
+    align-items: center;
   }
 }
