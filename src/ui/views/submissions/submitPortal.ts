@@ -77,6 +77,23 @@ export function renderOpenCampaignsIntoHost(
     });
     errRow.appendChild(retryOpenBtn);
     host.appendChild(errRow);
+  } else if (
+    ctx.openCampaignsLoaded &&
+    !ctx.loadingCampaign &&
+    !ctx.loadedCampaign &&
+    !ctx.campaignSlug.trim()
+  ) {
+    host.hidden = false;
+    host.appendChild(
+      el('div', {
+        className: 'submissions-meta-line',
+        text: pickUiText(
+          lang,
+          '当前暂无开放中的免口令投稿箱；如有老师或管理员提供的标识与投稿码，请在下方手动填写。',
+          'No open passwordless boxes are active right now; enter a campaign slug and intake code below if provided.'
+        ),
+      })
+    );
   } else {
     host.hidden = true;
   }
@@ -397,6 +414,7 @@ export function renderSubmitPortal(ctx: SubmissionsPanelHost, container: HTMLEle
       if (ctx.loadedCampaign && ctx.loadedCampaign.slug !== norm) {
         ctx.loadedCampaign = ctx.openCampaigns.find((c) => c.slug === norm) ?? null;
       }
+      ctx.renderOpenCampaignsSection();
       syncCampaignUiAndSubmitState();
     });
     codeInput.addEventListener('input', () => {

@@ -719,6 +719,18 @@ export class HubView {
     passcodeBtn.addEventListener('click', () => this.store.openMaterialPasscodePanel());
     actionCluster.appendChild(passcodeBtn);
 
+    const submitBtn = el('button', {
+      className: 'hub-quiet-btn is-submit',
+      text: pickUiText(lang, '投稿', 'Submit'),
+      attrs: {
+        type: 'button',
+        'data-action': 'hub-open-submit',
+        title: pickUiText(lang, '单向投稿箱（投递资料给站长审核）', 'Write-only submission portal'),
+      },
+    });
+    submitBtn.addEventListener('click', () => this.store.openSubmissionPortal());
+    actionCluster.appendChild(submitBtn);
+
     const importBtn = el('button', {
       className: 'hub-quiet-btn is-accent',
       text: pickUiText(lang, '+ 导入', '+ Import'),

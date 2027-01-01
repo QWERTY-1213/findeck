@@ -897,15 +897,33 @@ export class FinDeckApp {
     // Bottom Quiet Utility Footer
     const controls = el('div', { className: 'sidebar-controls' });
 
+    const quickActions = el('div', { className: 'sidebar-quick-actions' });
     const importQuickBtn = el('button', {
       className: 'sidebar-import-link',
-      text: pickUiText(lang, '+ 导入文档', '+ Import Document'),
-      attrs: { type: 'button', 'data-action': 'sidebar-import' },
+      text: pickUiText(lang, '+ 导入', '+ Import'),
+      attrs: {
+        type: 'button',
+        'data-action': 'sidebar-import',
+        title: pickUiText(lang, '导入文档或知识包', 'Import document or pack'),
+      },
     });
     importQuickBtn.addEventListener('click', () =>
       this.store.openMaterialUploader(activeTab === 'hub' ? this.getActiveImportPreset() : undefined)
     );
-    controls.appendChild(importQuickBtn);
+    quickActions.appendChild(importQuickBtn);
+
+    const submitQuickBtn = el('button', {
+      className: 'sidebar-submit-link',
+      text: pickUiText(lang, '投稿', 'Submit'),
+      attrs: {
+        type: 'button',
+        'data-action': 'sidebar-submit',
+        title: pickUiText(lang, '单向投稿箱（免登录投递文件）', 'Write-only submission portal'),
+      },
+    });
+    submitQuickBtn.addEventListener('click', () => this.store.openSubmissionPortal());
+    quickActions.appendChild(submitQuickBtn);
+    controls.appendChild(quickActions);
 
     if (!isRunningInNativeAppShell()) {
       controls.appendChild(this.createInstallAppButton(lang, false));

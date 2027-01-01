@@ -547,9 +547,16 @@
   margin: 8px 4px;
 }
 
+.sidebar-quick-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
 .sidebar-import-link {
   width: 100%;
-  padding: 6px 10px;
+  min-width: 0;
+  padding: 6px 8px;
   border: 1px solid var(--rule-strong);
   border-radius: var(--radius-sm);
   background: var(--paper);
@@ -557,6 +564,9 @@
   font-size: 0.8rem;
   font-weight: 600;
   text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
 }
 
@@ -564,6 +574,29 @@
   border-color: var(--accent);
   color: var(--accent);
   background: var(--accent-soft);
+}
+
+.sidebar-submit-link {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--quant);
+  border-radius: var(--radius-sm);
+  background: var(--quant-soft);
+  color: var(--quant);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.sidebar-submit-link:hover {
+  background: var(--quant);
+  border-color: var(--quant);
+  color: var(--badge-on-quant);
 }
 
 .sidebar-install-btn {
@@ -1402,6 +1435,19 @@
   background: var(--ok-soft);
 }
 
+.hub-quiet-btn.is-submit {
+  border-color: var(--quant);
+  background: var(--quant-soft);
+  color: var(--quant);
+  font-weight: 600;
+}
+
+.hub-quiet-btn.is-submit:hover {
+  background: var(--quant);
+  border-color: var(--quant);
+  color: var(--badge-on-quant);
+}
+
 .hub-quiet-btn.is-accent {
   border-color: var(--accent);
   background: var(--accent);
@@ -2069,6 +2115,8 @@ mark.doc-search-hit.active {
   .hub-dir-search-input,
   .hub-index-row,
   .hub-quiet-btn,
+  .sidebar-import-link,
+  .sidebar-submit-link,
   .sidebar-tree-btn,
   .sidebar-tree-subbtn {
     transition: none;

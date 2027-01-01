@@ -2111,6 +2111,79 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   assert(deepLinkCheck.ok, `Wave 1A-Inbox ?submit=<slug> deep link gate failed: ${JSON.stringify(deepLinkCheck)}`);
   await cdp.navigate(baseUrl);
 
+  // Verify homepage Hub & Desktop Sidebar Submit buttons are visible, hit-testable, open the portal, keep slug focus synced, and restore focus on Escape
+  const hubAndSidebarSubmitCheck = await cdp.evaluate(`
+    const waitFor = async (fn, ms = 2500) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (fn()) return true;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      return false;
+    };
+    const isHitTestableBtn = (el) => {
+      if (!el) return false;
+      const st = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      if (st.display === 'none' || st.visibility === 'hidden' || st.pointerEvents === 'none') return false;
+      if (r.width <= 20 || r.height <= 20 || r.left < 0 || r.top < 0 || r.right > window.innerWidth + 1 || r.bottom > window.innerHeight + 1) return false;
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return Boolean(hit && (hit === el || el.contains(hit)));
+    };
+    const testTrigger = async (selector, checkSlugSync = false) => {
+      const closedBefore = !document.querySelector('[data-submissions-dialog="true"]');
+      const btn = document.querySelector(selector);
+      const hitTestable = isHitTestableBtn(btn);
+      if (!closedBefore || !hitTestable) {
+        return { ok: false, selector, closedBefore, hitTestable };
+      }
+      btn.focus();
+      btn.click();
+      const opened = await waitFor(() => Boolean(document.querySelector('[data-submissions-dialog="true"]')));
+      const emptyHintReady = await waitFor(() => {
+        const host = document.querySelector('[data-open-campaigns-host="true"]');
+        return Boolean(host && !host.hidden && (host.textContent || '').trim().length > 0);
+      });
+      let slugSyncOk = true;
+      if (checkSlugSync) {
+        const slugInput = document.querySelector('[data-submissions-dialog="true"] input[type="text"]');
+        const host = document.querySelector('[data-open-campaigns-host="true"]');
+        if (!slugInput || !host) {
+          slugSyncOk = false;
+        } else {
+          slugInput.focus();
+          slugInput.value = 'manual-slug-check';
+          slugInput.dispatchEvent(new Event('input', { bubbles: true }));
+          const hiddenWhileTyping = host.hidden === true && document.activeElement === slugInput;
+          slugInput.value = '';
+          slugInput.dispatchEvent(new Event('input', { bubbles: true }));
+          const restoredWhenCleared = host.hidden === false && document.activeElement === slugInput;
+          slugSyncOk = hiddenWhileTyping && restoredWhenCleared;
+        }
+      }
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      const closed = await waitFor(() => !document.querySelector('[data-submissions-dialog="true"]'));
+      const focusRestored = document.activeElement === btn;
+      return {
+        ok: closedBefore && hitTestable && opened && emptyHintReady && slugSyncOk && closed && focusRestored,
+        closedBefore,
+        hitTestable,
+        opened,
+        emptyHintReady,
+        slugSyncOk,
+        closed,
+        focusRestored,
+      };
+    };
+    const hubRes = await testTrigger('[data-action="hub-open-submit"]', true);
+    const sidebarRes = await testTrigger('[data-action="sidebar-submit"]', false);
+    return { ok: hubRes.ok && sidebarRes.ok, hubRes, sidebarRes };
+  `);
+  assert(
+    hubAndSidebarSubmitCheck.ok,
+    `Hub & Sidebar Submit trigger E2E gate failed: ${JSON.stringify(hubAndSidebarSubmitCheck)}`
+  );
+
   // 8. High-Density University Catalog Stress Test (16+ realistic items across 5 sections + subgroups) + Mobile Zero-Overlap Checks (390x844 & 360x780)
   await cdp.evaluate(`
     const now = Date.now();
@@ -2433,6 +2506,51 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   );
   const mobileToolsDarkShot = path.join(shotDir, 'mobile-tools-dark.png');
   await cdp.screenshot(mobileToolsDarkShot);
+
+  // Mobile Dark Submissions Dialog check from Homepage Hub Submit button (390x844 zero horizontal overflow)
+  await cdp.evaluate(switchTabScript('hub'));
+  const mobileHubSubmitDark = await cdp.evaluate(`
+    const waitFor = async (fn, ms = 2000) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (fn()) return true;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      return false;
+    };
+    const closedBefore = !document.querySelector('[data-submissions-dialog="true"]');
+    const btn = document.querySelector('[data-action="hub-open-submit"]');
+    const st = btn ? getComputedStyle(btn) : null;
+    const rect = btn ? btn.getBoundingClientRect() : null;
+    const hit = rect ? document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) : null;
+    const visible = Boolean(
+      btn &&
+        st &&
+        rect &&
+        st.display !== 'none' &&
+        st.visibility !== 'hidden' &&
+        st.pointerEvents !== 'none' &&
+        rect.width >= 28 &&
+        rect.height >= 28 &&
+        rect.left >= 0 &&
+        rect.top >= 0 &&
+        rect.right <= window.innerWidth + 1 &&
+        rect.bottom <= window.innerHeight + 1 &&
+        hit &&
+        (hit === btn || btn.contains(hit))
+    );
+    if (!closedBefore || !visible) return { ok: false, closedBefore, visible };
+    btn.click();
+    const opened = await waitFor(() => Boolean(document.querySelector('[data-submissions-dialog="true"]')));
+    const overflow = document.documentElement.scrollWidth > window.innerWidth;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    const closed = await waitFor(() => !document.querySelector('[data-submissions-dialog="true"]'));
+    return { ok: closedBefore && visible && opened && !overflow && closed, visible, opened, overflow, closed };
+  `);
+  assert(
+    mobileHubSubmitDark.ok,
+    `Mobile Hub Submit button gate failed: ${JSON.stringify(mobileHubSubmitDark)}`
+  );
 
   // Mobile Dark Submissions Dialog check (390x844 zero horizontal overflow)
   await cdp.evaluate(switchTabScript('materials'));
