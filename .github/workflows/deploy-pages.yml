@@ -97,7 +97,7 @@ jobs:
         run: npm run check:compliance
 
       - name: Install CJK font for Linux headless mobile audit
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei && fc-cache -f
 
       - name: Build offline bundle & run 13-invariant mobile layout gate (360/390/640/768px)
         run: npm run build && npm run verify:mobile

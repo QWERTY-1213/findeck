@@ -46,7 +46,7 @@ jobs:
         run: npm run check:compliance
 
       - name: Install CJK font for Linux headless browser gates
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei && fc-cache -f
 
       - name: Build production bundle
         run: npm run build

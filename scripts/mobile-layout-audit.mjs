@@ -850,7 +850,12 @@ async function runCli() {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   runCli().catch((err) => {
-    console.error('[verify:mobile] FAILED:', err instanceof Error ? err.message : err);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[verify:mobile] FAILED:', msg);
+    if (process.env.GITHUB_ACTIONS === 'true') {
+      const compact = msg.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').slice(0, 1500);
+      console.log(`::error title=verify:mobile::${compact}`);
+    }
     process.exit(1);
   });
 }
