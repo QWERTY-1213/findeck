@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
+
+const CONFIG_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * Zero-dependency build plugin:
@@ -274,8 +277,30 @@ self.addEventListener('fetch', (event) => {
   };
 }
 
+function resolveBuildAppVersion(): string {
+  const fromEnv = String(process.env.FINDECK_APP_VERSION || '').replace(/^v/i, '').trim();
+  if (/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(fromEnv)) {
+    return fromEnv;
+  }
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(CONFIG_DIR, 'package.json'), 'utf8')
+    ) as { version?: unknown };
+    const fromPkg = String(pkg.version || '').replace(/^v/i, '').trim();
+    if (/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(fromPkg)) {
+      return fromPkg;
+    }
+  } catch {
+    // fallback below
+  }
+  return '0.0.0';
+}
+
 export default defineConfig({
   base: './',
+  define: {
+    __FINDECK_APP_VERSION__: JSON.stringify(resolveBuildAppVersion()),
+  },
   plugins: [findeckOfflineSwPlugin()],
   build: {
     outDir: 'dist',

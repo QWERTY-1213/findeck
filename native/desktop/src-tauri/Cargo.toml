@@ -1,6 +1,6 @@
 [package]
 name = "findeck"
-version = "3.2.1"
+version = "3.2.2"
 description = "FinDeck offline academic document decomposition and interactive study workbench"
 edition = "2021"
 

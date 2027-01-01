@@ -21,6 +21,7 @@ import { getSandboxById, getSandboxCountForCourse } from '../data/sandboxes';
 import type { CatalogSectionId } from '../data/materialsTypes';
 import type { LangMode } from '../data/types';
 import { isRunningInNativeAppShell } from './appInstallRuntime';
+import { appUpdateController } from './appUpdateRuntime';
 import {
   clearEl,
   createChevronSvg,
@@ -95,6 +96,7 @@ export class FinDeckApp {
   private searchWrapEl!: HTMLElement;
   private searchDropdownEl!: HTMLElement;
   private searchInputEl!: HTMLInputElement;
+  private updateBannerWrapEl!: HTMLElement;
   private stageEl!: HTMLElement;
   private mobileBottomNavEl!: HTMLElement;
   private mobileHeaderObserver: ResizeObserver | null = null;
@@ -510,6 +512,10 @@ export class FinDeckApp {
       void this.openSubmissionsModal(req);
     });
     this.store.subscribe(() => this.render());
+    appUpdateController.subscribe(() => {
+      this.renderUpdateBanner(this.store.getLang());
+      this.syncCheckUpdateButtonsBusyState();
+    });
     if (typeof window.matchMedia === 'function') {
       this.desktopMediaQuery = window.matchMedia('(min-width: 960px)');
       const onViewportChange = () => {
@@ -524,6 +530,7 @@ export class FinDeckApp {
     }
     this.render();
     this.observeMobileHeaderHeight();
+    appUpdateController.scheduleStartupCheck();
     // Zero-chunk startup probe:
     // - If cloud config or saved-materials hint exists, hydrate right after first paint.
     // - Else probe native indexedDB.databases() (zero JS chunks, ~1ms) so returning users
@@ -657,6 +664,12 @@ export class FinDeckApp {
     });
     this.breadcrumbEl.hidden = true;
 
+    this.updateBannerWrapEl = el('div', {
+      className: 'app-update-banner-wrap',
+      attrs: { 'data-update-region': 'true' },
+    });
+    this.updateBannerWrapEl.hidden = true;
+
     this.stageEl = el('main', {
       className: 'stage-wrap',
       attrs: { id: 'main-stage' },
@@ -665,6 +678,7 @@ export class FinDeckApp {
     mainCol.appendChild(this.mobileHeaderEl);
     mainCol.appendChild(searchWrap);
     mainCol.appendChild(this.breadcrumbEl);
+    mainCol.appendChild(this.updateBannerWrapEl);
     mainCol.appendChild(this.stageEl);
 
     this.mobileBottomNavEl = el('nav', {
@@ -854,6 +868,267 @@ export class FinDeckApp {
     return btn;
   }
 
+  private triggerManualAppUpdateCheck(): void {
+    void appUpdateController.checkNow();
+    if (this.updateBannerWrapEl && !this.updateBannerWrapEl.hidden) {
+      try {
+        this.updateBannerWrapEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } catch {
+        window.scrollTo({ top: 0 });
+      }
+    } else if (window.scrollY > 40) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+
+  private syncCheckUpdateButtonsBusyState(): void {
+    const checking = appUpdateController.getSnapshot().manualStatus === 'checking';
+    for (const btn of this.root.querySelectorAll<HTMLButtonElement>('[data-action="check-app-update"]')) {
+      btn.disabled = checking;
+      btn.setAttribute('aria-busy', String(checking));
+    }
+  }
+
+  private createCheckUpdateButton(lang: LangMode): HTMLElement {
+    const checking = appUpdateController.getSnapshot().manualStatus === 'checking';
+    const btn = el('button', {
+      className: 'btn btn-sm mobile-update-btn',
+      text: pickUiText(lang, '更新', 'Update'),
+      attrs: {
+        type: 'button',
+        'data-action': 'check-app-update',
+        'aria-busy': String(checking),
+        title: pickUiText(lang, '检查应用新版本', 'Check for app updates'),
+        'aria-label': pickUiText(lang, '检查应用新版本', 'Check for app updates'),
+      },
+    }) as HTMLButtonElement;
+    btn.disabled = checking;
+    btn.addEventListener('click', () => {
+      this.triggerManualAppUpdateCheck();
+    });
+    return btn;
+  }
+
+  private renderUpdateBanner(lang: LangMode): void {
+    if (!this.updateBannerWrapEl) return;
+    const snap = appUpdateController.getSnapshot();
+    clearEl(this.updateBannerWrapEl);
+
+    if (!snap.nativeShell) {
+      this.updateBannerWrapEl.hidden = true;
+      return;
+    }
+
+    const hasUpdate = Boolean(snap.availableUpdate);
+    const hasStatus = snap.manualStatus !== 'idle';
+    if (!hasUpdate && !hasStatus) {
+      this.updateBannerWrapEl.hidden = true;
+      return;
+    }
+
+    if (snap.availableUpdate) {
+      const update = snap.availableUpdate;
+      const isAndroid = snap.nativeShell === 'capacitor-android';
+      const isWindows = snap.nativeShell === 'tauri-desktop';
+
+      const card = el('section', {
+        className: 'app-update-banner',
+        attrs: {
+          role: 'region',
+          'aria-label': pickUiText(lang, '应用更新提示', 'App update notice'),
+          'data-app-update-banner': 'available',
+        },
+      });
+
+      const head = el('div', { className: 'app-update-head' });
+      const titleGroup = el('div', { className: 'app-update-title-group' });
+      titleGroup.appendChild(
+        el('span', {
+          className: 'app-update-badge mono',
+          text: update.releaseTag.startsWith('v') || update.releaseTag.startsWith('V')
+            ? update.releaseTag
+            : `v${update.releaseTag}`,
+        })
+      );
+      titleGroup.appendChild(
+        el('strong', {
+          className: 'app-update-title',
+          text: pickUiText(
+            lang,
+            `发现 FinDeck 新版本（当前 v${update.currentVersion}）`,
+            `FinDeck update available (v${update.currentVersion})`
+          ),
+        })
+      );
+      head.appendChild(titleGroup);
+
+      const closeBtn = el('button', {
+        className: 'app-update-close',
+        text: '×',
+        attrs: {
+          type: 'button',
+          'data-action': 'dismiss-app-update',
+          'aria-label': pickUiText(lang, '暂不提示此版本', 'Dismiss this update'),
+          title: pickUiText(lang, '暂不提示此版本', 'Dismiss this update'),
+        },
+      });
+      closeBtn.addEventListener('click', () => {
+        appUpdateController.dismissCurrentUpdate();
+      });
+      head.appendChild(closeBtn);
+      card.appendChild(head);
+
+      const hasDirectAsset = Boolean(update.assetName && update.downloadUrl !== update.releasePageUrl);
+      const hasWinDual = Boolean(isWindows && hasDirectAsset && update.secondaryDownloadUrl);
+      const bodyRow = el('div', { className: 'app-update-body' });
+      bodyRow.appendChild(
+        el('p', {
+          className: 'app-update-desc',
+          text: isAndroid
+            ? pickUiText(
+                lang,
+                '支持直接覆盖安装，保留本地学习进度与文档。',
+                'Install over your current APK to keep local study progress.'
+              )
+            : hasWinDual
+              ? pickUiText(
+                  lang,
+                  '支持下载新版安装版或免安装绿色版（均在浏览器中打开下载）。',
+                  'Download the latest Setup installer or Portable build in your browser.'
+                )
+              : isWindows
+                ? pickUiText(
+                    lang,
+                    '点击前往浏览器下载新版桌面安装包。',
+                    'Open in browser to download the latest Windows installer.'
+                  )
+                : pickUiText(
+                    lang,
+                    '点击前往发布页查看最新客户端版本。',
+                    'Open the release page to view the latest version.'
+                  ),
+        })
+      );
+
+      const actions = el('div', { className: 'app-update-actions' });
+      actions.appendChild(
+        el('a', {
+          className: 'btn btn-sm btn-primary app-update-cta',
+          text:
+            hasDirectAsset && isAndroid
+              ? pickUiText(lang, '下载新版 APK', 'Download APK')
+              : hasWinDual
+                ? pickUiText(lang, '下载安装版', 'Setup (.exe)')
+                : hasDirectAsset && isWindows
+                  ? pickUiText(lang, '下载新版', 'Download')
+                  : pickUiText(lang, '前往更新', 'Get Update'),
+          attrs: {
+            href: update.downloadUrl,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            'data-action': 'download-app-update',
+          },
+        })
+      );
+      if (hasWinDual && update.secondaryDownloadUrl) {
+        actions.appendChild(
+          el('a', {
+            className: 'btn btn-sm app-update-cta',
+            text: pickUiText(lang, '绿色版', 'Portable'),
+            attrs: {
+              href: update.secondaryDownloadUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              'data-action': 'download-app-update-portable',
+            },
+          })
+        );
+      }
+      if (hasDirectAsset) {
+        actions.appendChild(
+          el('a', {
+            className: 'btn btn-sm app-update-cta',
+            text: pickUiText(lang, '发布页', 'Release'),
+            attrs: {
+              href: update.releasePageUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              'data-action': 'open-app-update-release',
+            },
+          })
+        );
+      } else {
+        const laterBtn = el('button', {
+          className: 'btn btn-sm app-update-cta',
+          text: pickUiText(lang, '暂不提示', 'Later'),
+          attrs: {
+            type: 'button',
+            'data-action': 'dismiss-app-update-later',
+          },
+        });
+        laterBtn.addEventListener('click', () => {
+          appUpdateController.dismissCurrentUpdate();
+        });
+        actions.appendChild(laterBtn);
+      }
+      bodyRow.appendChild(actions);
+      card.appendChild(bodyRow);
+
+      this.updateBannerWrapEl.appendChild(card);
+    }
+
+    if (hasStatus) {
+      const statusText =
+        snap.manualStatus === 'checking'
+          ? pickUiText(lang, '正在检查 FinDeck 新版本…', 'Checking for FinDeck updates…')
+          : snap.manualStatus === 'up-to-date'
+            ? pickUiText(
+                lang,
+                `当前已是最新版本 v${snap.currentVersion}。`,
+                `You are already on the latest version (v${snap.currentVersion}).`
+              )
+            : snap.manualStatus === 'offline'
+              ? pickUiText(
+                  lang,
+                  '当前处于离线状态，联网后再检查更新。',
+                  'Currently offline. Connect to the internet to check for updates.'
+                )
+              : pickUiText(
+                  lang,
+                  '暂时无法连接 GitHub 检查更新，请稍后再试。',
+                  'Unable to reach GitHub right now. Please try again later.'
+                );
+
+      const bar = el('div', {
+        className: 'app-update-status',
+        attrs: {
+          role: 'status',
+          'aria-live': 'polite',
+          'data-app-update-banner': snap.manualStatus,
+        },
+      });
+      bar.appendChild(el('span', { className: 'app-update-status-text', text: statusText }));
+      if (snap.manualStatus !== 'checking') {
+        const closeBtn = el('button', {
+          className: 'app-update-close',
+          text: '×',
+          attrs: {
+            type: 'button',
+            'data-action': 'dismiss-app-update-status',
+            'aria-label': pickUiText(lang, '关闭提示', 'Dismiss notice'),
+          },
+        });
+        closeBtn.addEventListener('click', () => {
+          appUpdateController.dismissManualStatus();
+        });
+        bar.appendChild(closeBtn);
+      }
+      this.updateBannerWrapEl.appendChild(bar);
+    }
+
+    this.updateBannerWrapEl.hidden = false;
+  }
+
   private getActiveImportPreset(): { section?: CatalogSectionId; group?: string | null } | undefined {
     const ui = this.store.getUi();
     if (ui.hubDomainFilter !== 'all' && ui.hubDomainFilter !== 'private') {
@@ -961,6 +1236,25 @@ export class FinDeckApp {
       runSampleDownload();
     });
     utilRow.appendChild(sampleLink);
+    if (isRunningInNativeAppShell()) {
+      utilRow.appendChild(el('span', { className: 'sidebar-util-dot', text: '·' }));
+      const checking = appUpdateController.getSnapshot().manualStatus === 'checking';
+      const checkUpdateLink = el('button', {
+        className: 'sidebar-text-link',
+        text: pickUiText(lang, '检查更新', 'Updates'),
+        attrs: {
+          type: 'button',
+          'data-action': 'check-app-update',
+          'aria-busy': String(checking),
+          title: pickUiText(lang, '检查应用新版本', 'Check for app updates'),
+        },
+      }) as HTMLButtonElement;
+      checkUpdateLink.disabled = checking;
+      checkUpdateLink.addEventListener('click', () => {
+        this.triggerManualAppUpdateCheck();
+      });
+      utilRow.appendChild(checkUpdateLink);
+    }
     controls.appendChild(utilRow);
 
     this.sidebarEl.appendChild(controls);
@@ -1570,7 +1864,9 @@ export class FinDeckApp {
     top.appendChild(brandBtn);
 
     const controls = el('div', { className: 'mobile-header-controls' });
-    if (!isRunningInNativeAppShell()) {
+    if (isRunningInNativeAppShell()) {
+      controls.appendChild(this.createCheckUpdateButton(lang));
+    } else {
       controls.appendChild(this.createInstallAppButton(lang, true));
     }
     controls.appendChild(this.createLangSegmented(lang, true));
@@ -1861,6 +2157,7 @@ export class FinDeckApp {
     const progress = this.store.getProgress();
     const lang = progress.lang;
     this.skipLinkEl.textContent = pickUiText(lang, '跳到主内容', 'Skip to main content');
+    this.renderUpdateBanner(lang);
 
     // Hide top global search on Hub so only the dedicated homepage search bar is visible (strictly === 1)
     const isHub = ui.activeTab === 'hub';

@@ -68,7 +68,7 @@ jobs:
             } else {
               tag = `v${pkgVer}`;
             }
-            const verMatch = /(\d+\.\d+\.\d+)/.exec(tag);
+            const verMatch = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(tag);
             const version = verMatch ? verMatch[1] : pkgVer;
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nrelease_tag=${tag}\n`);
             console.log(`Resolved version=${version}, release_tag=${tag}`);
@@ -122,6 +122,7 @@ jobs:
 
       - name: Build production web bundle
         env:
+          FINDECK_APP_VERSION: ${{ steps.meta.outputs.version }}
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
           VITE_SUPABASE_FUNCTION_NAME: ${{ vars.VITE_SUPABASE_FUNCTION_NAME }}
