@@ -149,6 +149,10 @@ export interface MaterialsViewHost {
   pasteJsonText: string;
   showCloudPanel: boolean;
   showPasscodePanel: boolean;
+  passcodeBusy: boolean;
+  passcodeOpSeq: number;
+  passcodeDraft: string | null;
+  passcodeReveal: boolean;
   presetCatalogSection: CatalogSectionId | null;
   presetCatalogGroup: string | null;
   confirmDeleteId: string | null;

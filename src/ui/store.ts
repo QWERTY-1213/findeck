@@ -121,12 +121,22 @@ export interface MaterialsRuntimeState {
   loading: boolean;
   error: string | null;
   activePasscode: string;
+  unlockedPrivateCount: number;
   hasAdminToken: boolean;
   adminVerified: boolean;
   inboxEnabled: boolean;
   pendingInboxCount: number;
   cloudHealth: CloudHealthInfo | null;
   cloudConfig: CloudBackendConfig | null;
+}
+
+export interface PasscodeApplyResult {
+  ok: boolean;
+  cleared: boolean;
+  superseded?: boolean;
+  privateCount: number;
+  unlockedItems: MaterialRecord[];
+  error: string | null;
 }
 
 export interface PendingMaterialIntent {
@@ -213,6 +223,8 @@ export class AppStore {
   private adminVerifySeq = 0;
   private configSeq = 0;
   private refreshSeq = 0;
+  private passcodeSeq = 0;
+  private materialSelectSeq = 0;
   private detailSeq = 0;
   private dynamicCourseEpoch = 0;
   private dynamicCourses = new Map<string, DynamicCourseRuntime>();
@@ -259,7 +271,7 @@ export class AppStore {
       materialsDocTypeFilter: 'all',
       materialsModFilter: 'all',
       materialsFormatFilter: 'all',
-      selectedMaterialId: BUILTIN_POLICY_GUIDE_ID,
+      selectedMaterialId: null,
     };
 
     this.cloudConfig = loadCloudConfig(this.storage, readEnvCloudDefaults());
@@ -451,14 +463,12 @@ export class AppStore {
   }
 
   getAllCatalogMaterials(): MaterialRecord[] {
-    const lang = this.progress.lang;
-    const builtinPolicy = getLoadedBuiltinPolicyGuide(lang) ?? getBuiltinPolicyGuideStub(lang);
     if (this.getCurrentMode() === 'cloud' && this.localOnlyMaterialsList.length > 0) {
       const cloudIds = new Set(this.userMaterialsList.map((m) => m.id));
       const extraLocal = this.localOnlyMaterialsList.filter((m) => !cloudIds.has(m.id));
-      return [builtinPolicy, ...extraLocal, ...this.userMaterialsList];
+      return [...extraLocal, ...this.userMaterialsList];
     }
-    return [builtinPolicy, ...this.userMaterialsList];
+    return [...this.userMaterialsList];
   }
 
   getMaterialsState(): MaterialsRuntimeState {
@@ -472,9 +482,16 @@ export class AppStore {
             ...this.userMaterialsList,
           ]
         : this.userMaterialsList;
+    const allItems = this.getAllCatalogMaterials();
+    let unlockedPrivateCount = 0;
+    if (this.activePasscode.trim().length > 0) {
+      for (let i = 0; i < allItems.length; i += 1) {
+        if (allItems[i].visibility === 'private') unlockedPrivateCount += 1;
+      }
+    }
     return {
       mode,
-      items: this.getAllCatalogMaterials(),
+      items: allItems,
       userItems: combinedUser,
       loading: this.materialsLoading,
       error:
@@ -487,6 +504,7 @@ export class AppStore {
               'Failed to load documents.'
             ),
       activePasscode: this.activePasscode,
+      unlockedPrivateCount,
       hasAdminToken: this.adminToken.trim().length > 0,
       adminVerified: this.adminVerified,
       inboxEnabled: this.isInboxEnabled(),
@@ -715,17 +733,82 @@ export class AppStore {
     await this.refreshMaterials(silentIfEmpty);
   }
 
-  async setPasscode(passcode: string): Promise<void> {
-    this.activePasscode = passcode.trim();
+  async setPasscode(passcode: string): Promise<PasscodeApplyResult> {
+    const seq = ++this.passcodeSeq;
+    const trimmed = passcode.trim();
+    const prevSelectedId = this.ui.selectedMaterialId;
+    const prevSelectSeq = this.materialSelectSeq;
+    this.activePasscode = trimmed;
     this.detailSeq += 1;
     this.invalidateAllDynamicCourses();
     this.userMaterialsList = [];
     this.localOnlyMaterialsList = [];
+    const expectedRefreshSeq = this.refreshSeq + 1;
     await this.refreshMaterials();
+
+    if (seq !== this.passcodeSeq || this.refreshSeq !== expectedRefreshSeq) {
+      return {
+        ok: false,
+        cleared: trimmed.length === 0,
+        superseded: true,
+        privateCount: 0,
+        unlockedItems: [],
+        error: null,
+      };
+    }
+
+    const locale = this.progress.lang === 'en' ? 'en' : 'zh-CN';
+    const allItemsNow = this.getAllCatalogMaterials();
+    const unlockedItems = allItemsNow
+      .filter((m) => m.visibility === 'private')
+      .sort((a, b) =>
+        a.fileName.localeCompare(b.fileName, locale, { numeric: true }) ||
+        a.title.localeCompare(b.title, locale, { numeric: true })
+      );
+
+    if (this.materialsError === null && trimmed && unlockedItems.length > 0) {
+      const userSelectedDuringRefresh =
+        this.materialSelectSeq !== prevSelectSeq &&
+        (this.ui.selectedMaterialId === null ||
+          allItemsNow.some((m) => m.id === this.ui.selectedMaterialId));
+      const hadPrivateSelected = Boolean(
+        prevSelectedId && unlockedItems.some((m) => m.id === prevSelectedId)
+      );
+      const targetSelectedId = userSelectedDuringRefresh
+        ? this.ui.selectedMaterialId
+        : hadPrivateSelected
+          ? prevSelectedId!
+          : unlockedItems[0].id;
+      const needsSelectChange = this.ui.selectedMaterialId !== targetSelectedId;
+      const needsFilterReset =
+        this.ui.materialsDocTypeFilter !== 'all' ||
+        this.ui.materialsModFilter !== 'all' ||
+        this.ui.materialsFormatFilter !== 'all';
+      if (needsSelectChange || needsFilterReset) {
+        this.ui = {
+          ...this.ui,
+          materialsDocTypeFilter: 'all',
+          materialsModFilter: 'all',
+          materialsFormatFilter: 'all',
+          selectedMaterialId: targetSelectedId,
+        };
+        this.mutationRevision += 1;
+        this.notify();
+      }
+    }
+
+    return {
+      ok: this.materialsError === null,
+      cleared: trimmed.length === 0,
+      privateCount: unlockedItems.length,
+      unlockedItems,
+      error: this.materialsError,
+    };
   }
 
   async refreshMaterials(silentIfEmpty = false): Promise<void> {
     const seq = ++this.refreshSeq;
+    const selectSeqAtStart = this.materialSelectSeq;
     this.detailSeq += 1;
     const prevUserCount = this.userMaterialsList.length;
     const prevLocalCount = this.localOnlyMaterialsList.length;
@@ -790,13 +873,15 @@ export class AppStore {
       this.lastRefreshFailedAt = 0;
 
       const allItems = this.getAllCatalogMaterials();
+      const userExplicitlyCleared =
+        this.materialSelectSeq !== selectSeqAtStart && this.ui.selectedMaterialId === null;
       if (
         this.ui.selectedMaterialId &&
         !allItems.some((m) => m.id === this.ui.selectedMaterialId)
       ) {
         this.ui = { ...this.ui, selectedMaterialId: allItems[0]?.id ?? null };
         didChange = true;
-      } else if (!this.ui.selectedMaterialId && allItems.length > 0) {
+      } else if (!this.ui.selectedMaterialId && !userExplicitlyCleared && allItems.length > 0) {
         this.ui = { ...this.ui, selectedMaterialId: allItems[0].id };
         didChange = true;
       }
@@ -810,7 +895,7 @@ export class AppStore {
         !this.ui.selectedMaterialId ||
         !allFallback.some((m) => m.id === this.ui.selectedMaterialId)
       ) {
-        this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
+        this.ui = { ...this.ui, selectedMaterialId: allFallback[0]?.id ?? null };
       }
       this.materialsErrorRaw = err;
       this.materialsError = localizeErrorMessage(
@@ -1017,7 +1102,7 @@ export class AppStore {
       };
     }
     if (this.ui.selectedMaterialId === id) {
-      this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
+      this.ui = { ...this.ui, selectedMaterialId: null };
     }
     await this.refreshMaterials();
   }
@@ -1105,6 +1190,7 @@ export class AppStore {
       }
 
       this.refreshSeq += 1;
+      this.passcodeSeq += 1;
       this.detailSeq += 1;
       this.adminVerifySeq += 1;
       this.cloudConfig = valid.config;
@@ -1150,7 +1236,7 @@ export class AppStore {
       this.materialsError = null;
       this.ui = {
         ...this.ui,
-        selectedMaterialId: items[0]?.id ?? BUILTIN_POLICY_GUIDE_ID,
+        selectedMaterialId: items[0]?.id ?? null,
       };
       this.mutationRevision += 1;
       this.notify();
@@ -1174,6 +1260,7 @@ export class AppStore {
 
   async disconnectCloudBackend(): Promise<void> {
     this.configSeq += 1;
+    this.passcodeSeq += 1;
     this.detailSeq += 1;
     this.adminVerifySeq += 1;
     clearCloudConfig(this.storage);
@@ -1191,7 +1278,7 @@ export class AppStore {
     this.userMaterialsList = [];
     this.localOnlyMaterialsList = [];
     this.invalidateAllDynamicCourses();
-    this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
+    this.ui = { ...this.ui, selectedMaterialId: null };
     await this.refreshMaterials();
   }
 
@@ -1239,6 +1326,7 @@ export class AppStore {
   }
 
   selectMaterial(id: string | null): void {
+    this.materialSelectSeq += 1;
     if (this.ui.selectedMaterialId === id) return;
     this.ui = { ...this.ui, selectedMaterialId: id };
     this.mutationRevision += 1;
@@ -1266,6 +1354,7 @@ export class AppStore {
     }
   ): void {
     this.jumpNonce += 1;
+    this.materialSelectSeq += 1;
     this.pendingMaterialIntent = {
       anchor: options?.anchor ?? null,
       readerMode: options?.readerMode ?? null,
@@ -1288,13 +1377,11 @@ export class AppStore {
     this.mutationRevision += 1;
     this.notify();
     void this.ensureMaterialsLoaded();
-    if (id === BUILTIN_POLICY_GUIDE_ID) {
-      void this.ensureFullPolicyGuideLoaded().catch(() => undefined);
-    }
   }
 
   openMaterialUploader(preset?: { section?: CatalogSectionId; group?: string | null }): void {
     this.jumpNonce += 1;
+    this.materialSelectSeq += 1;
     this.pendingMaterialIntent = {
       anchor: null,
       readerMode: null,
@@ -1317,6 +1404,7 @@ export class AppStore {
 
   openMaterialPasscodePanel(): void {
     this.jumpNonce += 1;
+    this.materialSelectSeq += 1;
     this.pendingMaterialIntent = {
       anchor: null,
       readerMode: null,
@@ -1356,9 +1444,6 @@ export class AppStore {
     this.notify();
     if (tab === 'materials' || tab === 'hub') {
       void this.ensureMaterialsLoaded();
-    }
-    if (tab === 'materials') {
-      void this.ensureFullPolicyGuideLoaded().catch(() => undefined);
     }
   }
 
@@ -1757,19 +1842,6 @@ export class AppStore {
     this.applyThemeToDocument();
     this.persist();
     this.notify();
-    const needsPolicyLoad =
-      lang === 'bi'
-        ? !getLoadedBuiltinPolicyGuide('zh') || !getLoadedBuiltinPolicyGuide('en')
-        : !getLoadedBuiltinPolicyGuide(lang);
-    if (
-      needsPolicyLoad &&
-      (Boolean(getLoadedBuiltinPolicyGuide('zh')) ||
-        Boolean(getLoadedBuiltinPolicyGuide('en')) ||
-        (this.ui.activeTab === 'materials' &&
-          (!this.ui.selectedMaterialId || this.ui.selectedMaterialId === BUILTIN_POLICY_GUIDE_ID)))
-    ) {
-      void this.ensureFullPolicyGuideLoaded().catch(() => undefined);
-    }
   }
 
   toggleTheme(): void {

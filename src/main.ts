@@ -23,10 +23,59 @@ function bootstrap(): void {
       window.location.hostname === '127.0.0.1' ||
       window.location.hostname === 'localhost')
   ) {
+    const bootTimeMs = Date.now();
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    if (hadController) {
+      let swReloadScheduled = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (swReloadScheduled) return;
+        // Only auto-reload when a new SW activates shortly after cold open (e.g. healing a stale shell)
+        // and the user is not actively typing in a form field; long study sessions stay uninterrupted.
+        if (Date.now() - bootTimeMs > 12_000) return;
+        if (store.getMaterialsState().activePasscode) return;
+        if (document.querySelector('[data-input="passcode-unlock"]')) return;
+        const active = document.activeElement;
+        if (
+          active &&
+          (active.tagName === 'INPUT' ||
+            active.tagName === 'TEXTAREA' ||
+            active.tagName === 'SELECT' ||
+            (active as HTMLElement).isContentEditable)
+        ) {
+          return;
+        }
+        const KEY = 'findeck_sw_reload_ts';
+        const now = Date.now();
+        try {
+          const prev = Number(window.sessionStorage.getItem(KEY) || '0');
+          if (Number.isFinite(prev) && prev > 0 && now - prev < 30_000) return;
+          window.sessionStorage.setItem(KEY, String(now));
+        } catch {
+          return;
+        }
+        swReloadScheduled = true;
+        window.location.reload();
+      });
+    }
+
     const scheduleSwRegister = () => {
       const registerSw = () => {
         navigator.serviceWorker
           .register('./sw.js', { scope: './', updateViaCache: 'none' })
+          .then((reg) => {
+            if (reg.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+            reg.addEventListener('updatefound', () => {
+              const installing = reg.installing;
+              if (!installing) return;
+              installing.addEventListener('statechange', () => {
+                if (installing.state === 'installed' && reg.waiting) {
+                  reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                }
+              });
+            });
+          })
           .catch(() => {
             // Non-fatal in restricted WebViews or file://
           });

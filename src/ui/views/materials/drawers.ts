@@ -4,20 +4,27 @@ import {
   formatCatalogDomainLabel,
   getCatalogSectionMeta,
   isCanonicalCatalogDomainLabel,
+  localizeCatalogGroup,
   resolveMaterialCatalog,
   sanitizeCatalogGroup,
 } from '../../../core/catalog';
 import { isDynamicCourseMaterial } from '../../../core/dynamicCourse';
+import { makeDirectoryFolderKey } from '../../../core/materialsDirectory';
 import {
   type CatalogSectionId,
   type DocumentType,
   type MaterialRecord,
+  MIN_PASSCODE_LENGTH,
 } from '../../../data/materialsTypes';
 import type { LangMode } from '../../../data/types';
 import { el, localizeDualMessage, localizeErrorMessage, pickLangText, pickUiText } from '../../dom';
 import type { CloudFormDraft, InlineEditDraft, MaterialsViewHost } from './shared';
 
 export function renderPasscodePanel(ctx: MaterialsViewHost, lang: LangMode, currentPasscode: string): HTMLElement {
+    const draftValue = ctx.passcodeDraft ?? currentPasscode;
+    ctx.passcodeDraft = draftValue;
+    const isBusy = ctx.passcodeBusy;
+
     const card = el('div', { className: 'card materials-drawer' });
     card.appendChild(
       el('h3', {
@@ -30,57 +37,272 @@ export function renderPasscodePanel(ctx: MaterialsViewHost, lang: LangMode, curr
         className: 'view-subtitle',
         text: pickLangText(
           lang,
-          '输入作者私下授予的访问口令（至少 8 位）即可解锁对应私密规章或课程资料；口令仅驻留页面内存，刷新即清空。',
-          'Enter a passcode shared by the author (min 8 chars). Kept strictly in volatile page memory.'
+          '输入作者私下授予的访问口令（至少 8 位）即可解锁对应私密规章或课程原件；口令仅驻留页面内存，刷新即清空。',
+          'Enter a passcode shared by the author (min 8 chars) to unlock private policies or course originals. Kept strictly in volatile page memory.'
         ),
       })
     );
 
     const row = el('div', { className: 'materials-inline-form' });
+    const inputWrap = el('div', { className: 'passcode-input-wrap' });
     const input = el('input', {
-      className: 'field-input',
+      className: 'field-input passcode-field-input',
       attrs: {
-        type: 'password',
-        value: currentPasscode,
-        placeholder: pickLangText(lang, '输入访问口令...', 'Enter access passcode...'),
+        type: ctx.passcodeReveal ? 'text' : 'password',
+        value: draftValue,
+        autocomplete: 'off',
+        spellcheck: 'false',
+        placeholder: pickUiText(lang, '输入访问口令…', 'Enter access passcode…'),
         'data-input': 'passcode-unlock',
       },
     }) as HTMLInputElement;
-    row.appendChild(input);
-
-    const applyBtn = el('button', {
-      className: 'btn btn-primary',
-      text: pickLangText(lang, '验证并刷新', 'Unlock & Refresh'),
-      attrs: { type: 'button', 'data-action': 'apply-passcode' },
+    input.disabled = isBusy;
+    input.addEventListener('input', () => {
+      ctx.passcodeDraft = input.value;
     });
-    applyBtn.addEventListener('click', async () => {
-      ctx.statusNotice = null;
-      await ctx.store.setPasscode(input.value);
-      ctx.showPasscodePanel = false;
-      ctx.statusNotice = {
-        kind: 'info',
-        text: input.value.trim()
-          ? pickLangText(lang, '已应用访问口令并刷新资料列表。', 'Passcode applied and catalog refreshed.')
-          : pickLangText(lang, '已清除访问口令，仅显示公开资料。', 'Passcode cleared; showing public documents only.'),
-      };
+    inputWrap.appendChild(input);
+
+    const revealBtn = el('button', {
+      className: 'passcode-reveal-btn',
+      text: ctx.passcodeReveal
+        ? pickUiText(lang, '隐藏', 'Hide')
+        : pickUiText(lang, '显示', 'Show'),
+      attrs: {
+        type: 'button',
+        'data-action': 'toggle-passcode-reveal',
+        'aria-pressed': String(ctx.passcodeReveal),
+        'aria-label': ctx.passcodeReveal
+          ? pickUiText(lang, '隐藏口令', 'Hide passcode')
+          : pickUiText(lang, '显示口令', 'Show passcode'),
+      },
+    }) as HTMLButtonElement;
+    revealBtn.disabled = isBusy;
+    revealBtn.addEventListener('click', () => {
+      ctx.passcodeReveal = !ctx.passcodeReveal;
       ctx.rerender();
     });
-    row.appendChild(applyBtn);
+    inputWrap.appendChild(revealBtn);
+    row.appendChild(inputWrap);
 
-    if (currentPasscode) {
+    const submitPasscode = async () => {
+      if (ctx.passcodeBusy) return;
+      const trimmed = (ctx.passcodeDraft ?? input.value).trim();
+      const activeLang = ctx.store.getLang();
+      if (trimmed.length > 0 && trimmed.length < MIN_PASSCODE_LENGTH) {
+        ctx.statusNotice = {
+          kind: 'error',
+          text: pickUiText(
+            activeLang,
+            `访问口令至少需要 ${MIN_PASSCODE_LENGTH} 位字符，请核对后重试。`,
+            `Passcode must be at least ${MIN_PASSCODE_LENGTH} characters.`
+          ),
+        };
+        ctx.rerender();
+        return;
+      }
+
+      const opSeq = ++ctx.passcodeOpSeq;
+      ctx.passcodeBusy = true;
+      ctx.statusNotice = null;
+      ctx.rerender();
+
+      try {
+        const res = await ctx.store.setPasscode(trimmed);
+        if (opSeq !== ctx.passcodeOpSeq || !ctx.lastContainer?.isConnected) return;
+        if (res.superseded) return;
+        const nowLang = ctx.store.getLang();
+        if (res.cleared) {
+          ctx.passcodeDraft = null;
+          ctx.passcodeReveal = false;
+          if (res.ok) {
+            ctx.showPasscodePanel = false;
+            ctx.statusNotice = {
+              kind: 'info',
+              text: pickUiText(
+                nowLang,
+                '已清除访问口令，仅显示公开资料。',
+                'Passcode cleared; showing public documents only.'
+              ),
+            };
+          } else {
+            ctx.showPasscodePanel = true;
+            ctx.statusNotice = {
+              kind: 'error',
+              text: pickUiText(
+                nowLang,
+                '已清除本机内存中的访问口令，但刷新公开列表失败，请检查网络后重试。',
+                'Passcode cleared from memory, but refreshing public documents failed. Check network and retry.'
+              ),
+            };
+          }
+        } else if (!res.ok) {
+          // Keep drawer open on network / rate-limit error; matState.error displays the exact failure banner
+          ctx.showPasscodePanel = true;
+        } else if (res.privateCount > 0) {
+          ctx.showPasscodePanel = false;
+          ctx.passcodeDraft = null;
+          ctx.passcodeReveal = false;
+          // Auto-expand the directory panel and EVERY folder holding newly unlocked private files
+          ctx.dirPanelCollapsed = false;
+          ctx.dirQuery = '';
+          ctx.dirLastNormalizedQuery = '';
+          ctx.dirSearchCollapsedFolders.clear();
+          const groupCounts = new Map<string, number>();
+          for (const item of res.unlockedItems) {
+            const placement = resolveMaterialCatalog(item);
+            const folderKey = makeDirectoryFolderKey(placement.section, placement.group);
+            ctx.dirCollapsedFolders.delete(folderKey);
+            ctx.dirExpandedFolders.add(folderKey);
+            const grpLabel =
+              localizeCatalogGroup(placement.section, placement.group, nowLang) ||
+              pickUiText(
+                nowLang,
+                getCatalogSectionMeta(placement.section).labelZh,
+                getCatalogSectionMeta(placement.section).labelEn
+              );
+            groupCounts.set(grpLabel, (groupCounts.get(grpLabel) ?? 0) + 1);
+          }
+          const breakdown = Array.from(groupCounts.entries())
+            .map(([name, cnt]) =>
+              pickUiText(nowLang, `${name} ${cnt} 份`, `${name} (${cnt})`)
+            )
+            .join(' · ');
+          ctx.statusNotice = {
+            kind: 'info',
+            text: pickUiText(
+              nowLang,
+              `已解锁 ${res.privateCount} 份私密原件（${breakdown}），下方目录已自动展开，可直接点击查看或下载。`,
+              `Unlocked ${res.privateCount} private files (${breakdown}). Folders are expanded below — select any file to view or download.`
+            ),
+          };
+        } else {
+          // Valid request, 0 private files matched -> warn honestly & keep drawer open for instant correction
+          ctx.showPasscodePanel = true;
+          ctx.statusNotice = {
+            kind: 'error',
+            text: pickUiText(
+              nowLang,
+              '未匹配到该口令对应的私密原件（请核对拼写、大小写，并确认无多余空格）。',
+              'No private files matched this passcode (check spelling, letter case, and extra spaces).'
+            ),
+          };
+        }
+      } catch (err) {
+        if (opSeq !== ctx.passcodeOpSeq || !ctx.lastContainer?.isConnected) return;
+        ctx.showPasscodePanel = true;
+        ctx.statusNotice = {
+          kind: 'error',
+          text: localizeErrorMessage(
+            ctx.store.getLang(),
+            err,
+            '口令验证请求异常，请检查网络后重试。',
+            'Passcode verification failed unexpectedly. Please check your connection and retry.'
+          ),
+        };
+      } finally {
+        if (opSeq === ctx.passcodeOpSeq) {
+          ctx.passcodeBusy = false;
+          if (ctx.lastContainer?.isConnected) {
+            ctx.rerender();
+            if (!ctx.showPasscodePanel) {
+              window.requestAnimationFrame(() => {
+                const anchorEl =
+                  ctx.lastContainer?.querySelector<HTMLElement>('.materials-notice-banner') ??
+                  ctx.dirPanelEl;
+                anchorEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              });
+            }
+          }
+        }
+      }
+    };
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void submitPasscode();
+      }
+    });
+
+    const actionsWrap = el('div', { className: 'passcode-actions-row' });
+    const applyBtn = el('button', {
+      className: 'btn btn-primary',
+      text: isBusy
+        ? pickUiText(lang, '验证中…', 'Verifying…')
+        : pickUiText(lang, '验证并刷新', 'Unlock & Refresh'),
+      attrs: { type: 'button', 'data-action': 'apply-passcode' },
+    }) as HTMLButtonElement;
+    applyBtn.disabled = isBusy;
+    applyBtn.addEventListener('click', () => {
+      void submitPasscode();
+    });
+    actionsWrap.appendChild(applyBtn);
+
+    if (currentPasscode && !isBusy) {
       const clearBtn = el('button', {
         className: 'btn btn-sm',
-        text: pickLangText(lang, '清除口令', 'Clear'),
-        attrs: { type: 'button' },
-      });
+        text: pickUiText(lang, '清除口令', 'Clear'),
+        attrs: { type: 'button', 'data-action': 'clear-passcode' },
+      }) as HTMLButtonElement;
       clearBtn.addEventListener('click', async () => {
-        await ctx.store.setPasscode('');
-        ctx.showPasscodePanel = false;
+        if (ctx.passcodeBusy) return;
+        const opSeq = ++ctx.passcodeOpSeq;
+        ctx.passcodeBusy = true;
+        ctx.statusNotice = null;
         ctx.rerender();
+        try {
+          const res = await ctx.store.setPasscode('');
+          if (opSeq !== ctx.passcodeOpSeq || !ctx.lastContainer?.isConnected) return;
+          if (res.superseded) return;
+          ctx.passcodeDraft = null;
+          ctx.passcodeReveal = false;
+          const nowLang = ctx.store.getLang();
+          if (res.ok) {
+            ctx.showPasscodePanel = false;
+            ctx.statusNotice = {
+              kind: 'info',
+              text: pickUiText(
+                nowLang,
+                '已清除访问口令，仅显示公开资料。',
+                'Passcode cleared; showing public documents only.'
+              ),
+            };
+          } else {
+            ctx.showPasscodePanel = true;
+            ctx.statusNotice = {
+              kind: 'error',
+              text: pickUiText(
+                nowLang,
+                '已清除本机内存中的访问口令，但刷新公开列表失败，请检查网络后重试。',
+                'Passcode cleared from memory, but refreshing public documents failed. Check network and retry.'
+              ),
+            };
+          }
+        } catch (err) {
+          if (opSeq !== ctx.passcodeOpSeq || !ctx.lastContainer?.isConnected) return;
+          ctx.showPasscodePanel = true;
+          ctx.statusNotice = {
+            kind: 'error',
+            text: localizeErrorMessage(
+              ctx.store.getLang(),
+              err,
+              '清除口令后刷新失败，请重试。',
+              'Failed to refresh after clearing passcode.'
+            ),
+          };
+        } finally {
+          if (opSeq === ctx.passcodeOpSeq) {
+            ctx.passcodeBusy = false;
+            if (ctx.lastContainer?.isConnected) {
+              ctx.rerender();
+            }
+          }
+        }
       });
-      row.appendChild(clearBtn);
+      actionsWrap.appendChild(clearBtn);
     }
 
+    row.appendChild(actionsWrap);
     card.appendChild(row);
     return card;
   }

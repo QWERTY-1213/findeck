@@ -42,6 +42,7 @@ const IDB_VERSION = 1;
 const IDB_META_STORE = 'materials_meta';
 const IDB_BLOB_STORE = 'materials_blobs';
 const CLOUD_TIMEOUT_MS = 15_000;
+const CLOUD_FILE_TIMEOUT_MS = 45_000;
 
 interface StoredLocalMaterial extends MaterialRecord {
   passcodeHash?: string;
@@ -535,10 +536,15 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
   private readonly fetchImpl: typeof fetch;
   private readonly baseEndpoint: string;
   private readonly anonKey: string;
+  private readonly fileTimeoutMs: number;
   private readonly recordCache = new Map<string, MaterialRecord>();
   private healthCache: CloudHealthInfo | null = null;
 
-  constructor(config: CloudBackendConfig, fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
+  constructor(
+    config: CloudBackendConfig,
+    fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    timeouts?: { fileTimeoutMs?: number }
+  ) {
     const valid = validateCloudConfig(config);
     if (!valid.ok) {
       throw new Error(valid.error);
@@ -546,6 +552,10 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
     this.baseEndpoint = `${valid.config.supabaseUrl}/functions/v1/${valid.config.functionName}`;
     this.anonKey = valid.config.supabaseAnonKey;
     this.fetchImpl = fetchImpl;
+    this.fileTimeoutMs =
+      typeof timeouts?.fileTimeoutMs === 'number' && timeouts.fileTimeoutMs > 0
+        ? timeouts.fileTimeoutMs
+        : CLOUD_FILE_TIMEOUT_MS;
   }
 
   getCachedHealth(): CloudHealthInfo | null {
@@ -640,16 +650,21 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
     return headers;
   }
 
-  private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  private async fetchWithTimeout(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number = CLOUD_TIMEOUT_MS
+  ): Promise<Response> {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller
-      ? setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS)
+      ? setTimeout(() => controller.abort(), timeoutMs)
       : null;
     try {
       return await this.fetchImpl(url, controller ? { ...init, signal: controller.signal } : init);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        throw new Error('云端请求超时（15 秒），请检查网络连接。 / Cloud request timed out.');
+        const secs = Math.round(timeoutMs / 1000);
+        throw new Error(`云端请求超时（${secs} 秒），请检查网络连接。 / Cloud request timed out (${secs}s).`);
       }
       throw err;
     } finally {
@@ -737,27 +752,104 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
       cached = (await this.getMaterialDetail(id, options)) ?? undefined;
     }
 
-    const fileRes = await this.fetchWithTimeout(
-      `${this.baseEndpoint}/materials/${encodeURIComponent(id)}/file`,
-      {
-        method: 'GET',
-        headers: this.buildHeaders(options),
-      }
-    );
-    if (fileRes.status === 404) return null;
-    if (!fileRes.ok) {
-      throw new Error(await this.parseError(fileRes));
-    }
+    const timeoutMs = this.fileTimeoutMs;
+    const secs = Math.max(1, Math.round(timeoutMs / 1000));
+    const timeoutErr = () =>
+      new Error(`云端原件下载超时（${secs} 秒），请检查网络连接。 / File download timed out (${secs}s).`);
 
-    const buf = await fileRes.arrayBuffer();
-    const canonicalMime = cached
-      ? defaultMimeForFormat(cached.format)
-      : 'application/octet-stream';
-    return {
-      bytes: new Uint8Array(buf),
-      mimeType: canonicalMime,
-      fileName: cached?.fileName || `${id}.bin`,
-    };
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let rejectOnTimeout: ((err: Error) => void) | null = null;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      rejectOnTimeout = reject;
+    });
+    timeoutPromise.catch(() => undefined);
+    let activeResponse: Response | null = null;
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller?.abort();
+      if (activeReader) {
+        void activeReader.cancel().catch(() => undefined);
+      } else {
+        void activeResponse?.body?.cancel().catch(() => undefined);
+      }
+      rejectOnTimeout?.(timeoutErr());
+    }, timeoutMs);
+
+    try {
+      const fetchPromise = this.fetchImpl(
+        `${this.baseEndpoint}/materials/${encodeURIComponent(id)}/file`,
+        {
+          method: 'GET',
+          headers: this.buildHeaders(options),
+          ...(controller ? { signal: controller.signal } : {}),
+        }
+      );
+      fetchPromise.then(
+        (res) => {
+          if (timedOut) void res.body?.cancel().catch(() => undefined);
+        },
+        () => undefined
+      );
+      const fileRes = await Promise.race([fetchPromise, timeoutPromise]);
+      activeResponse = fileRes;
+      if (fileRes.status === 404) return null;
+      if (!fileRes.ok) {
+        const errPromise = this.parseError(fileRes);
+        errPromise.catch(() => undefined);
+        throw new Error(await Promise.race([errPromise, timeoutPromise]));
+      }
+
+      // Stream-read via an owned reader so timeout can genuinely cancel even locked streams
+      let bytes: Uint8Array;
+      if (fileRes.body && typeof fileRes.body.getReader === 'function') {
+        const reader = fileRes.body.getReader();
+        activeReader = reader;
+        const readAll = (async () => {
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              total += value.byteLength;
+            }
+          }
+          const out = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of chunks) {
+            out.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          return out;
+        })();
+        readAll.catch(() => undefined);
+        bytes = await Promise.race([readAll, timeoutPromise]);
+      } else {
+        const bodyPromise = fileRes.arrayBuffer();
+        bodyPromise.catch(() => undefined);
+        bytes = new Uint8Array(await Promise.race([bodyPromise, timeoutPromise]));
+      }
+
+      const canonicalMime = cached
+        ? defaultMimeForFormat(cached.format)
+        : 'application/octet-stream';
+      return {
+        bytes,
+        mimeType: canonicalMime,
+        fileName: cached?.fileName || `${id}.bin`,
+      };
+    } catch (err) {
+      if (timedOut || (err instanceof Error && err.name === 'AbortError')) {
+        throw timeoutErr();
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   async uploadMaterial(

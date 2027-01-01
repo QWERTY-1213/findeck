@@ -217,6 +217,52 @@
   flex: 1 1 220px;
 }
 
+.passcode-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.passcode-field-input {
+  width: 100%;
+  padding-right: 60px;
+}
+
+.passcode-reveal-btn {
+  position: absolute;
+  right: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--card-soft);
+  color: var(--ink-2);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.passcode-reveal-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--ink);
+  background: var(--card);
+}
+
+.passcode-reveal-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.passcode-actions-row {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .materials-dropzone {
   position: relative;
   display: flex;
@@ -842,7 +888,7 @@
   }
 
   .materials-dir-tree {
-    max-height: min(320px, 46dvh);
+    max-height: min(400px, 50dvh);
   }
 
   .materials-dir-folder-meta {

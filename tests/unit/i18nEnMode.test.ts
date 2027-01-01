@@ -228,19 +228,19 @@ describe('EN-Mode Localization Parity & Zero-CJK Leak Guardrails', () => {
     expect(Date.now() - t0).toBeLessThan(200);
   });
 
-  it('switches AppStore built-in policy guide and active group filter seamlessly on setLang("en")', async () => {
+  it('switches AppStore active policy group filter seamlessly on setLang("en") without mounting the removed built-in policy sample', async () => {
     const store = new AppStore(makeMemoryStorage());
     store.setHubCatalogScope('academics', BUILTIN_POLICY_CATALOG.groupZh);
-    expect(store.getAllCatalogMaterials()[0].title).toBe(BUILTIN_POLICY_GUIDE_STUB.title);
+    expect(store.getAllCatalogMaterials()).toEqual([]);
 
     store.setLang('en');
     expect(store.getUi().hubGroupFilter).toBe(BUILTIN_POLICY_CATALOG.groupEn);
-    expect(store.getAllCatalogMaterials()[0].title).toBe(BUILTIN_POLICY_GUIDE_EN.title);
+    expect(store.getAllCatalogMaterials()).toEqual([]);
 
     const fullEn = await store.ensureFullPolicyGuideLoaded();
     expect(fullEn.rawTextLoaded).toBe(true);
     expect(fullEn.title).toBe(BUILTIN_POLICY_GUIDE_EN.title);
-    expect(store.getAllCatalogMaterials()[0].rawText).not.toMatch(CJK_RE);
+    expect(fullEn.rawText).not.toMatch(CJK_RE);
   });
 
   it('ships complete CJK-free EN corpora across all 3 built-in courses (FRM, Acct, Marx) and Sample Course Pack', async () => {

@@ -72,12 +72,11 @@ describe('Perf Refactor Parity & Pure TextHighlight Invariants', () => {
       expect(fullClauseIds.has(item.anchor)).toBe(true);
     }
 
-    // Cold-start AppStore verification BEFORE direct loadBuiltinPolicyGuide() warms the cache:
-    // starts on slim stub, triggers lazy load, notifies subscribers, and transitions to full guide
+    // Cold-start AppStore must NOT mount the legacy built-in policy sample in the active catalog
+    // while keeping explicit ensureFullPolicyGuideLoaded() functional for test/template callers.
     const store = new AppStore(new MemoryStorageAdapter());
-    const beforeLoad = store.getAllCatalogMaterials().find((m) => m.id === BUILTIN_POLICY_GUIDE_ID);
-    expect(beforeLoad?.rawTextLoaded).toBe(false);
-    expect(beforeLoad?.analysis.policy?.clauses ?? []).toEqual([]);
+    expect(store.getAllCatalogMaterials().some((m) => m.id === BUILTIN_POLICY_GUIDE_ID)).toBe(false);
+    expect(store.getUi().selectedMaterialId).toBeNull();
 
     let notifications = 0;
     const unsub = store.subscribe(() => {
@@ -87,8 +86,7 @@ describe('Perf Refactor Parity & Pure TextHighlight Invariants', () => {
     expect(notifications).toBe(1);
     expect(fullFromStore.rawTextLoaded).not.toBe(false);
     expect(fullFromStore.analysis.policy?.clauses?.length).toBe(fullClauses.length);
-    const afterLoad = store.getAllCatalogMaterials().find((m) => m.id === BUILTIN_POLICY_GUIDE_ID);
-    expect(afterLoad?.analysis.policy?.clauses?.length).toBe(fullClauses.length);
+    expect(store.getAllCatalogMaterials().some((m) => m.id === BUILTIN_POLICY_GUIDE_ID)).toBe(false);
 
     // Invalid runtime sandbox ID must leave activeSandboxId, activeCourseId, and listeners untouched
     store.openSandbox('acct-equation');

@@ -28,6 +28,7 @@ import {
 import { renderSafeMarkdown } from '../../src/core/markdown';
 import { analyzeMaterialContent, normalizeMaterialAnalysis } from '../../src/core/materialsAnalyzer';
 import { computeCrc32 } from '../../src/core/ooxmlSecurity';
+import { AppStore } from '../../src/ui/store';
 import { searchMaterials } from '../../src/core/search';
 
 const nodeInflate: InflateFn = async (
@@ -615,5 +616,327 @@ describe('Materials Adapters (Memory + Supabase) & Hardened Auth Invariants', ()
     await jwtMat.listMaterials();
     expect(seenHeaders[6].apikey).toBe(fakeAnonJwt);
     expect(seenHeaders[6].Authorization).toBe(`Bearer ${fakeAnonJwt}`);
+  });
+
+  it('auto-selects first unlocked private original, resets stale filters, and tracks honest unlockedPrivateCount in AppStore.setPasscode', async () => {
+    const repo = new MemoryMaterialsAdapter();
+    const mkInput = (title: string, fileName: string) => ({
+      title,
+      fileName,
+      format: 'md' as const,
+      mimeType: 'text/markdown',
+      bytes: new TextEncoder().encode(`# ${title}`),
+      docType: 'course' as const,
+      moduleTag: 'general' as const,
+      visibility: 'private' as const,
+      passcode: 'COURSE#2027',
+      analysis: {
+        ...analyzeMaterialContent({ fileName, format: 'md', text: `# ${title}` }),
+        docType: 'course' as const,
+        catalogSection: 'course' as const,
+        catalogGroup: '会计学原理',
+      },
+      rawText: `# ${title}`,
+    });
+
+    const second = await repo.uploadMaterial(mkInput('第二份讲义', '02_案例计划.md'));
+    const first = await repo.uploadMaterial(mkInput('第一份讲义', '01_第十章课件.md'));
+
+    const store = new AppStore(new MemoryStorageAdapter(), repo);
+    await store.ensureMaterialsLoaded(false, true);
+    expect(store.getMaterialsState().unlockedPrivateCount).toBe(0);
+    expect(store.getUi().selectedMaterialId).toBeNull();
+
+    // Wrong passcode must return 0 private items and never falsely report unlockedPrivateCount > 0
+    const wrongRes = await store.setPasscode('WRONG#9999');
+    expect(wrongRes.ok).toBe(true);
+    expect(wrongRes.cleared).toBe(false);
+    expect(wrongRes.privateCount).toBe(0);
+    expect(store.getMaterialsState().unlockedPrivateCount).toBe(0);
+    expect(store.getUi().selectedMaterialId).toBeNull();
+
+    // Apply stale docType/format filters that would otherwise hide newly unlocked course originals
+    store.setMaterialsFilter('m2', 'pdf', 'policy');
+
+    // Correct passcode unlocks both, resets stale filters, and selects 01_ before 02_
+    const okRes = await store.setPasscode('  COURSE#2027  ');
+    expect(okRes.ok).toBe(true);
+    expect(okRes.cleared).toBe(false);
+    expect(okRes.privateCount).toBe(2);
+    expect(okRes.unlockedItems.map((m) => m.id)).toEqual([first.id, second.id]);
+    expect(store.getMaterialsState().unlockedPrivateCount).toBe(2);
+    expect(store.getUi().selectedMaterialId).toBe(first.id);
+    expect(store.getUi().materialsDocTypeFilter).toBe('all');
+    expect(store.getUi().materialsModFilter).toBe('all');
+    expect(store.getUi().materialsFormatFilter).toBe('all');
+
+    // Clearing passcode drops private items and resets selectedMaterialId to null
+    const clearRes = await store.setPasscode('');
+    expect(clearRes.ok).toBe(true);
+    expect(clearRes.cleared).toBe(true);
+    expect(clearRes.privateCount).toBe(0);
+    expect(store.getMaterialsState().unlockedPrivateCount).toBe(0);
+    expect(store.getUi().selectedMaterialId).toBeNull();
+  });
+
+  it('aborts stalled /file response body within fileTimeoutMs, reports cleared+network-error accurately, and marks superseded setPasscode calls', async () => {
+    // 1. Fast HTTP 200 headers followed by stalled body stream must abort & genuinely cancel ReadableStream
+    let streamCancelled = false;
+    const stalledFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/file')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start() {
+            // intentionally never enqueue or close to simulate mid-body stall
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+      }
+      if (url.includes('/materials/mat_stall')) {
+        return new Response(
+          JSON.stringify({
+            material: {
+              id: 'mat_stall',
+              title: 'Stalled PDF',
+              fileName: 'stalled.pdf',
+              format: 'pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 1024,
+              docType: 'course',
+              moduleTag: 'general',
+              visibility: 'public',
+              analysis: analyzeMaterialContent({ fileName: 'stalled.pdf', format: 'pdf', text: 'pdf' }),
+              rawText: 'pdf',
+              createdAt: 1,
+              updatedAt: 1,
+              source: 'cloud',
+              hasFileBlob: true,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      expect(init?.headers).toBeDefined();
+      return new Response(JSON.stringify({ materials: [] }), { status: 200 });
+    };
+    const stalledAdapter = new SupabaseMaterialsAdapter(
+      { supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: 'sb_publishable_stall_test', functionName: 'findeck-materials' },
+      stalledFetch,
+      { fileTimeoutMs: 60 }
+    );
+    await expect(stalledAdapter.getFileBytes('mat_stall')).rejects.toThrow(/超时|timed out/i);
+    expect(streamCancelled).toBe(true);
+
+    // 1b. Non-2xx response with stalled error body must also abort within fileTimeoutMs
+    const stalledErrFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/file')) {
+        const stream = new ReadableStream<Uint8Array>({ start() {} });
+        return new Response(stream, { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+      return stalledFetch(input);
+    };
+    const stalledErrAdapter = new SupabaseMaterialsAdapter(
+      { supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: 'sb_publishable_stall_test', functionName: 'findeck-materials' },
+      stalledErrFetch,
+      { fileTimeoutMs: 60 }
+    );
+    await expect(stalledErrAdapter.getFileBytes('mat_stall')).rejects.toThrow(/超时|timed out/i);
+
+    // 2. Concurrent setPasscode superseding & clear-on-error reporting
+    let resolveSlow!: (items: Awaited<ReturnType<MemoryMaterialsAdapter['listMaterials']>>) => void;
+    let slowEntered!: () => void;
+    const slowEnteredPromise = new Promise<void>((r) => {
+      slowEntered = r;
+    });
+    let failNextList = false;
+    const baseRepo = new MemoryMaterialsAdapter();
+    const privDoc = await baseRepo.uploadMaterial({
+      title: '私密讲义',
+      fileName: '01_priv.md',
+      format: 'md',
+      mimeType: 'text/markdown',
+      bytes: new TextEncoder().encode('# secret'),
+      docType: 'course',
+      moduleTag: 'general',
+      visibility: 'private',
+      passcode: 'GOOD#2027',
+      analysis: {
+        ...analyzeMaterialContent({ fileName: '01_priv.md', format: 'md', text: '# secret' }),
+        docType: 'course',
+        catalogSection: 'course',
+        catalogGroup: '会计学原理',
+      },
+      rawText: '# secret',
+    });
+
+    const raceRepo: MemoryMaterialsAdapter = Object.assign(Object.create(MemoryMaterialsAdapter.prototype), {
+      mode: 'local' as const,
+      listMaterials: async (opts?: { passcode?: string }) => {
+        if (failNextList) {
+          failNextList = false;
+          throw new Error('Network offline during clear');
+        }
+        if (opts?.passcode === 'SLOW#2027') {
+          slowEntered();
+          return new Promise((resolve) => {
+            resolveSlow = resolve;
+          });
+        }
+        return baseRepo.listMaterials(opts);
+      },
+      getMaterialDetail: baseRepo.getMaterialDetail.bind(baseRepo),
+      getFileBytes: baseRepo.getFileBytes.bind(baseRepo),
+      uploadMaterial: baseRepo.uploadMaterial.bind(baseRepo),
+      updateMaterial: baseRepo.updateMaterial.bind(baseRepo),
+      deleteMaterial: baseRepo.deleteMaterial.bind(baseRepo),
+    });
+
+    const raceStore = new AppStore(new MemoryStorageAdapter(), raceRepo);
+    await raceStore.ensureMaterialsLoaded(false, true);
+    const firstCall = raceStore.setPasscode('SLOW#2027');
+    await slowEnteredPromise;
+    const secondCall = raceStore.setPasscode('GOOD#2027');
+    const secondRes = await secondCall;
+    resolveSlow([]);
+    const firstRes = await firstCall;
+
+    expect(firstRes.superseded).toBe(true);
+    expect(firstRes.ok).toBe(false);
+    expect(secondRes.ok).toBe(true);
+    expect(secondRes.privateCount).toBe(1);
+    expect(raceStore.getUi().selectedMaterialId).toBe(privDoc.id);
+
+    // Clearing passcode when refresh fails must report cleared=true AND ok=false (never false success)
+    failNextList = true;
+    const failedClear = await raceStore.setPasscode('');
+    expect(failedClear.cleared).toBe(true);
+    expect(failedClear.ok).toBe(false);
+    expect(failedClear.error).toBeTruthy();
+    expect(raceStore.getMaterialsState().unlockedPrivateCount).toBe(0);
+  });
+
+  it('preserves mid-flight user selectMaterial(), switches disjoint passcode sets cleanly, and falls back to public doc when clearing passcode', async () => {
+    const baseRepo = new MemoryMaterialsAdapter();
+    const mkDoc = (
+      title: string,
+      fileName: string,
+      visibility: 'public' | 'private',
+      passcode?: string
+    ) => ({
+      title,
+      fileName,
+      format: 'md' as const,
+      mimeType: 'text/markdown',
+      bytes: new TextEncoder().encode(`# ${title}`),
+      docType: 'policy' as const,
+      moduleTag: 'general' as const,
+      visibility,
+      passcode,
+      analysis: {
+        ...analyzeMaterialContent({ fileName, format: 'md', text: `# ${title}` }),
+        docType: 'policy' as const,
+        catalogSection: 'academics' as const,
+        catalogGroup: '学籍管理',
+      },
+      rawText: `# ${title}`,
+    });
+
+    const pubDoc = await baseRepo.uploadMaterial(mkDoc('公开办事指南', '00_public.md', 'public'));
+    const setADoc1 = await baseRepo.uploadMaterial(mkDoc('私密制度A1', '01_setA.md', 'private', 'ALPHA#2027'));
+    const setADoc2 = await baseRepo.uploadMaterial(mkDoc('私密制度A2', '02_setA.md', 'private', 'ALPHA#2027'));
+    const setBDoc1 = await baseRepo.uploadMaterial(mkDoc('私密制度B1', '01_setB.md', 'private', 'BRAVO#2027'));
+
+    let holdAlpha = false;
+    let releaseAlpha!: () => void;
+    let alphaEntered!: () => void;
+    let alphaEnteredPromise = new Promise<void>((r) => {
+      alphaEntered = r;
+    });
+    const resetAlphaGate = () => {
+      alphaEnteredPromise = new Promise<void>((r) => {
+        alphaEntered = r;
+      });
+    };
+    const gatedRepo: MemoryMaterialsAdapter = Object.assign(Object.create(MemoryMaterialsAdapter.prototype), {
+      mode: 'local' as const,
+      listMaterials: async (opts?: { passcode?: string }) => {
+        const res = await baseRepo.listMaterials(opts);
+        if (holdAlpha && opts?.passcode === 'ALPHA#2027') {
+          holdAlpha = false;
+          alphaEntered();
+          await new Promise<void>((r) => {
+            releaseAlpha = r;
+          });
+        }
+        return res;
+      },
+      getMaterialDetail: baseRepo.getMaterialDetail.bind(baseRepo),
+      getFileBytes: baseRepo.getFileBytes.bind(baseRepo),
+      uploadMaterial: baseRepo.uploadMaterial.bind(baseRepo),
+      updateMaterial: baseRepo.updateMaterial.bind(baseRepo),
+      deleteMaterial: baseRepo.deleteMaterial.bind(baseRepo),
+    });
+
+    const store = new AppStore(new MemoryStorageAdapter(), gatedRepo);
+    await store.ensureMaterialsLoaded(false, true);
+    expect(store.getUi().selectedMaterialId).toBe(pubDoc.id);
+
+    // 1. Unlock ALPHA while holding listMaterials; user selects setADoc2 mid-flight -> must NOT overwrite back to setADoc1
+    holdAlpha = true;
+    const unlockAlphaPromise = store.setPasscode('ALPHA#2027');
+    await alphaEnteredPromise;
+    store.selectMaterial(setADoc2.id);
+    releaseAlpha();
+    const alphaRes = await unlockAlphaPromise;
+    expect(alphaRes.ok).toBe(true);
+    expect(alphaRes.privateCount).toBe(2);
+    expect(store.getUi().selectedMaterialId).toBe(setADoc2.id);
+
+    // 1b. Explicit selectMaterial(null) during in-flight setPasscode must also be respected (not overwritten)
+    resetAlphaGate();
+    holdAlpha = true;
+    const unlockAlphaClearSelPromise = store.setPasscode('ALPHA#2027');
+    await alphaEnteredPromise;
+    store.selectMaterial(null);
+    releaseAlpha();
+    const alphaClearSelRes = await unlockAlphaClearSelPromise;
+    expect(alphaClearSelRes.ok).toBe(true);
+    expect(store.getUi().selectedMaterialId).toBeNull();
+
+    // 2. Switch directly to disjoint passcode BRAVO -> selects setBDoc1 and drops ALPHA items
+    const bravoRes = await store.setPasscode('BRAVO#2027');
+    expect(bravoRes.ok).toBe(true);
+    expect(bravoRes.privateCount).toBe(1);
+    expect(bravoRes.unlockedItems.map((m) => m.id)).toEqual([setBDoc1.id]);
+    expect(store.getUi().selectedMaterialId).toBe(setBDoc1.id);
+
+    // 3. Clear passcode when public doc exists -> falls back cleanly to pubDoc (not null)
+    const clearRes = await store.setPasscode('');
+    expect(clearRes.ok).toBe(true);
+    expect(clearRes.cleared).toBe(true);
+    expect(store.getMaterialsState().unlockedPrivateCount).toBe(0);
+    expect(store.getUi().selectedMaterialId).toBe(pubDoc.id);
+
+    // 4. Delete the only public doc -> falls back cleanly to null (never legacy builtin policy)
+    await store.deleteMaterial(pubDoc.id);
+    expect(store.getAllCatalogMaterials()).toEqual([]);
+    expect(store.getUi().selectedMaterialId).toBeNull();
+
+    // 5. Starting from selectedMaterialId === null, calling selectMaterial(null) mid-flight also preserves null
+    resetAlphaGate();
+    holdAlpha = true;
+    const unlockFromNullPromise = store.setPasscode('ALPHA#2027');
+    await alphaEnteredPromise;
+    store.selectMaterial(null);
+    releaseAlpha();
+    const fromNullRes = await unlockFromNullPromise;
+    expect(fromNullRes.ok).toBe(true);
+    expect(fromNullRes.privateCount).toBe(2);
+    expect(store.getUi().selectedMaterialId).toBeNull();
+    expect(setADoc1.id).toBeTruthy();
   });
 });

@@ -323,17 +323,12 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
       tabBtn = Array.from(document.querySelectorAll('[data-tab="${tabKey}"]')).find(isVisibleBtn);
     }
     if (!tabBtn && '${tabKey}' === 'materials') {
-      tabBtn = document.querySelector('[data-hub-open="builtin-policy-academic-guide"]');
-      if (!tabBtn) {
-        const backHub = Array.from(document.querySelectorAll('[data-tab="hub"]')).find(isVisibleBtn);
-        if (backHub) {
-          backHub.click();
-          await new Promise((r) => setTimeout(r, 150));
-        }
-        tabBtn =
-          Array.from(document.querySelectorAll('[data-tab="materials"]')).find(isVisibleBtn) ||
-          document.querySelector('[data-hub-open="builtin-policy-academic-guide"]');
+      const backHub = Array.from(document.querySelectorAll('[data-tab="hub"]')).find(isVisibleBtn);
+      if (backHub) {
+        backHub.click();
+        await new Promise((r) => setTimeout(r, 150));
       }
+      tabBtn = Array.from(document.querySelectorAll('[data-tab="materials"]')).find(isVisibleBtn);
     }
     if (!tabBtn) throw new Error('Tab button not found for ${tabKey}');
     tabBtn.click();
@@ -359,7 +354,10 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     const maxRowHeight = rows.reduce((mx, r) => Math.max(mx, Math.round(r.getBoundingClientRect().height)), 0);
     const sidebarNav = document.querySelector('[data-hub-nav="sidebar"]');
     const sidebarAllBtnHeight = Math.round(
-      document.querySelector('[data-hub-nav="sidebar"] .sidebar-tree-all')?.getBoundingClientRect().height || 0
+      Array.from(document.querySelectorAll('[data-hub-nav="sidebar"] > .sidebar-tree-btn')).reduce(
+        (mx, b) => Math.max(mx, b.getBoundingClientRect().height),
+        0
+      )
     );
     const sidebarSections = Array.from(document.querySelectorAll('[data-hub-nav="sidebar"] [data-hub-filter]')).map(
       (b) => b.getAttribute('data-hub-filter')
@@ -383,7 +381,7 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
       hasHubHero: Boolean(document.querySelector('[data-hub-section="hero"]')),
       hasIndex: Boolean(document.querySelector('[data-hub-section="index"]')),
       hasCourseRow: Boolean(document.querySelector('[data-hub-row="builtin-course-finance"]')),
-      hasPolicyRow: Boolean(document.querySelector('[data-hub-row="builtin-policy-academic-guide"]')),
+      hasBuiltinPolicyRow: Boolean(document.querySelector('[data-hub-row="builtin-policy-academic-guide"]')),
     };
   `);
   assert(boot.textLen > 120, `App rendered empty content (len=${boot.textLen})`);
@@ -401,8 +399,8 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   assert(boot.expandedChildrenCount === 0, `Expected all inline row sub-trees collapsed by default, got ${boot.expandedChildrenCount}`);
   assert(boot.maxRowHeight > 0 && boot.maxRowHeight <= 56, `Compact bibliographic row height gate failed: maxRowHeight=${boot.maxRowHeight}px`);
   assert(
-    boot.hasHubHero && boot.hasIndex && boot.hasCourseRow && boot.hasPolicyRow,
-    `Navigation Hub missing expected catalog rows: ${JSON.stringify(boot)}`
+    boot.hasHubHero && boot.hasIndex && boot.hasCourseRow && !boot.hasBuiltinPolicyRow,
+    `Navigation Hub catalog gate failed (expected builtin course present and legacy builtin policy removed): ${JSON.stringify(boot)}`
   );
   assert(
     boot.scrollWidth <= boot.innerWidth,
@@ -413,16 +411,22 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   const desktopHubLightShot = path.join(shotDir, 'desktop-hub-light.png');
   await cdp.screenshot(desktopHubLightShot);
 
-  // 1b. Inline Row Disclosure Toggle (▸ expands KPs/Clauses on demand, collapses cleanly) + Empty Section Preset Import
+  // 1b. Inline Row Disclosure Toggle (▸ expands KPs on demand, collapses cleanly) + Empty Section Preset Import
   const rowExpandAndEmptyCheck = await cdp.evaluate(`
-    const polToggle = document.querySelector('[data-row-toggle="builtin-policy-academic-guide"]');
-    if (!polToggle) return { ok: false, reason: 'Policy row toggle missing' };
-    polToggle.click();
+    const courseToggle = document.querySelector('[data-row-toggle="builtin-course-finance"]');
+    if (!courseToggle) return { ok: false, reason: 'Course row toggle missing' };
+    courseToggle.click();
     await new Promise((r) => setTimeout(r, 120));
-    const expandedClauses = document.querySelectorAll('[data-row-children="builtin-policy-academic-guide"] [data-tree-clause]').length;
-    document.querySelector('[data-row-toggle="builtin-policy-academic-guide"]')?.click();
+    const expandedKps = document.querySelectorAll('[data-row-children="builtin-course-finance"] [data-tree-kp]').length;
+    document.querySelector('[data-row-toggle="builtin-course-finance"]')?.click();
     await new Promise((r) => setTimeout(r, 100));
-    const collapsedAfter = !document.querySelector('[data-row-children="builtin-policy-academic-guide"]');
+    const collapsedAfter = !document.querySelector('[data-row-children="builtin-course-finance"]');
+
+    // Click empty Academics section (preserved for future school policies) -> verify quiet empty state + preset import CTA
+    document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="academics"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const acadEmptyText = document.querySelector('[data-hub-empty]')?.textContent || '';
+    const hasAcadImportBtn = Boolean(document.querySelector('[data-action="hub-import-section"]'));
 
     // Click empty Second Classroom section -> verify quiet empty state + preset import CTA
     document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="second_class"]')?.click();
@@ -434,9 +438,11 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="all"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
     return {
-      ok: expandedClauses >= 5 && collapsedAfter && emptyText.includes('第二课堂') && hasImportBtn,
-      expandedClauses,
+      ok: expandedKps >= 6 && collapsedAfter && acadEmptyText.includes('学籍教务') && hasAcadImportBtn && emptyText.includes('第二课堂') && hasImportBtn,
+      expandedKps,
       collapsedAfter,
+      acadEmptyText,
+      hasAcadImportBtn,
       emptyText,
       hasImportBtn,
     };
@@ -445,13 +451,13 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
 
   // Capture an expanded row screenshot for visual review
   await cdp.evaluate(`
-    document.querySelector('[data-row-toggle="builtin-policy-academic-guide"]')?.click();
+    document.querySelector('[data-row-toggle="builtin-course-finance"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
   `);
   const desktopTreeLightShot = path.join(shotDir, 'desktop-hub-expanded-light.png');
   await cdp.screenshot(desktopTreeLightShot);
   await cdp.evaluate(`
-    document.querySelector('[data-row-toggle="builtin-policy-academic-guide"]')?.click();
+    document.querySelector('[data-row-toggle="builtin-course-finance"]')?.click();
     await new Promise((r) => setTimeout(r, 100));
   `);
 
@@ -460,55 +466,55 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     const dirInput = document.querySelector('input[data-search="hub-directory"]');
     if (!dirInput) return { ok: false, reason: 'Hub directory search input missing' };
     dirInput.focus();
-    dirInput.value = '缓考';
+    dirInput.value = '期权';
     dirInput.dispatchEvent(new Event('input', { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 220));
 
     const keptFocus = document.activeElement === dirInput;
     const courseVisible = Boolean(document.querySelector('[data-hub-row="builtin-course-finance"]'));
-    const policyVisible = Boolean(document.querySelector('[data-hub-row="builtin-policy-academic-guide"]'));
-    const autoExpanded = Boolean(document.querySelector('[data-row-children="builtin-policy-academic-guide"]'));
+    const marxVisible = Boolean(document.querySelector('[data-hub-row="builtin-course-marx"]'));
+    const autoExpanded = Boolean(document.querySelector('[data-row-children="builtin-course-finance"]'));
     const markCount = document.querySelectorAll('mark.hub-search-mark').length;
     const statText = document.querySelector('[data-hub-search-stat]')?.textContent || '';
 
     // R1 regression: user MUST be able to collapse an auto-expanded matched row while search is active!
-    document.querySelector('[data-row-toggle="builtin-policy-academic-guide"]')?.click();
+    document.querySelector('[data-row-toggle="builtin-course-finance"]')?.click();
     await new Promise((r) => setTimeout(r, 100));
-    const collapsedDuringSearch = !document.querySelector('[data-row-children="builtin-policy-academic-guide"]');
+    const collapsedDuringSearch = !document.querySelector('[data-row-children="builtin-course-finance"]');
 
     // Clear search cleanly
     document.querySelector('[data-action="clear-hub-search"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
-    const restoredBoth =
+    const restoredAll =
       Boolean(document.querySelector('[data-hub-row="builtin-course-finance"]')) &&
-      Boolean(document.querySelector('[data-hub-row="builtin-policy-academic-guide"]'));
+      Boolean(document.querySelector('[data-hub-row="builtin-course-marx"]'));
 
     return {
-      ok: keptFocus && !courseVisible && policyVisible && autoExpanded && collapsedDuringSearch && markCount >= 1 && restoredBoth,
+      ok: keptFocus && courseVisible && !marxVisible && autoExpanded && collapsedDuringSearch && markCount >= 1 && restoredAll,
       keptFocus,
       courseVisible,
-      policyVisible,
+      marxVisible,
       autoExpanded,
       collapsedDuringSearch,
       markCount,
       statText,
-      restoredBoth,
+      restoredAll,
     };
   `);
   assert(hubDirSearch.ok, `Homepage Directory Search failed: ${JSON.stringify(hubDirSearch)}`);
 
-  // Also verify multi-token Hub search (`缓考 旷考`) & section-filtered stat accuracy
+  // Also verify multi-token Hub search (`期权 套利`) & section-filtered stat accuracy
   const hubMultiSearch = await cdp.evaluate(`
     const dirInput = document.querySelector('input[data-search="hub-directory"]');
     dirInput.focus();
-    dirInput.value = '缓考 旷考';
+    dirInput.value = '期权 套利';
     dirInput.dispatchEvent(new Event('input', { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 160));
     const markTexts = Array.from(document.querySelectorAll('mark.hub-search-mark')).map((m) => m.textContent);
-    const hasDefer = markTexts.includes('缓考');
+    const hasOption = markTexts.includes('期权');
 
-    // Switch sidebar filter to course while searching '缓考 旷考' -> stat should report 0 in current scope
-    document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="course"]')?.click();
+    // Switch sidebar filter to academics while searching '期权 套利' -> stat should report 0 in current scope
+    document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="academics"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
     const tabStat = document.querySelector('[data-hub-search-stat]')?.textContent || '';
 
@@ -517,7 +523,7 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     await new Promise((r) => setTimeout(r, 100));
     document.querySelector('[data-action="clear-hub-search"]')?.click();
     await new Promise((r) => setTimeout(r, 100));
-    return { ok: hasDefer && /0/.test(tabStat), hasDefer, tabStat };
+    return { ok: hasOption && /0/.test(tabStat), hasOption, tabStat };
   `);
   assert(hubMultiSearch.ok, `Hub multi-token & section-filtered stat failed: ${JSON.stringify(hubMultiSearch)}`);
 
@@ -560,15 +566,137 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   `);
   assert(langResult.ok, `Language toggle missing mode: ${langResult.missing}`);
 
-  // 4. Hub Section Filter (`academics`) -> Policy Direct Jump -> 6-Panel Policy Engine + Decision Filter + Checklist + Clause Jump + Breadcrumb Back
+  // 4. Hub Section Filter (`academics`) -> Empty Preset Import -> User Policy Pack Import -> Hub Direct Jump -> 6-Panel Policy Engine + Decision Filter + Checklist + Clause Jump
   const policyFlow = await cdp.evaluate(`
     const polFilter = document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="academics"]');
     if (!polFilter) return { ok: false, reason: 'Academics section button missing' };
     polFilter.click();
     await new Promise((r) => setTimeout(r, 150));
 
-    const jumpPolicy = document.querySelector('[data-hub-jump="builtin-policy-academic-guide:policy-redlines"]');
-    if (!jumpPolicy) return { ok: false, reason: 'Policy direct jump button missing' };
+    const importIntoAcad = document.querySelector('[data-action="hub-import-section"]');
+    if (!importIntoAcad) return { ok: false, reason: 'Empty academics preset import button missing' };
+    importIntoAcad.click();
+    await new Promise((r) => setTimeout(r, 260));
+
+    const fileInput = document.querySelector('input[data-input="material-file"]');
+    if (!fileInput) return { ok: false, reason: 'Materials file input missing after preset import click' };
+    const packObj = {
+      schema: 'findeck-pack/v1',
+      docType: 'policy',
+      title: '本科生学籍与缓考管理细则（测试导入包）',
+      domainLabel: '学籍教务 · 学籍与评优',
+      catalogSection: 'academics',
+      catalogGroup: '学籍与评优',
+      moduleTag: 'general',
+      visibility: 'public',
+      tags: ['缓考审批', '学籍管理', '考勤红线'],
+      summary: '用于验证学校规章文档导入后的 6 维交互面板、判定矩阵、清单勾选与条款高亮定位。',
+      rawText: [
+        '# 本科生学籍与缓考管理细则（测试导入包）',
+        '',
+        '## 第一章 总则',
+        '### 第一条 适用范围',
+        '适用于全日制普通本科在校生。',
+        '',
+        '## 第三章 考试与缓考',
+        '### 第十五条 缓考前置申请与旷考认定',
+        '因病或考试冲突申请缓考须于开考前提交审批；考后补交病假条不予办理缓考，按旷考记 0 分处理。',
+      ].join('\\n'),
+      policy: {
+        scope: {
+          audience: '全日制普通本科在校生',
+          effectiveDate: '2026 测试版',
+          issuingBody: '教务部门',
+          summary: '覆盖缓考前置审批、旷考认定与材料核验。',
+        },
+        redLines: [
+          {
+            id: 'rl-defer',
+            severity: 'must-not',
+            title: '缓考必须开考前完成审批，考后补假条一律按旷考处理',
+            detail: '突发急病需在考前由学院教学办登记并上传医院证明。',
+            consequence: '未批缓考缺考按旷考 0 分计入且无正常补考资格。',
+            clauseRef: '第15条',
+            clauseAnchor: 'clause-15',
+          },
+        ],
+        decisionRules: [
+          {
+            id: 'dr-defer',
+            scenario: '因病申请缓考',
+            condition: '开考前提交三甲医院诊断证明并经教学副院长审批',
+            outcome: '准予缓考，随下学期补考同期按正考性质登分',
+            eligibilityTag: 'eligible',
+            clauseRef: '第15条',
+            clauseAnchor: 'clause-15',
+          },
+        ],
+        procedures: [
+          {
+            step: 1,
+            title: '考前提交缓考申请单',
+            actor: '学生本人',
+            deadline: '开考前完成',
+            action: '在教务系统提交缓考申请并附医院证明。',
+            clauseRef: '第15条',
+            clauseAnchor: 'clause-15',
+          },
+        ],
+        checklist: [
+          { id: 'ck-transcript', label: '医院诊断证明原件与病历复印件', required: true, clauseRef: '第15条' },
+          { id: 'ck-form', label: '学院签批的缓考申请表', required: true, clauseRef: '第15条' },
+          { id: 'ck-id', label: '学生证或校园卡', required: true, clauseRef: '第1条' },
+          { id: 'ck-contact', label: '辅导员确认签字', required: false, clauseRef: '第15条' },
+          { id: 'ck-receipt', label: '系统提交截图留档', required: false, clauseRef: '第15条' },
+          { id: 'ck-notice', label: '确认缓考时间安排', required: false, clauseRef: '第15条' },
+        ],
+        faqs: [
+          {
+            id: 'faq-defer',
+            question: '考完试再补交急诊病历能补办缓考吗？',
+            answer: '不能，缓考必须在开考前完成申请与审批。',
+            trapWarning: '事后补交病历通常直接认定为旷考。',
+            clauseRef: '第15条',
+            clauseAnchor: 'clause-15',
+          },
+        ],
+        clauses: [
+          {
+            id: 'clause-01',
+            clauseNo: '第一条',
+            chapter: '第一章 总则',
+            title: '适用范围',
+            body: '适用于全日制普通本科在校生。',
+          },
+          {
+            id: 'clause-15',
+            clauseNo: '第十五条',
+            chapter: '第三章 考试与缓考',
+            title: '缓考前置申请与旷考认定',
+            body: '因病或考试冲突申请缓考须于开考前提交审批；考后补交病假条不予办理缓考，按旷考记 0 分处理。',
+          },
+        ],
+      },
+    };
+    const packFile = new File([JSON.stringify(packObj)], 'school-policy-test.findeck.json', { type: 'application/json' });
+    const dt = new DataTransfer();
+    dt.items.add(packFile);
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 360));
+    const saveBtn = document.querySelector('[data-action="publish-material"]');
+    if (!saveBtn) return { ok: false, reason: 'Publish button missing for synthetic policy pack' };
+    saveBtn.click();
+    await new Promise((r) => setTimeout(r, 420));
+
+    // Jump back to Hub -> Academics section -> click direct policy jump button
+    document.querySelector('[data-action="breadcrumb-home"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    document.querySelector('[data-hub-nav="sidebar"] [data-hub-filter="academics"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+
+    const jumpPolicy = document.querySelector('[data-hub-jump$=":policy-redlines"]');
+    if (!jumpPolicy) return { ok: false, reason: 'Imported policy direct jump button missing' };
     jumpPolicy.click();
     await new Promise((r) => setTimeout(r, 250));
 
@@ -698,12 +826,12 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     await new Promise((r) => setTimeout(r, 100));
     const countText2 = document.querySelector('[data-orig-search-count]')?.textContent || '';
 
-    // Switch Original Pane to Original Format view (MD rendered sheet) and confirm search highlights persist!
+    // Switch Original Pane to Original Format view and confirm search highlights persist!
     const origFmtBtn = document.querySelector('[data-orig-view="original"]');
     if (!origFmtBtn) return { ok: false, reason: 'Original format view switch missing' };
     origFmtBtn.click();
     await new Promise((r) => setTimeout(r, 140));
-    const mdSheetHits = document.querySelectorAll('.orig-md-sheet mark.doc-search-hit').length;
+    const origFmtHits = document.querySelectorAll('[data-pane="original"] mark.doc-search-hit').length;
     const hasOpenNativeBtn = Boolean(document.querySelector('[data-action="open-original-native"]'));
 
     // Open Fullscreen Original Modal and verify search bar exists inside modal
@@ -713,12 +841,12 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     const hasModalSearch = Boolean(document.querySelector('[data-modal="fullscreen-original"] input[data-search="original-doc"]'));
 
     return {
-      ok: keptFocus && clauseHits >= 2 && countText1.startsWith('1 /') && countText2.startsWith('2 /') && mdSheetHits >= 2 && hasOpenNativeBtn && hasModal && hasModalSearch,
+      ok: keptFocus && clauseHits >= 2 && countText1.startsWith('1 /') && countText2.startsWith('2 /') && origFmtHits >= 2 && hasOpenNativeBtn && hasModal && hasModalSearch,
       keptFocus,
       clauseHits,
       countText1,
       countText2,
-      mdSheetHits,
+      origFmtHits,
       hasOpenNativeBtn,
       hasModal,
       hasModalSearch,
@@ -764,7 +892,7 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     input.value = '缓考';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 150));
-    const hasPolicyHit = /缓考|大学生学籍管理/.test(document.querySelector('.search-dropdown')?.innerText || '');
+    const hasPolicyHit = /缓考|学籍与缓考管理细则/.test(document.querySelector('.search-dropdown')?.innerText || '');
 
     input.value = '';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -772,6 +900,19 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     return { ok: hasBsm && hasPolicyHit, hasBsm, hasPolicyHit };
   `);
   assert(searchCheck.ok, `Cross-library global search failed: ${JSON.stringify(searchCheck)}`);
+
+  // Clean up synthetic Chinese test policy doc before Step 6c EN-Mode Zero-CJK DOM Regression Gate
+  await cdp.evaluate(switchTabScript('materials'));
+  const cleanupTestPolicy = await cdp.evaluate(`
+    document.querySelector('[data-action="delete-material"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    document.querySelector('[data-action="confirm-delete-material"]')?.click();
+    await new Promise((r) => setTimeout(r, 260));
+    document.querySelector('[data-action="dismiss-materials-notice"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    return Boolean(document.querySelector('.materials-empty'));
+  `);
+  assert(cleanupTestPolicy, 'Failed to clean up synthetic test policy doc before EN-mode gate');
 
   // 6. Wave 0 Notes Sticky TOC (1440x900, 1200x800 critical boundary, 1024x768 compact drawer) + Cross-Module Jump + SVG
   await cdp.evaluate(switchTabScript('notes'));
@@ -1384,9 +1525,9 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     clickRequired('[data-action="toggle-quiz-split"]', 'Close Quiz split visual');
     stepsCompleted.push('frm-tools');
 
-    // Policy 6-Panel + Upload Panel + Submissions Dialog in EN mode
+    // Materials Empty State + Upload Panel + Submissions Dialog in EN mode
     clickRequired('.workbench-sidebar [data-tab="materials"]', 'Materials tab');
-    await waitFor(() => Boolean(document.querySelector('#policy-scope')), 'Policy 6-panel visible');
+    await waitFor(() => Boolean(document.querySelector('.materials-empty')), 'Materials EN empty state visible');
     allLeaks.push(...collectLeaks('materials-policy'));
     stepsCompleted.push('materials-policy');
 
@@ -2258,7 +2399,7 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
   await cdp.evaluate(`
     document.querySelector('[data-action="toggle-theme"]')?.click();
     await new Promise((r) => setTimeout(r, 120));
-    document.querySelector('[data-hub-jump="builtin-policy-academic-guide:original"]')?.click();
+    document.querySelector('[data-hub-jump="seed-acad-2:original"]')?.click();
     await new Promise((r) => setTimeout(r, 220));
   `);
   const mobilePolicyDark = await cdp.evaluate(`

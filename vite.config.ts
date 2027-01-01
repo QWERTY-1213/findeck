@@ -112,7 +112,7 @@ async function safeFetchAndCache(cache, url, expectHtml) {
   const resp = await fetch(url, { cache: 'no-cache' });
   const ct = (resp.headers.get('content-type') || '').toLowerCase();
   const isHtml = ct.includes('text/html');
-  if (!resp.ok || resp.type !== 'basic' || (expectHtml ? !isHtml : isHtml)) {
+  if (!resp.ok || resp.type !== 'basic' || resp.redirected || (expectHtml ? !isHtml : isHtml)) {
     throw new Error('Invalid precache response for ' + url);
   }
   if (expectHtml && ENTRY_SCRIPT_BASENAME) {
@@ -124,19 +124,28 @@ async function safeFetchAndCache(cache, url, expectHtml) {
   await cache.put(url, resp);
 }
 
-// Install atomically caches canonical shell + critical entry JS.
-// Intentionally omits skipWaiting()/clients.claim() so already-open tabs keep their own
-// generation's cache intact across deploys until reload (zero mid-session broken lazy chunks).
+// Install atomically caches canonical shell + critical entry JS, then immediately
+// activates via skipWaiting() so returning browsers / WeChat WebViews never remain
+// deadlocked on stale HTML referencing deleted lazy chunks after a new deployment.
 // Lazy chunks are cached on demand in the fetch handler instead of eagerly downloading all
 // routes/corpora on first activation.
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) =>
-      Promise.all(
-        CORE_URLS.map((u) => safeFetchAndCache(cache, u, u === './' || u === './index.html'))
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.all(
+          CORE_URLS.map((u) => safeFetchAndCache(cache, u, u === './' || u === './index.html'))
+        )
       )
-    )
+      .then(() => self.skipWaiting())
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -150,6 +159,7 @@ self.addEventListener('activate', (event) => {
             .map((k) => caches.delete(k))
         )
       )
+      .then(() => self.clients.claim())
   );
 });
 
@@ -193,14 +203,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Canonical root navigation: Stale-While-Revalidate (cache-first + background refresh)
-  // Serving the cached HTML from CACHE_NAME is guaranteed to match ENTRY_SCRIPT_BASENAME
-  // (validated atomically during install), eliminating cross-border RTT wait on repeat visits
-  // while still refreshing in the background for subsequent loads.
-  const revalidateRoot = () =>
-    fetch(req).then((resp) => {
+  // Canonical root navigation: Network-First with bounded timeout fallback to cached shell.
+  // Always serves the latest deployed HTML + matching hashed chunks when online (eliminating
+  // stale-chunk 404s across GitHub Pages deploys), while preserving instant offline fallback.
+  const fetchFreshRoot = (timeoutMs) => {
+    const ctrl = typeof AbortController !== 'undefined' && timeoutMs > 0 ? new AbortController() : null;
+    let timer = null;
+    const fetchOpts = { cache: 'no-cache', credentials: 'same-origin', redirect: 'follow' };
+    if (ctrl) fetchOpts.signal = ctrl.signal;
+    const netPromise = fetch(req.url, fetchOpts).then((resp) => {
       const ct = (resp.headers.get('content-type') || '').toLowerCase();
-      if (resp && resp.ok && resp.type === 'basic' && ct.includes('text/html') && !url.search) {
+      if (!resp || !resp.ok || resp.type !== 'basic' || resp.redirected || !ct.includes('text/html')) {
+        throw new Error('Non-HTML, redirected, or error root response');
+      }
+      if (!url.search) {
         const inspectClone = resp.clone();
         const cacheClone = resp.clone();
         event.waitUntil(
@@ -212,22 +228,31 @@ self.addEventListener('fetch', (event) => {
                   .open(CACHE_NAME)
                   .then((cache) => cache.put('./index.html', cacheClone));
               }
-              return undefined;
+              // Server already serves a newer build; trigger immediate SW update check
+              return self.registration.update().catch(() => {});
             })
             .catch(() => {})
         );
       }
       return resp;
     });
+    if (timeoutMs <= 0) return netPromise;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        if (ctrl) ctrl.abort();
+        reject(new Error('Root fetch timeout'));
+      }, timeoutMs);
+    });
+    return Promise.race([netPromise, timeoutPromise]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  };
 
   event.respondWith(
     caches.open(CACHE_NAME).then((cache) =>
       cache.match('./index.html').then((hit) => hit || cache.match('./')).then((cached) => {
-        if (cached && !url.search) {
-          event.waitUntil(revalidateRoot().catch(() => {}));
-          return cached;
-        }
-        return revalidateRoot().catch(() => cached || Response.error());
+        const timeoutMs = cached ? 4500 : 0;
+        return fetchFreshRoot(timeoutMs).catch(() => cached || Response.error());
       })
     )
   );

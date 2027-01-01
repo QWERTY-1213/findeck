@@ -25,7 +25,6 @@ import type {
   HubMaterialSearchMatch,
 } from '../../core/search';
 import { buildSessionQueue } from '../../core/sm2';
-import { BUILTIN_POLICY_GUIDE_ID } from '../../data/builtinCatalogIndex';
 import {
   COURSES,
   getAllLoadedCourses,
@@ -98,7 +97,6 @@ function toStubKp(k: { id: string; mod: KnowledgePoint['mod']; titleZh: string; 
 function getPolicyPrimaryAnchor(mat: MaterialRecord): string {
   const pol = mat.analysis.policy;
   if (!pol) return 'analysis-summary';
-  if (mat.id === BUILTIN_POLICY_GUIDE_ID && mat.rawTextLoaded === false) return 'policy-redlines';
   if (pol.redLines.length > 0) return 'policy-redlines';
   if (pol.decisionRules.length > 0) return 'policy-decisions';
   if (pol.procedures.length > 0 || pol.checklist.length > 0) return 'policy-procedures';
@@ -141,11 +139,10 @@ export class HubView {
     if (this.lastCorpusFailAt > 0 && Date.now() - this.lastCorpusFailAt < 30_000) return;
     const hasSearch = Boolean(this.searchFilterFn);
     const hasCurr = Boolean(getAllLoadedCourses());
-    const hasPolicy = this.store.getAllCatalogMaterials()[0]?.rawTextLoaded !== false;
     const hasUnhydratedDyn = this.store
       .getAllWorkbenchCourses()
       .some((c) => c.isDynamic && !c.hydrated);
-    if (hasSearch && hasCurr && hasPolicy && !hasUnhydratedDyn) return;
+    if (hasSearch && hasCurr && !hasUnhydratedDyn) return;
     this.fullCorpusLoading = true;
     // Trigger remote/IndexedDB catalog + dynamic course hydration independently
     void this.store
@@ -159,16 +156,14 @@ export class HubView {
     void Promise.allSettled([
       hasSearch ? Promise.resolve(null) : import('../../core/search'),
       hasCurr ? Promise.resolve(null) : loadAllCourseCorpora(),
-      hasPolicy ? Promise.resolve(null) : this.store.ensureFullPolicyGuideLoaded(true),
     ])
-      .then(([searchRes, currRes, polRes]) => {
+      .then(([searchRes, currRes]) => {
         if (searchRes.status === 'fulfilled' && searchRes.value) {
           this.searchFilterFn = searchRes.value.filterHubDirectory;
         }
         const anyRejected =
           searchRes.status === 'rejected' ||
-          currRes.status === 'rejected' ||
-          polRes.status === 'rejected';
+          currRes.status === 'rejected';
         this.lastCorpusFailAt = anyRejected ? Date.now() : 0;
       })
       .finally(() => {
@@ -213,8 +208,7 @@ export class HubView {
       };
     }
     const loadedAll = getAllLoadedCourses();
-    const hasPolicy = allMaterials[0]?.rawTextLoaded !== false;
-    if (!this.searchFilterFn || !loadedAll || !hasPolicy) {
+    if (!this.searchFilterFn || !loadedAll) {
       this.ensureFullSearchCorpus();
     }
     if (!this.searchFilterFn) {
@@ -714,10 +708,11 @@ export class HubView {
     ctxRight.appendChild(sortGroup);
 
     const actionCluster = el('div', { className: 'hub-context-actions' });
+    const unlockedCount = matState.unlockedPrivateCount;
     const passcodeBtn = el('button', {
-      className: `hub-quiet-btn${matState.activePasscode ? ' is-unlocked' : ''}`,
-      text: matState.activePasscode
-        ? pickUiText(lang, '私密已开', 'Unlocked')
+      className: `hub-quiet-btn${unlockedCount > 0 ? ' is-unlocked' : ''}`,
+      text: unlockedCount > 0
+        ? pickUiText(lang, `私密已开 (${unlockedCount})`, `Unlocked (${unlockedCount})`)
         : pickUiText(lang, '口令', 'Passcode'),
       attrs: { type: 'button', 'data-action': 'hub-open-passcode' },
     });
@@ -967,9 +962,6 @@ export class HubView {
         this.expandedRowIds.delete(entry.id);
       } else {
         this.expandedRowIds.add(entry.id);
-        if (entry.id === BUILTIN_POLICY_GUIDE_ID) {
-          void this.store.ensureFullPolicyGuideLoaded().catch(() => undefined);
-        }
       }
       this.updateSearchableRegions();
     });

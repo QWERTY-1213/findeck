@@ -192,7 +192,7 @@ describe('Polymorphic Document Pack, Policy Engine & Agent Ingestion', () => {
     const store = new AppStore(storage, repo);
 
     expect(store.getUi().activeTab).toBe('hub');
-    expect(store.getMaterialsState().items.some((m) => m.id === BUILTIN_POLICY_GUIDE_ID)).toBe(true);
+    expect(store.getMaterialsState().items.some((m) => m.id === BUILTIN_POLICY_GUIDE_ID)).toBe(false);
 
     expect(store.isChecklistItemChecked(BUILTIN_POLICY_GUIDE_ID, 'ck-transcript')).toBe(false);
     store.toggleChecklistItem(BUILTIN_POLICY_GUIDE_ID, 'ck-transcript');

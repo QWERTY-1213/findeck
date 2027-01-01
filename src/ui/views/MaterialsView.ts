@@ -94,6 +94,10 @@ export class MaterialsView implements MaterialsViewHost {
   pasteJsonText = '';
   showCloudPanel = false;
   showPasscodePanel = false;
+  passcodeBusy = false;
+  passcodeOpSeq = 0;
+  passcodeDraft: string | null = null;
+  passcodeReveal = false;
   presetCatalogSection: CatalogSectionId | null = null;
   presetCatalogGroup: string | null = null;
   confirmDeleteId: string | null = null;
@@ -353,6 +357,10 @@ export class MaterialsView implements MaterialsViewHost {
     this.lastRenderedRecordId = null;
     this.confirmDeleteId = null;
     this.editDraft = null;
+    this.passcodeOpSeq += 1;
+    this.passcodeBusy = false;
+    this.passcodeDraft = null;
+    this.passcodeReveal = false;
     this.presetCatalogSection = null;
     this.presetCatalogGroup = null;
     this.statusNotice = null;
@@ -570,9 +578,16 @@ export class MaterialsView implements MaterialsViewHost {
       }
     }
     if (intent.openPasscode) {
+      const wasOpen = this.showPasscodePanel;
       this.showPasscodePanel = true;
+      if (!wasOpen) {
+        this.passcodeDraft = this.store.getMaterialsState().activePasscode;
+      }
       this.showUploadPanel = false;
       this.showCloudPanel = false;
+    }
+    if ((intent.openPasscode || intent.openUploader) && !intent.anchor && typeof window !== 'undefined') {
+      window.scrollTo({ top: 0 });
     }
     if (intent.readerMode) {
       this.readerMode = intent.readerMode;
@@ -658,15 +673,21 @@ export class MaterialsView implements MaterialsViewHost {
       className: `materials-secondary-actions${hasInboxBtn ? ' cols-4' : ''}`,
     });
 
+    const unlockedCount = matState.unlockedPrivateCount;
     const passcodeBtn = el('button', {
-      className: `btn btn-sm${matState.activePasscode ? ' btn-quant' : ''}`,
-      text: matState.activePasscode
-        ? pickUiText(lang, '已输口令', 'Unlocked')
+      className: `btn btn-sm${unlockedCount > 0 ? ' btn-quant' : ''}`,
+      text: unlockedCount > 0
+        ? pickUiText(lang, `已解锁 (${unlockedCount})`, `Unlocked (${unlockedCount})`)
         : pickUiText(lang, '口令解锁', 'Passcode'),
       attrs: { type: 'button', 'data-action': 'toggle-passcode-panel' },
     });
     passcodeBtn.addEventListener('click', () => {
       this.showPasscodePanel = !this.showPasscodePanel;
+      if (this.showPasscodePanel) {
+        this.passcodeDraft = this.store.getMaterialsState().activePasscode;
+      } else {
+        this.passcodeReveal = false;
+      }
       this.showCloudPanel = false;
       this.rerender();
     });
@@ -895,7 +916,12 @@ export class MaterialsView implements MaterialsViewHost {
         this.lastRenderedRecordId = null;
         this.resetRecordTransientState();
       }
-      container.appendChild(this.renderEmptyState(lang, matState.mode));
+      const hasActiveFilter =
+        ui.materialsDocTypeFilter !== 'all' ||
+        ui.materialsModFilter !== 'all' ||
+        ui.materialsFormatFilter !== 'all';
+      const isFilteredEmpty = matState.items.length > 0 && hasActiveFilter;
+      container.appendChild(this.renderEmptyState(lang, matState.mode, isFilteredEmpty));
       return;
     }
 
@@ -1027,19 +1053,25 @@ export class MaterialsView implements MaterialsViewHost {
     }
   }
 
-  renderEmptyState(lang: LangMode, mode: 'cloud' | 'local'): HTMLElement {
+  renderEmptyState(
+    lang: LangMode,
+    mode: 'cloud' | 'local',
+    hasActiveFilter = true
+  ): HTMLElement {
     const card = el('div', { className: 'card materials-empty' });
     card.appendChild(
       el('h3', {
         className: 'kp-title',
-        text: pickLangText(lang, '当前筛选条件下暂无文档', 'No documents match the current filter'),
+        text: hasActiveFilter
+          ? pickLangText(lang, '当前筛选条件下暂无文档', 'No documents match the current filter')
+          : pickLangText(lang, '暂无公开文档', 'No public documents yet'),
       })
     );
     card.appendChild(
       el('p', {
         className: 'view-subtitle',
-        text:
-          mode === 'cloud'
+        text: hasActiveFilter
+          ? mode === 'cloud'
             ? pickLangText(
                 lang,
                 '可重置上方文体/格式筛选，输入私密口令，或点击「+ 导入文档 / 知识包」发布新资料。',
@@ -1049,19 +1081,54 @@ export class MaterialsView implements MaterialsViewHost {
                 lang,
                 '点击上方「+ 导入文档 / 知识包」体验 .findeck.json 知识包或 Word (.docx/.doc) / PPT (.pptx/.ppt) / PDF / Markdown 即时导入。',
                 'Click "+ Import Doc / Pack" to import .findeck.json packs or Word (.docx/.doc), PPT (.pptx/.ppt), PDF, or Markdown files.'
+              )
+          : mode === 'cloud'
+            ? pickLangText(
+                lang,
+                '输入访问口令即可解锁私密原件，或点击「+ 导入文档 / 知识包」上传课程讲义与学校规章制度。',
+                'Enter a passcode to unlock private originals, or click "+ Import" to upload course notes or policy handbooks.'
+              )
+            : pickLangText(
+                lang,
+                '输入访问口令可解锁私密资料，或点击「+ 导入文档 / 知识包」导入课程讲义、学校规章制度或 .findeck.json 知识包。',
+                'Enter a passcode to unlock private materials, or click "+ Import" to import course materials, policy handbooks, or .findeck.json packs.'
               ),
       })
     );
     const row = el('div', { className: 'kp-actions' });
-    const resetBtn = el('button', {
-      className: 'btn btn-sm',
-      text: pickLangText(lang, '查看全部文档', 'Show All'),
-      attrs: { type: 'button' },
-    });
-    resetBtn.addEventListener('click', () => {
-      this.store.setMaterialsFilter('all', 'all', 'all');
-    });
-    row.appendChild(resetBtn);
+    if (hasActiveFilter) {
+      const resetBtn = el('button', {
+        className: 'btn btn-sm',
+        text: pickLangText(lang, '查看全部文档', 'Show All'),
+        attrs: { type: 'button' },
+      });
+      resetBtn.addEventListener('click', () => {
+        this.store.setMaterialsFilter('all', 'all', 'all');
+      });
+      row.appendChild(resetBtn);
+    } else {
+      const unlockBtn = el('button', {
+        className: 'btn btn-sm',
+        text: pickUiText(lang, '口令解锁', 'Passcode'),
+        attrs: { type: 'button', 'data-action': 'empty-open-passcode' },
+      });
+      unlockBtn.addEventListener('click', () => {
+        const wasOpen = this.showPasscodePanel;
+        this.showPasscodePanel = true;
+        if (!wasOpen) {
+          this.passcodeDraft = this.store.getMaterialsState().activePasscode;
+        }
+        this.showUploadPanel = false;
+        this.showCloudPanel = false;
+        this.rerender();
+        window.requestAnimationFrame(() => {
+          this.lastContainer
+            ?.querySelector<HTMLInputElement>('[data-input="passcode-unlock"]')
+            ?.focus();
+        });
+      });
+      row.appendChild(unlockBtn);
+    }
 
     const cta = el('button', {
       className: 'btn btn-primary btn-sm',

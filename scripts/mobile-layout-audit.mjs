@@ -408,6 +408,10 @@ export async function runMobileLayoutAuditSuite(cdp, shotDir, { captureAll = tru
   await ensureTheme('light');
   await switchLang('zh');
   await switchMobileTab('hub');
+  const hasRemovedBuiltinPolicy = await cdp.evaluate(`
+    return Boolean(document.querySelector('[data-hub-row="builtin-policy-academic-guide"]'));
+  `);
+  assert(!hasRemovedBuiltinPolicy, '[mobile-layout-audit] Removed built-in policy guide must not appear in Hub');
   await recordCheck('360-hub-zh');
 
   // Materials + Passcode status notice banner (reproduces real user phone flow!)
@@ -447,13 +451,8 @@ export async function runMobileLayoutAuditSuite(cdp, shotDir, { captureAll = tru
   `);
   assert(noticeDismissed, '[mobile-layout-audit] Materials status notice dismiss button failed');
 
-  // Materials Original Pane (360px)
-  await cdp.evaluate(`
-    document.querySelector('[data-reader-mode="original"]')?.click();
-    await new Promise((r) => setTimeout(r, 260));
-    document.querySelector('[data-pane="original"]')?.scrollIntoView({ behavior: 'instant', block: 'start' });
-  `);
-  await recordCheck('360-materials-original-zh');
+  // Materials Empty State before any upload (360px)
+  await recordCheck('360-materials-empty-zh', { takeShot: false });
 
   // Materials Upload Drawer + Synthetic User Doc (Long Title + 25-char Wide Table Header + 4-Button Reader Controls + Delete Confirm)
   await cdp.evaluate(`
@@ -495,11 +494,14 @@ export async function runMobileLayoutAuditSuite(cdp, shotDir, { captureAll = tru
   await cdp.evaluate(`
     document.querySelector('[data-reader-mode="original"]')?.click();
     await new Promise((r) => setTimeout(r, 260));
-    window.scrollTo(0, 0);
+    document.querySelector('[data-pane="original"]')?.scrollIntoView({ behavior: 'instant', block: 'start' });
   `);
+  await recordCheck('360-materials-original-zh');
+
+  await cdp.evaluate(`window.scrollTo(0, 0);`);
   await recordCheck('360-materials-userdoc-zh');
 
-  // Trigger delete confirmation state (5-button reader controls) then clean up synthetic doc
+  // Trigger delete confirmation state (5-button reader controls) then cancel so synthetic doc stays active for bi/en & 390/640/768 checks
   await cdp.evaluate(`
     document.querySelector('[data-reader-mode="analysis"]')?.click();
     await new Promise((r) => setTimeout(r, 220));
@@ -509,21 +511,11 @@ export async function runMobileLayoutAuditSuite(cdp, shotDir, { captureAll = tru
   await recordCheck('360-materials-delete-confirm-zh', { takeShot: false });
 
   await cdp.evaluate(`
-    document.querySelector('[data-action="confirm-delete-material"]')?.click();
-    await new Promise((r) => setTimeout(r, 300));
-    document.querySelector('[data-action="dismiss-materials-notice"]')?.click();
+    const cancelBtn = Array.from(document.querySelectorAll('.materials-reader-actions button')).find(
+      (b) => (b.textContent || '').trim() === '取消'
+    );
+    cancelBtn?.click();
     await new Promise((r) => setTimeout(r, 160));
-  `);
-
-  // Materials Empty Filter State (360px)
-  await cdp.evaluate(`
-    document.querySelector('[data-mat-fmt="pdf"]')?.click();
-    await new Promise((r) => setTimeout(r, 200));
-  `);
-  await recordCheck('360-materials-empty-zh', { takeShot: false });
-  await cdp.evaluate(`
-    document.querySelector('[data-mat-fmt="all"]')?.click();
-    await new Promise((r) => setTimeout(r, 200));
   `);
 
   // Materials in Bilingual (bi) & English (en) on 360px
@@ -615,6 +607,16 @@ export async function runMobileLayoutAuditSuite(cdp, shotDir, { captureAll = tru
   await cdp.setViewport(768, 1024, true);
   await cdp.evaluate(`window.scrollTo(0, 0);`);
   await recordCheck('768-materials-tablet-zh');
+
+  // Clean up synthetic document so audit leaves IndexedDB tidy
+  await cdp.evaluate(`
+    document.querySelector('[data-action="delete-material"]')?.click();
+    await new Promise((r) => setTimeout(r, 160));
+    document.querySelector('[data-action="confirm-delete-material"]')?.click();
+    await new Promise((r) => setTimeout(r, 260));
+    document.querySelector('[data-action="dismiss-materials-notice"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+  `);
 
   await switchMobileTab('hub');
 
