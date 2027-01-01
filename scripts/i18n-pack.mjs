@@ -418,7 +418,8 @@ function unmaskProtectedTokens(translated, tokens) {
   let intact = true;
   for (let i = 0; i < tokens.length; i += 1) {
     const re = new RegExp(`\\[\\[\\s*T\\s*${i}\\s*\\]\\]`, 'gi');
-    if (!re.test(out)) {
+    const matches = out.match(re);
+    if (!matches || matches.length !== 1) {
       intact = false;
       continue;
     }
@@ -426,6 +427,48 @@ function unmaskProtectedTokens(translated, tokens) {
   }
   if (LEFTOVER_TOKEN_RE.test(out)) intact = false;
   return { text: out.replace(/\s+([,.;:!?])/g, '$1').trim(), intact };
+}
+
+const MAX_SEGMENT_CHARS = 1400;
+
+function splitLongSegment(text) {
+  const str = String(text ?? '');
+  if (str.length <= MAX_SEGMENT_CHARS) return [str];
+  const chunks = [];
+  let cursor = 0;
+  while (cursor < str.length) {
+    if (str.length - cursor <= MAX_SEGMENT_CHARS) {
+      chunks.push(str.slice(cursor));
+      break;
+    }
+    const slice = str.slice(cursor, cursor + MAX_SEGMENT_CHARS);
+    let splitAt = Math.max(
+      slice.lastIndexOf('\n'),
+      slice.lastIndexOf('。'),
+      slice.lastIndexOf('；'),
+      slice.lastIndexOf('！'),
+      slice.lastIndexOf('？'),
+      slice.lastIndexOf('. ')
+    );
+    if (splitAt < Math.floor(MAX_SEGMENT_CHARS * 0.4)) {
+      splitAt = MAX_SEGMENT_CHARS;
+    } else {
+      splitAt += 1;
+    }
+    // Never slice through the middle of a `[[T0]]` protected placeholder token
+    const cutIdx = cursor + splitAt;
+    const lookbackStart = Math.max(cursor, cutIdx - 16);
+    const openIdx = str.lastIndexOf('[[', cutIdx - 1);
+    if (openIdx >= lookbackStart) {
+      const closeIdx = str.indexOf(']]', openIdx);
+      if (closeIdx !== -1 && closeIdx + 2 > cutIdx && openIdx > cursor) {
+        splitAt = openIdx - cursor;
+      }
+    }
+    chunks.push(str.slice(cursor, cursor + splitAt));
+    cursor += splitAt;
+  }
+  return chunks.filter((c) => c.trim().length > 0);
 }
 
 function assertLoopbackUrl(urlStr) {
@@ -437,55 +480,200 @@ function assertLoopbackUrl(urlStr) {
   return u;
 }
 
-function buildGlossaryHint(glossary, batch) {
-  const joined = batch.join('\n');
+export function isHyMtModel(model) {
+  return /(?:^|\/)(?:hy-mt\d|hunyuan[-_]?mt)/i.test(String(model ?? '').trim());
+}
+
+function sanitizeTermValue(raw) {
+  return String(raw ?? '')
+    .replace(/[\r\n\t\u0000-\u001f]+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
+function collectGlossaryHits(glossary, text, limit = 20) {
+  const entries = Object.entries(glossary || {}).sort((a, b) => b[0].length - a[0].length);
   const hits = [];
-  for (const [zh, en] of Object.entries(glossary)) {
-    if (joined.includes(zh)) {
-      hits.push(`${zh} => ${en}`);
-      if (hits.length >= 25) break;
+  for (const [zh, en] of entries) {
+    const cleanZh = sanitizeTermValue(zh);
+    const cleanEn = sanitizeTermValue(en);
+    if (cleanZh && cleanEn && text.includes(cleanZh)) {
+      hits.push([cleanZh, cleanEn]);
+      if (hits.length >= limit) break;
     }
   }
+  return hits;
+}
+
+function buildGlossaryHint(glossary, batch) {
+  const joined = batch.join('\n');
+  const hits = collectGlossaryHits(glossary, joined, 25).map(([zh, en]) => `${zh} => ${en}`);
   return hits.length > 0 ? `Locked terminology:\n${hits.join('\n')}\n\n` : '';
 }
 
-async function translateBatchOllama(maskedItems, glossary, { ollamaUrl, model }) {
-  assertLoopbackUrl(ollamaUrl);
-  const endpoint = `${ollamaUrl.replace(/\/$/, '')}/v1/chat/completions`;
-  const termBlock = buildGlossaryHint(glossary, maskedItems);
-  const payload = {
-    model,
-    temperature: 0.1,
-    messages: [
-      {
-        role: 'system',
-        content:
-          'You are a precise academic Chinese-to-English translator. Translate every item in the input JSON string array to natural, concise academic English. Preserve every [[T0]], [[T1]], ... placeholder verbatim. Return ONLY a JSON array of translated strings of identical length, no markdown fences, no commentary.',
-      },
-      {
-        role: 'user',
-        content: `${termBlock}Input JSON array:\n${JSON.stringify(maskedItems)}`,
-      },
-    ],
-  };
-  // HARD PRIVACY GUARD: Never pass any Authorization header or cloud API key to localhost!
+/**
+ * Official Tencent HY-MT1.5 prompt layout (no system prompt; optional terminology intervention
+ * and explicit placeholder preservation guard when [[T*]] tokens appear).
+ */
+export function buildHyMtUserPrompt(maskedText, glossary) {
+  const hits = collectGlossaryHits(glossary, maskedText, 15);
+  const hasPlaceholders = LEFTOVER_TOKEN_RE.test(maskedText);
+  const placeholderRule = hasPlaceholders
+    ? '，并原样保留原文中的 [[T0]]、[[T1]] 等占位符不要修改或删除'
+    : '';
+  if (hits.length > 0) {
+    const termLines = hits.map(([zh, en]) => `${zh} 翻译成 ${en}`).join('\n');
+    return `参考下面的翻译：\n${termLines}\n\n将以下文本翻译为英语，注意只需要输出翻译后的结果，不要额外解释${placeholderRule}：\n${maskedText}`;
+  }
+  return `将以下文本翻译为英语，注意只需要输出翻译后的结果，不要额外解释${placeholderRule}：\n\n${maskedText}`;
+}
+
+async function callOllamaLoopbackChat(endpoint, payload, { timeoutMs = 90_000, signal } = {}) {
+  const reqSignal = signal
+    ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs);
+  // HARD PRIVACY GUARD: Never pass any Authorization header, and block HTTP redirects off loopback!
   const resp = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    redirect: 'error',
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(90_000),
+    signal: reqSignal,
   });
   if (!resp.ok) {
     throw new Error(`Local Ollama HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
   }
   const data = await resp.json();
-  const raw = String(data?.choices?.[0]?.message?.content ?? '').trim();
-  const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  const arr = JSON.parse(cleaned);
-  if (!Array.isArray(arr) || arr.length !== maskedItems.length) {
-    throw new Error(`Ollama returned ${Array.isArray(arr) ? arr.length : 'non-array'}, expected ${maskedItems.length}`);
+  const choice = data?.choices?.[0];
+  if (!choice || choice.finish_reason === 'length') {
+    return '';
   }
-  return arr.map((x) => String(x ?? '').trim());
+  const raw = choice?.message?.content;
+  if (typeof raw !== 'string') return '';
+  return raw.trim();
+}
+
+async function translateSingleSegmentOllama(
+  maskedText,
+  glossary,
+  { endpoint, model, hyMt, signal }
+) {
+  const chunks = splitLongSegment(maskedText);
+  const translatedChunks = [];
+  for (const chunk of chunks) {
+    const messages = hyMt
+      ? [{ role: 'user', content: buildHyMtUserPrompt(chunk, glossary) }]
+      : [
+          {
+            role: 'system',
+            content:
+              'You are a precise academic Chinese-to-English translator. Translate the user text into natural, concise academic English. Preserve every [[T0]], [[T1]], ... placeholder verbatim. Output ONLY the translated English text with no commentary or quotes.',
+          },
+          {
+            role: 'user',
+            content: `${buildGlossaryHint(glossary, [chunk])}${chunk}`,
+          },
+        ];
+    const raw = await callOllamaLoopbackChat(
+      endpoint,
+      {
+        model,
+        temperature: hyMt ? 0.2 : 0.1,
+        messages,
+      },
+      { timeoutMs: 60_000, signal }
+    );
+    const cleaned = raw.replace(/^```(?:\w+)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    if (!cleaned) {
+      return '';
+    }
+    translatedChunks.push(cleaned);
+  }
+  return translatedChunks.join(' ').trim();
+}
+
+const VALID_PROMPT_STYLES = new Set(['auto', 'hy-mt', 'json']);
+
+async function translateBatchOllama(maskedItems, glossary, { ollamaUrl, model, promptStyle = 'auto' }) {
+  assertLoopbackUrl(ollamaUrl);
+  if (!VALID_PROMPT_STYLES.has(promptStyle)) {
+    throw new Error(`Invalid --prompt-style "${promptStyle}" (expected auto | hy-mt | json).`);
+  }
+  const endpoint = `${ollamaUrl.replace(/\/$/, '')}/v1/chat/completions`;
+  const hyMt =
+    promptStyle === 'hy-mt'
+      ? true
+      : promptStyle === 'json'
+        ? false
+        : isHyMtModel(model);
+  // Single unified deadline shared across batch + any per-segment fallback calls
+  const batchSignal = AbortSignal.timeout(180_000);
+
+  // Specialized NMT models (e.g., Tencent HY-MT1.5-1.8B) use official single-segment prompts
+  // rather than chat-style JSON array schemas for maximum accuracy and zero JSON breakage.
+  if (hyMt) {
+    const results = [];
+    for (const item of maskedItems) {
+      results.push(
+        await translateSingleSegmentOllama(item, glossary, {
+          endpoint,
+          model,
+          hyMt: true,
+          signal: batchSignal,
+        })
+      );
+    }
+    return results;
+  }
+
+  // Only attempt JSON batch when every segment fits cleanly inside the single-chunk budget
+  const canBatchJson = maskedItems.every((s) => s.length <= MAX_SEGMENT_CHARS);
+  if (canBatchJson) {
+    const termBlock = buildGlossaryHint(glossary, maskedItems);
+    const payload = {
+      model,
+      temperature: 0.1,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You are a precise academic Chinese-to-English translator. Translate every item in the input JSON string array to natural, concise academic English. Preserve every [[T0]], [[T1]], ... placeholder verbatim. Return ONLY a JSON array of translated strings of identical length, no markdown fences, no commentary.',
+        },
+        {
+          role: 'user',
+          content: `${termBlock}Input JSON array:\n${JSON.stringify(maskedItems)}`,
+        },
+      ],
+    };
+    const raw = await callOllamaLoopbackChat(endpoint, payload, { timeoutMs: 90_000, signal: batchSignal });
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    if (cleaned) {
+      try {
+        const arr = JSON.parse(cleaned);
+        if (
+          Array.isArray(arr) &&
+          arr.length === maskedItems.length &&
+          arr.every((x) => typeof x === 'string' && x.trim().length > 0)
+        ) {
+          return arr.map((x) => x.trim());
+        }
+      } catch {
+        // Fall through to deterministic per-segment fallback if a local LLM returned prose
+      }
+    }
+  }
+  const fallback = [];
+  for (const item of maskedItems) {
+    fallback.push(
+      await translateSingleSegmentOllama(item, glossary, {
+        endpoint,
+        model,
+        hyMt: false,
+        signal: batchSignal,
+      })
+    );
+  }
+  return fallback;
 }
 
 async function translateBatchGemini(maskedItems, glossary, { model }) {
@@ -538,6 +726,7 @@ async function translateBatchGemini(maskedItems, glossary, { model }) {
 export async function translatePackObject(packObj, opts = {}) {
   const provider = opts.provider || 'pack-only';
   const ollamaUrl = opts.ollamaUrl || 'http://127.0.0.1:11434';
+  const promptStyle = opts.promptStyle || 'auto';
   const model =
     opts.model || (provider === 'ollama' ? 'hy-mt1.5:1.8b' : 'gemini-2.5-flash-lite');
   const { data: staticData, dict } = readStaticPack();
@@ -632,9 +821,10 @@ export async function translatePackObject(packObj, opts = {}) {
       const maskedList = prepared.map((p) => p.masked);
       const out =
         provider === 'ollama'
-          ? await translateBatchOllama(maskedList, staticData.glossary || {}, { ollamaUrl, model })
+          ? await translateBatchOllama(maskedList, staticData.glossary || {}, { ollamaUrl, model, promptStyle })
           : await translateBatchGemini(maskedList, staticData.glossary || {}, { model });
       for (let j = 0; j < prepared.length; j += 1) {
+        if (!out[j] || !String(out[j]).trim()) continue;
         const unmasked = unmaskProtectedTokens(out[j], prepared[j].tokens);
         if (unmasked.intact && unmasked.text && !LEFTOVER_TOKEN_RE.test(unmasked.text)) {
           resolved.set(prepared[j].src, unmasked.text);
@@ -760,6 +950,7 @@ function parseArgs(argv) {
     outPath: '',
     provider: 'pack-only',
     model: '',
+    promptStyle: 'auto',
     ollamaUrl: 'http://127.0.0.1:11434',
     help: false,
   };
@@ -771,6 +962,7 @@ function parseArgs(argv) {
     else if (a === '--out' && argv[i + 1]) opts.outPath = argv[++i];
     else if (a === '--provider' && argv[i + 1]) opts.provider = argv[++i];
     else if (a === '--model' && argv[i + 1]) opts.model = argv[++i];
+    else if (a === '--prompt-style' && argv[i + 1]) opts.promptStyle = argv[++i];
     else if (a === '--ollama-url' && argv[i + 1]) opts.ollamaUrl = argv[++i];
   }
   return opts;
