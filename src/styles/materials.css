@@ -43,6 +43,35 @@
   margin-bottom: 16px;
 }
 
+.upload-header-row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.upload-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.paste-json-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.paste-json-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--rule-strong);
+  background: var(--card-soft);
+}
+
 .materials-inline-form {
   display: flex;
   flex-wrap: wrap;

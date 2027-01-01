@@ -5,13 +5,14 @@
 
 ---
 
-## 1. Two Supported Ingestion Channels
+## 1. Supported Ingestion Channels
 
 | Channel | File Format | Best For | Original File Side-by-Side |
 | :--- | :--- | :--- | :--- |
-| **Channel A1 — Canonical Agent Pack** | `*.findeck.json` (or `.json` with `"schema": "findeck-pack/v1"`) | High-precision `policy` handbooks, multi-chapter `course` decks, and complex `general` briefings produced by an AI Agent. | Optional paired original file (`.pdf` / `.docx` / `.md` / `.html` / `.txt`) OR structured `policy.clauses` / `rawText` rendered directly. |
-| **Channel A2 — Frontmatter Markdown** | `*.md` with leading YAML `--- ... ---` block | Human-editable notes & lightweight Agent outputs using Markdown sections (`## 核心红线`, `## 条件判定`, `## 办事流程`, `## 材料清单`, `## 常见问答`). | Full Markdown source rendered in the Original pane with automatic clause & heading anchors. |
-| **Channel B — Raw Document Upload** | `.md` / `.pdf` / `.docx` / `.html` / `.txt` (`<= 15 MB`) | Instant zero-cost drag-and-drop without running an Agent first (deterministic local extraction + editable draft + optional author-only Cloud AI enhancement). | Native PDF viewer, XSS-safe Markdown/DOCX renderer, or zero-script CSP `sandbox=""` HTML preview. |
+| **Channel A0 — Interactive Course Pack (`findeck-course/v2`)** | `*.findeck.json` or direct pasted JSON (`"schema": "findeck-course/v2"`) | Full or topic university courses converted from web-copied notes/MD by an AI Agent into FinDeck's native Course Workbench (modules, essence + comparison tables, figure-beside-data, SM-2 flashcards, distractor-analyzed quizzes). | Rendered natively in the full Course Workbench (never downgraded to plain MD); 3-tier lossless hydration (L1 inline `<=112 KB` / L2 `rawText` / L3 Storage blob up to `2 MB`). See `docs/COURSE-PACK-PROMPT-TEMPLATE.md`. |
+| **Channel A1 — Canonical Agent Pack (`findeck-pack/v1`)** | `*.findeck.json` (or `.json` with `"schema": "findeck-pack/v1"`) | High-precision `policy` handbooks and complex `general` briefings produced by an AI Agent. | Optional paired original file (`.pdf` / `.docx` / `.md` / `.html` / `.txt`) OR structured `policy.clauses` / `rawText` rendered directly. |
+| **Channel A2 — Frontmatter Markdown** | `*.md` with leading YAML `--- ... ---` block | Human-editable policy notes & reference attachments using Markdown sections (`## 核心红线`, `## 条件判定`, `## 办事流程`, `## 材料清单`, `## 常见问答`). | Full Markdown source rendered in the Original pane with automatic clause & heading anchors. |
+| **Channel B — Raw Document Upload** | `.md` / `.pdf` / `.docx` / `.pptx` / `.html` / `.txt` (`<= 15 MB`) | Instant zero-cost drag-and-drop for reference attachments & handbooks (note: uploading raw `.md` into `学科课程` triggers the Course Structure Guardrail recommending `findeck-course/v2` conversion). | Native PDF viewer, XSS-safe Markdown/DOCX/PPTX renderer, or zero-script CSP `sandbox=""` HTML preview. |
 
 ---
 

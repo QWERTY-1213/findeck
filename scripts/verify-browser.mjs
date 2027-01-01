@@ -961,6 +961,57 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     `Tools desktop overflow: ${toolsCheck.scrollWidth} > ${toolsCheck.innerWidth}`
   );
 
+  // 6b. Multi-Course Parity (Accounting + Marxism) & Figure-Beside-Data Live Sync Regression
+  const multiCourseCheck = await cdp.evaluate(`
+    const bsmSec = document.querySelector('[data-sandbox="bsm"]');
+    const bsmCtrl = bsmSec?.querySelector('.sandbox-live-controls')?.getBoundingClientRect();
+    const bsmVis = bsmSec?.querySelector('.sandbox-live-visual')?.getBoundingClientRect();
+    const bsmSideBySide = Boolean(bsmCtrl && bsmVis && bsmVis.left >= bsmCtrl.right - 2);
+    const kpiBefore = bsmSec?.querySelector('.live-kpi-strip')?.textContent || '';
+    const sInput = bsmSec?.querySelector('input[type="number"]');
+    if (sInput) {
+      sInput.value = '125';
+      sInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const kpiAfter = bsmSec?.querySelector('.live-kpi-strip')?.textContent || '';
+
+    // Switch to Accounting & verify Accounting Equation interactive diagram + state persistence
+    document.querySelector('[data-course-switch="acct"]')?.click();
+    await new Promise((r) => setTimeout(r, 300));
+    document.querySelector('[data-toc-mod="m2"]')?.click();
+    await new Promise((r) => setTimeout(r, 200));
+    const eqBefore = document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '';
+    document.querySelector('[data-acct-tx="both-increase"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const eqAfter = document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '';
+
+    // Switch to Marxism & verify logic figure + flashcards + quiz
+    document.querySelector('[data-course-switch="marx"]')?.click();
+    await new Promise((r) => setTimeout(r, 300));
+    const hasMarxFig = Boolean(document.querySelector('.logic-figure'));
+
+    // Return cleanly to FRM so downstream steps keep expected baseline
+    document.querySelector('[data-course-switch="frm"]')?.click();
+    await new Promise((r) => setTimeout(r, 200));
+    return {
+      ok:
+        bsmSideBySide &&
+        kpiBefore !== kpiAfter &&
+        eqBefore.includes('Assets 100') &&
+        eqAfter.includes('Assets 110') &&
+        hasMarxFig &&
+        document.documentElement.scrollWidth <= window.innerWidth,
+      bsmSideBySide,
+      eqBefore,
+      eqAfter,
+      hasMarxFig,
+    };
+  `);
+  assert(
+    multiCourseCheck.ok,
+    `Multi-course & figure-beside-data gate failed: ${JSON.stringify(multiCourseCheck)}`
+  );
+
   // 7. Dual-Channel Upload: Agent `.findeck.json` Pack + Raw `.md` Upload
   await cdp.evaluate(switchTabScript('materials'));
   const packUploadCheck = await cdp.evaluate(`
@@ -1190,6 +1241,166 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     wave0OfficeUploadCheck.ok,
     `Wave 0 Office (.pptx/.doc/spoof) E2E failed: ${JSON.stringify(wave0OfficeUploadCheck)}`
   );
+
+  // 7b2. Dynamic Course Pack (findeck-course/v2) E2E: Raw Course MD Guardrail + Direct Paste JSON -> Full Course Workbench (Notes/Figure/SM-2/Quiz) + Hub Course Entry
+  const dynamicCourseE2e = await cdp.evaluate(`
+    // (a) Verify raw course .md triggers Course Structure Guardrail
+    document.querySelector('[data-action="toggle-upload-panel"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const fileInput = document.querySelector('input[data-input="material-file"]');
+    const dt = new DataTransfer();
+    dt.items.add(new File(['# 宏观经济学笔记\\n\\n## 考点一\\n公式：Y = C + I + G + NX'], 'macro-raw.md', { type: 'text/markdown' }));
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 220));
+    const hasRawCourseGuardrail = Boolean(document.querySelector('[data-guardrail="raw-course-md"]'));
+
+    // (b) Paste fenced findeck-course/v2 JSON directly (zero file creation) and publish
+    document.querySelector('[data-action="toggle-paste-json"]')?.click();
+    await new Promise((r) => setTimeout(r, 100));
+    const pasteArea = document.querySelector('textarea[data-input="paste-pack-json"]');
+    if (!pasteArea) return { ok: false, reason: 'paste-pack-json textarea missing' };
+    const fencedCourse = '\`\`\`json\\n' + JSON.stringify({
+      schema: 'findeck-course/v2',
+      slug: 'e2e-macro',
+      titleZh: 'E2E动态课：宏观经济学精讲',
+      groupZh: '宏观经济学',
+      summaryZh: '验证粘贴 JSON 一键变身与金融市场同款的笔记、闪卡与模拟卷工作台。',
+      bilingual: false,
+      visibility: 'public',
+      tags: ['宏观', 'E2E'],
+      modules: [
+        { id: 'm1', code: 'E1', titleZh: '国民收入核算', titleEn: 'GDP', summaryZh: '支出法核算', summaryEn: '' },
+      ],
+      spine: [
+        { step: '01', mod: 'm1', titleZh: '产出核算', titleEn: 'Output', subtitleZh: '区分最终产品与转移支付', subtitleEn: '' },
+      ],
+      knowledgePoints: [
+        {
+          id: 'kp-e2e-macro-m1-1',
+          mod: 'm1',
+          modLabelZh: 'E1 · 国民收入核算',
+          modLabelEn: '',
+          anchor: 'E1-1 · GDP支出法',
+          titleZh: 'GDP 支出法四项与转移支付排除',
+          titleEn: '',
+          essenceZh: 'GDP 只核算本期新生产的最终产品价值，二手房与转移支付不计入。',
+          essenceEn: '',
+          headersZh: ['项目', '口径', '易错点'],
+          headersEn: [],
+          rows: [
+            { zh: ['消费 C', '居民日常消费', '居民买新房算投资 I'], en: [] },
+            { zh: ['政府购买 G', '政府采购商品服务', '转移支付不计入 G'], en: [] },
+          ],
+          formula: 'Y = C + I + G + (X - M)',
+          pitfallZh: '高频考坑：误把政府低保/养老金转移支付计入政府购买 G。',
+          pitfallEn: '',
+          figure: {
+            kind: 'flow',
+            titleZh: 'GDP 归类过滤链',
+            nodesZh: ['本期新生产', '最终产品', '市场交易', '归入 C/I/G/NX'],
+            captionZh: '按步骤剔除二手交易与转移支付。',
+          },
+        },
+      ],
+      flashcards: [
+        {
+          id: 'e2e-macro-c01',
+          kpId: 'kp-e2e-macro-m1-1',
+          mod: 'm1',
+          qZh: '政府发放的养老金和低保计入 GDP 中的政府购买 G 吗？',
+          qEn: '',
+          aZh: '不计入。政府转移支付不对应当期新增商品或劳务生产，属于收入再分配，不计入 G。',
+          aEn: '',
+        },
+      ],
+      quizzes: [
+        {
+          id: 'e2e-macro-q01',
+          kpId: 'kp-e2e-macro-m1-1',
+          mod: 'm1',
+          topicZh: 'GDP 口径',
+          topicEn: '',
+          qZh: '下列哪项应计入当期 GDP？',
+          qEn: '',
+          optsZh: ['买入二手车', '政府发放低保', '新建商品房销售', '二级市场买股票'],
+          optsEn: ['', '', '', ''],
+          ans: 2,
+          expZh: '正确选 C。新建商品房属于当期新生产投资 I，计入 GDP。',
+          expEn: '',
+          trapNotesZh: '排雷：A 二手交易不重复计入；B 转移支付无对应产出；D 股票买卖为金融资产转移。',
+          trapNotesEn: '',
+        },
+      ],
+    }) + '\\n\`\`\`';
+    pasteArea.value = fencedCourse;
+    pasteArea.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('[data-action="load-pasted-json"]')?.click();
+    await new Promise((r) => setTimeout(r, 250));
+    document.querySelector('[data-action="publish-material"]')?.click();
+    await new Promise((r) => setTimeout(r, 400));
+
+    // (c) Verify auto-opened Course Workbench (Notes + Logic Figure)
+    const kpCardEl = document.querySelector('[data-kp-id$="kp-e2e-macro-m1-1"]');
+    const inNotesWithKp = Boolean(kpCardEl);
+    const hasFigure = Boolean(kpCardEl?.querySelector('[data-kp-figure="figure"]'));
+    const hasManageBtn = Boolean(document.querySelector('[data-action="manage-dynamic-course"]'));
+
+    // (d) Switch to SM-2 Flashcards tab, flip & rate
+    document.querySelector('[data-tab="cards"]')?.click();
+    await new Promise((r) => setTimeout(r, 250));
+    document.querySelector('[data-action="flip-card"]')?.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const cardAnswerVisible = (document.body.innerText || '').includes('不对应当期新增商品');
+    document.querySelector('[data-rating="good"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+
+    // (e) Switch to Quiz tab, answer & jump back to Source KP
+    document.querySelector('[data-tab="quiz"]')?.click();
+    await new Promise((r) => setTimeout(r, 250));
+    document.querySelector('[data-quiz-id$="e2e-macro-q01"] [data-quiz-option="2"]')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const quizFeedbackOk = (document.body.innerText || '').includes('排雷：');
+    document.querySelector('[data-jump-kp$="kp-e2e-macro-m1-1"]')?.click();
+    await new Promise((r) => setTimeout(r, 250));
+    const jumpedBackToKp = Boolean(document.querySelector('[data-kp-id$="kp-e2e-macro-m1-1"]'));
+
+    // (f) Return to Hub and confirm dynamic course displays as native COURSE row
+    document.querySelector('[data-action="sidebar-back-hub"]')?.click();
+    await new Promise((r) => setTimeout(r, 250));
+    const hubRows = Array.from(document.querySelectorAll('[data-entry-kind="course"]'));
+    const dynCourseInHub = hubRows.some((r) => (r.textContent || '').includes('E2E动态课：宏观经济学精讲'));
+
+    return {
+      ok:
+        hasRawCourseGuardrail &&
+        inNotesWithKp &&
+        hasFigure &&
+        hasManageBtn &&
+        cardAnswerVisible &&
+        quizFeedbackOk &&
+        jumpedBackToKp &&
+        dynCourseInHub &&
+        document.documentElement.scrollWidth <= window.innerWidth,
+      hasRawCourseGuardrail,
+      inNotesWithKp,
+      hasFigure,
+      hasManageBtn,
+      cardAnswerVisible,
+      quizFeedbackOk,
+      jumpedBackToKp,
+      dynCourseInHub,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  `);
+  assert(
+    dynamicCourseE2e.ok,
+    `Dynamic Course Pack (findeck-course/v2) E2E failed: ${JSON.stringify(dynamicCourseE2e)}`
+  );
+
+  // Restore materials tab for Wave 1A-Inbox modal assertions
+  await cdp.evaluate(switchTabScript('materials'));
 
   // 7c. Wave 1A-Inbox Browser E2E: Strict adminVerified Inbox Hiding, Submit Portal Modal, Escape Close, `/` Non-Hijack, Zero Default Receipt Persistence
   const wave1aInboxDesktop = await cdp.evaluate(`

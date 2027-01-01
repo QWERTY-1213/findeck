@@ -1,16 +1,17 @@
 import '../../styles/content-blocks.css';
 import '../../styles/course.css';
+import { formatCourseItemCode } from '../../core/dynamicCourse';
 import { computeQuizAnalytics } from '../../core/quiz';
-import { MODULES } from '../../data/modules';
-import { QUIZZES } from '../../data/quizzes';
 import type { LangMode, ModuleId, QuizQuestion } from '../../data/types';
 import { clearEl, createBiSpan, el, pickLangText } from '../dom';
 import type { AppStore } from '../store';
+import { getActiveCourseContext } from './courseContext';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'] as const;
 
 export class QuizView {
   private unlockedQuestions = new Set<string>();
+  private lastCourseId: string | null = null;
   private activeContainer: HTMLElement | null = null;
 
   constructor(private readonly store: AppStore) {}
@@ -19,9 +20,18 @@ export class QuizView {
     this.activeContainer = container;
     clearEl(container);
     const ui = this.store.getUi();
+    if (this.lastCourseId !== null && this.lastCourseId !== ui.activeCourseId) {
+      this.unlockedQuestions.clear();
+    }
+    this.lastCourseId = ui.activeCourseId;
     const progress = this.store.getProgress();
     const lang = progress.lang;
-    const wrongSet = new Set(progress.wrongQuizIds);
+    const { meta: course, corpus } = getActiveCourseContext(this.store);
+    const QUIZZES = corpus.quizzes;
+    const MODULES = course.modules;
+    const courseQuizIds = new Set(QUIZZES.map((q) => q.id));
+    // Wrong-book is global in progress state; scope it to the active course's questions
+    const wrongSet = new Set(progress.wrongQuizIds.filter((id) => courseQuizIds.has(id)));
     const analytics = computeQuizAnalytics(QUIZZES, progress.quizAnswers);
 
     // Header
@@ -30,7 +40,7 @@ export class QuizView {
     titleWrap.appendChild(
       el('h2', {
         className: 'view-title',
-        text: pickLangText(lang, '实战选择题与错题诊断本', 'Exam Quiz & Wrong-Answer Diagnostic Book'),
+        text: pickLangText(lang, `${course.titleZh} · 实战选择题与错题诊断本`, `${course.titleEn} · Exam Quiz & Wrong-Answer Book`),
       })
     );
     titleWrap.appendChild(
@@ -38,8 +48,8 @@ export class QuizView {
         className: 'view-subtitle',
         text: pickLangText(
           lang,
-          '24道双语高频真题 · 逐项干扰项排雷 + 一键回跳原知识点',
-          '24 Bilingual Exam Questions · Distractor Trap Analysis & One-Click Source KP Jump'
+          `${QUIZZES.length} 道高频真题 · 逐项干扰项排雷 + 一键回跳原知识点`,
+          `${QUIZZES.length} Exam Questions · Distractor Trap Analysis & One-Click Source KP Jump`
         ),
       })
     );
@@ -182,7 +192,7 @@ export class QuizView {
     head.appendChild(
       el('span', {
         className: 'mono',
-        text: `${q.id.toUpperCase()} · ${q.mod.toUpperCase()} · ${pickLangText(lang, q.topicZh, q.topicEn)}`,
+        text: `${formatCourseItemCode(q.id).toUpperCase()} · ${q.mod.toUpperCase()} · ${pickLangText(lang, q.topicZh, q.topicEn)}`,
       })
     );
     if (isInWrongBook) {
@@ -233,7 +243,7 @@ export class QuizView {
 
       const prefix = `${OPTION_LETTERS[idx]}. `;
       const optZh = `${prefix}${q.optsZh[idx]}`;
-      const optEn = `${prefix}${q.optsEn[idx]}`;
+      const optEn = q.optsEn[idx] ? `${prefix}${q.optsEn[idx]}` : '';
       btn.appendChild(createBiSpan(lang, optZh, optEn));
 
       btn.addEventListener('click', () => {
@@ -286,9 +296,10 @@ export class QuizView {
       fb.appendChild(trapBox);
 
       const actionRow = el('div', { className: 'kp-actions' });
+      const shortKp = formatCourseItemCode(q.kpId);
       const jumpBtn = el('button', {
         className: 'btn btn-sm btn-quant',
-        text: `→ ${pickLangText(lang, '回看原知识点', 'Source KP')} (${q.kpId})`,
+        text: `→ ${pickLangText(lang, '回看原知识点', 'Source KP')} (${shortKp})`,
         attrs: { type: 'button', 'data-jump-kp': q.kpId },
       });
       jumpBtn.addEventListener('click', () => this.store.jumpToKp(q.kpId));

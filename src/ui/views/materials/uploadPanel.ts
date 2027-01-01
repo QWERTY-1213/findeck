@@ -28,6 +28,8 @@ import {
   pickUiText,
 } from '../../dom';
 import {
+  copyCoursePackPromptToClipboard,
+  downloadSampleCoursePackFile,
   downloadSamplePackFile,
   getDocTypeLabel,
   type MaterialsViewHost,
@@ -37,25 +39,163 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
     const matState = ctx.store.getMaterialsState();
     const card = el('div', { className: 'card materials-drawer' });
 
-    const topRow = el('div', { className: 'control-row' });
+    const topRow = el('div', { className: 'control-row upload-header-row' });
     topRow.appendChild(
       el('h3', {
         className: 'kp-title',
         text: pickLangText(
           lang,
-          '双通道导入：Agent 知识包（.findeck.json）或原文件直传',
-          'Dual-Channel Import: Agent Pack (.findeck.json) or Raw Document'
+          '三通道导入：交互课程包（findeck-course/v2）、规章知识包或原文件',
+          'Import: Interactive Course Pack (v2), Policy Pack, or Raw Document'
         ),
       })
     );
+    const topActions = el('div', { className: 'upload-header-actions' });
+    const copyPromptBtn = el('button', {
+      className: 'btn btn-sm btn-quant',
+      text: pickLangText(lang, '复制 AI 转课提示词', 'Copy AI Course Prompt'),
+      attrs: { type: 'button', 'data-action': 'copy-course-prompt' },
+    });
+    copyPromptBtn.addEventListener('click', async () => {
+      const res = await copyCoursePackPromptToClipboard(lang);
+      ctx.statusNotice = {
+        kind: res.ok ? 'info' : 'error',
+        text: res.ok
+          ? pickLangText(
+              lang,
+              '已复制「网页原始笔记 → FinDeck 结构化课程包」AI 提示词！把网页复制的笔记贴进去发给任意 AI，拿到 JSON 后直接点下方「粘贴课程包 JSON」即可导入。',
+              'Copied the AI Course Pack prompt! Paste your notes into any AI, then paste the returned JSON below.'
+            )
+          : pickLangText(
+              lang,
+              '当前浏览器限制剪贴板写入，请参考 docs/COURSE-PACK-PROMPT-TEMPLATE.md 或下载示范课程包。',
+              'Clipboard write blocked by browser; download the sample course pack or check docs.'
+            ),
+      };
+      ctx.rerender();
+    });
+    topActions.appendChild(copyPromptBtn);
+
+    const dlCourseSampleBtn = el('button', {
+      className: 'btn btn-sm',
+      text: pickLangText(lang, '示范课程包', 'Sample Course'),
+      attrs: { type: 'button', 'data-action': 'download-sample-course-pack' },
+    });
+    dlCourseSampleBtn.addEventListener('click', () => {
+      void downloadSampleCoursePackFile();
+    });
+    topActions.appendChild(dlCourseSampleBtn);
+
     const dlSampleBtn = el('button', {
       className: 'btn btn-sm',
-      text: pickLangText(lang, '下载示范 .findeck.json', 'Download Sample Pack'),
+      text: pickLangText(lang, '示范规章包', 'Sample Policy'),
       attrs: { type: 'button' },
     });
     dlSampleBtn.addEventListener('click', () => { void downloadSamplePackFile(lang); });
-    topRow.appendChild(dlSampleBtn);
+    topActions.appendChild(dlSampleBtn);
+    topRow.appendChild(topActions);
     card.appendChild(topRow);
+
+    const loadPackFromJsonText = async (
+      jsonText: string,
+      fileNameHint: string,
+      overrideBytes?: Uint8Array
+    ): Promise<void> => {
+      const seq = ++ctx.fileParseSeq;
+      ctx.statusNotice = null;
+      try {
+        const dpMod = await import('../../../core/documentPack');
+        const packRes = dpMod.parseAnyFinDeckPackJson(jsonText);
+        if (seq !== ctx.fileParseSeq) return;
+        if (!packRes.ok) {
+          ctx.draft = null;
+          ctx.statusNotice = { kind: 'error', text: localizeDualMessage(lang, packRes.error) };
+          ctx.rerender();
+          return;
+        }
+        const pack = packRes.pack;
+        const isCoursePack = pack.isCoursePack === true && Boolean(packRes.course);
+        const course = packRes.course;
+        const cleanBytes =
+          isCoursePack && packRes.canonicalJson
+            ? new TextEncoder().encode(packRes.canonicalJson)
+            : overrideBytes ??
+              new TextEncoder().encode(dpMod.stripMarkdownJsonFence(jsonText));
+        const cleanFileName =
+          fileNameHint ||
+          (course ? `${course.slug}.findeck.json` : 'pasted-pack.findeck.json');
+        const inferredSec =
+          pack.analysis.catalogSection ??
+          ctx.presetCatalogSection ??
+          inferCatalogSection({
+            docType: pack.docType,
+            title: pack.title,
+            domainLabel: pack.analysis.domainLabel,
+            tags: pack.analysis.tags,
+            summary: pack.analysis.summary,
+          });
+        const inferredGrp =
+          pack.analysis.catalogGroup ?? ctx.presetCatalogGroup ?? '';
+        ctx.draft = {
+          isAgentPack: true,
+          isCoursePack,
+          parsed: {
+            format: 'json',
+            parseStatus: 'parsed',
+            indexingPolicy: 'indexable',
+            mimeType: 'application/json',
+            cleanFileName,
+            titleGuess: pack.title,
+            rawText: pack.rawText,
+            headings: pack.analysis.outline,
+          },
+          bytes: cleanBytes,
+          title: pack.title,
+          docType: pack.docType,
+          catalogSection: isCoursePack ? 'course' : inferredSec,
+          catalogGroup: inferredGrp,
+          moduleTag: pack.moduleTag,
+          visibility: pack.visibility,
+          passcode: '',
+          adminTokenInput: ctx.store.getAdminToken(),
+          analysis: pack.analysis,
+        };
+        if (isCoursePack && course) {
+          ctx.showPasteJsonBox = false;
+          ctx.statusNotice = {
+            kind: 'info',
+            text: pickLangText(
+              lang,
+              `已通过 Schema 校验并载入交互课程包《${pack.title}》（${course.modules.length} 模块 · ${course.knowledgePoints.length} 考点 · ${course.flashcards.length} SM-2 闪卡 · ${course.quizzes.length} 道测验）；发布后将直接以完整课程工作台呈现！`,
+              `Validated interactive Course Pack "${pack.title}" (${course.modules.length} modules · ${course.knowledgePoints.length} KPs · ${course.flashcards.length} SM-2 cards · ${course.quizzes.length} quizzes). Publishing opens the full Course Workbench.`
+            ),
+          };
+        } else {
+          const policyCountZh = pack.analysis.policy
+            ? `（${pack.analysis.policy.redLines.length} 红线 · ${pack.analysis.policy.decisionRules.length} 判定规则 · ${pack.analysis.policy.procedures.length} 步流程）`
+            : '';
+          const policyCountEn = pack.analysis.policy
+            ? ` (${pack.analysis.policy.redLines.length} red lines · ${pack.analysis.policy.decisionRules.length} rules · ${pack.analysis.policy.procedures.length} steps)`
+            : '';
+          ctx.statusNotice = {
+            kind: 'info',
+            text: pickLangText(
+              lang,
+              `已通过 Schema 校验并载入 Agent 知识包《${pack.title}》${policyCountZh}；可额外附挂原 PDF/DOCX 文件或直接发布。`,
+              `Validated Agent pack "${pack.title}"${policyCountEn}. You may attach an optional original PDF/DOCX or publish immediately.`
+            ),
+          };
+        }
+      } catch (err) {
+        if (seq !== ctx.fileParseSeq) return;
+        ctx.draft = null;
+        ctx.statusNotice = {
+          kind: 'error',
+          text: localizeErrorMessage(ctx.store.getLang(), err, '解析知识包失败。', 'Failed to parse pack.'),
+        };
+      }
+      ctx.rerender();
+    };
 
     const dropzone = el('label', {
       className: 'materials-dropzone',
@@ -87,70 +227,10 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
         const lowerName = file.name.toLowerCase();
 
         if (lowerName.endsWith('.json')) {
-          const [fpMod, dpMod] = await Promise.all([
-            import('../../../core/fileParsers'),
-            import('../../../core/documentPack'),
-          ]);
+          const fpMod = await import('../../../core/fileParsers');
           const decoded = fpMod.decodeUtf8Bytes(bytes);
-          const packRes = dpMod.parseFinDeckPackJson(decoded);
           if (seq !== ctx.fileParseSeq) return;
-          if (!packRes.ok) {
-            ctx.draft = null;
-            ctx.statusNotice = { kind: 'error', text: localizeDualMessage(lang, packRes.error) };
-            ctx.rerender();
-            return;
-          }
-          const pack = packRes.pack;
-          const inferredSec =
-            pack.analysis.catalogSection ??
-            ctx.presetCatalogSection ??
-            inferCatalogSection({
-              docType: pack.docType,
-              title: pack.title,
-              domainLabel: pack.analysis.domainLabel,
-              tags: pack.analysis.tags,
-              summary: pack.analysis.summary,
-            });
-          const inferredGrp =
-            pack.analysis.catalogGroup ?? ctx.presetCatalogGroup ?? '';
-          ctx.draft = {
-            isAgentPack: true,
-            parsed: {
-              format: 'json',
-              parseStatus: 'parsed',
-              indexingPolicy: 'indexable',
-              mimeType: 'application/json',
-              cleanFileName: file.name,
-              titleGuess: pack.title,
-              rawText: pack.rawText,
-              headings: pack.analysis.outline,
-            },
-            bytes,
-            title: pack.title,
-            docType: pack.docType,
-            catalogSection: inferredSec,
-            catalogGroup: inferredGrp,
-            moduleTag: pack.moduleTag,
-            visibility: pack.visibility,
-            passcode: '',
-            adminTokenInput: ctx.store.getAdminToken(),
-            analysis: pack.analysis,
-          };
-          const policyCountZh = pack.analysis.policy
-            ? `（${pack.analysis.policy.redLines.length} 红线 · ${pack.analysis.policy.decisionRules.length} 判定规则 · ${pack.analysis.policy.procedures.length} 步流程）`
-            : '';
-          const policyCountEn = pack.analysis.policy
-            ? ` (${pack.analysis.policy.redLines.length} red lines · ${pack.analysis.policy.decisionRules.length} rules · ${pack.analysis.policy.procedures.length} steps)`
-            : '';
-          ctx.statusNotice = {
-            kind: 'info',
-            text: pickLangText(
-              lang,
-              `已通过 Schema 校验并载入 Agent 知识包《${pack.title}》${policyCountZh}；可额外附挂原 PDF/DOCX 文件或直接发布。`,
-              `Validated Agent pack "${pack.title}"${policyCountEn}. You may attach an optional original PDF/DOCX or publish immediately.`
-            ),
-          };
-          ctx.rerender();
+          await loadPackFromJsonText(decoded, file.name, bytes);
           return;
         }
 
@@ -282,6 +362,67 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
     );
     card.appendChild(dropzone);
 
+    // Direct Paste JSON channel (zero manual file creation needed after AI generates JSON)
+    const pasteBar = el('div', { className: 'paste-json-bar' });
+    const togglePasteBtn = el('button', {
+      className: `btn btn-sm${ctx.showPasteJsonBox ? ' btn-primary' : ''}`,
+      text: ctx.showPasteJsonBox
+        ? pickLangText(lang, '收起 JSON 粘贴框', 'Hide JSON Paste Box')
+        : pickLangText(lang, '粘贴 AI 生成的课程包 JSON（免建文件）', 'Paste Course Pack JSON Directly'),
+      attrs: { type: 'button', 'data-action': 'toggle-paste-json' },
+    });
+    togglePasteBtn.addEventListener('click', () => {
+      ctx.showPasteJsonBox = !ctx.showPasteJsonBox;
+      ctx.rerender();
+    });
+    pasteBar.appendChild(togglePasteBtn);
+    card.appendChild(pasteBar);
+
+    if (ctx.showPasteJsonBox) {
+      const pasteBox = el('div', { className: 'paste-json-drawer' });
+      const pasteArea = el('textarea', {
+        className: 'field-textarea mono',
+        attrs: {
+          rows: '6',
+          placeholder: pickLangText(
+            lang,
+            '直接粘贴 AI 输出的 findeck-course/v2 或 findeck-pack/v1 JSON（带 ```json 代码块围栏也可自动识别）…',
+            'Paste AI-generated findeck-course/v2 or findeck-pack/v1 JSON (markdown ```json fences auto-stripped)...'
+          ),
+          'data-input': 'paste-pack-json',
+        },
+      }) as HTMLTextAreaElement;
+      pasteArea.value = ctx.pasteJsonText;
+      pasteArea.addEventListener('input', () => {
+        ctx.pasteJsonText = pasteArea.value;
+      });
+      pasteBox.appendChild(pasteArea);
+
+      const pasteActions = el('div', { className: 'kp-actions' });
+      const loadPasteBtn = el('button', {
+        className: 'btn btn-sm btn-primary',
+        text: pickLangText(lang, '校验并载入 JSON 知识包', 'Validate & Load JSON Pack'),
+        attrs: { type: 'button', 'data-action': 'load-pasted-json' },
+      });
+      loadPasteBtn.addEventListener('click', () => {
+        void loadPackFromJsonText(ctx.pasteJsonText, '');
+      });
+      pasteActions.appendChild(loadPasteBtn);
+
+      const clearPasteBtn = el('button', {
+        className: 'btn btn-sm',
+        text: pickLangText(lang, '清空文本', 'Clear'),
+        attrs: { type: 'button' },
+      });
+      clearPasteBtn.addEventListener('click', () => {
+        ctx.pasteJsonText = '';
+        ctx.rerender();
+      });
+      pasteActions.appendChild(clearPasteBtn);
+      pasteBox.appendChild(pasteActions);
+      card.appendChild(pasteBox);
+    }
+
     if (!ctx.draft) {
       return card;
     }
@@ -296,8 +437,77 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
       );
     }
 
-    // Optional original attachment slot for Agent .findeck.json packs
-    if (d.isAgentPack) {
+    // Guardrail: warn when a raw non-structured note/MD is uploaded into Courses section
+    const isRawCourseNote =
+      !d.isAgentPack && (d.catalogSection === 'course' || d.docType === 'course');
+    if (isRawCourseNote) {
+      const guard = el('div', {
+        className: 'callout-pitfall',
+        attrs: { 'data-guardrail': 'raw-course-md' },
+      });
+      guard.appendChild(
+        el('span', {
+          className: 'callout-label',
+          text: pickLangText(
+            lang,
+            '课程结构化防呆提醒：当前是普通原文，不是完整交互课程包',
+            'Course Structure Guardrail: Raw Document Detected'
+          ),
+        })
+      );
+      guard.appendChild(
+        el('p', {
+          text: pickLangText(
+            lang,
+            '直接发布普通 .md / 原文只会生成基础双栏阅读视图，无法获得《金融市场与衍生品》同款的「模块精讲笔记 + 图随数动 + SM-2 记忆卡 + 交互模拟卷与错题本」。推荐先一键复制「AI 转课提示词 + 本文原文」丢给 AI 生成 JSON，再粘贴回来导入！',
+            'Publishing raw .md/files opens only a basic document reader without module notes, SM-2 flashcards, or interactive quizzes. Copy the AI Course Prompt + text below to generate a findeck-course/v2 pack first.'
+          ),
+        })
+      );
+      const guardActs = el('div', { className: 'kp-actions' });
+      const copyWithSrcBtn = el('button', {
+        className: 'btn btn-sm btn-primary',
+        text: pickLangText(lang, '复制「AI 转课提示词 + 本文原文」', 'Copy AI Prompt + Source Text'),
+        attrs: { type: 'button', 'data-action': 'copy-prompt-with-source' },
+      });
+      copyWithSrcBtn.addEventListener('click', async () => {
+        const res = await copyCoursePackPromptToClipboard(lang, d.parsed.rawText);
+        ctx.statusNotice = {
+          kind: res.ok ? 'info' : 'error',
+          text: res.ok
+            ? pickLangText(
+                lang,
+                '已把「AI 转课提示词 + 当前文档原文」一起复制到剪贴板！直接 Ctrl+V 发给任意 AI，把返回的 JSON 贴进上方「粘贴课程包 JSON」即可变身完整交互课程。',
+                'Copied AI prompt + document text! Paste to any AI, then paste the resulting JSON into the Paste JSON box above.'
+              )
+            : pickLangText(
+                lang,
+                '当前浏览器限制剪贴板写入，请手动复制提示词。',
+                'Clipboard blocked by browser.'
+              ),
+        };
+        ctx.rerender();
+      });
+      guardActs.appendChild(copyWithSrcBtn);
+
+      const switchToPasteBtn = el('button', {
+        className: 'btn btn-sm',
+        text: pickLangText(lang, '切去粘贴课程包 JSON', 'Switch to Paste Course JSON'),
+        attrs: { type: 'button' },
+      });
+      switchToPasteBtn.addEventListener('click', () => {
+        ctx.draft = null;
+        ctx.showPasteJsonBox = true;
+        ctx.statusNotice = null;
+        ctx.rerender();
+      });
+      guardActs.appendChild(switchToPasteBtn);
+      guard.appendChild(guardActs);
+      card.appendChild(guard);
+    }
+
+    // Optional original attachment slot ONLY for v1 policy/general packs (NEVER overwrite course-v2 JSON blob)
+    if (d.isAgentPack && !d.isCoursePack) {
       const attachRow = el('div', { className: 'info-banner pack-attach-row' });
       const attachText = el('div');
       attachText.appendChild(
@@ -391,6 +601,14 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
       className: 'field-select',
       attrs: { 'data-input': 'draft-doctype' },
     }) as HTMLSelectElement;
+    if (d.isCoursePack) {
+      dtSelect.disabled = true;
+      dtSelect.title = pickLangText(
+        lang,
+        '交互课程包固定为学科课程文体，不可降级为普通文档',
+        'Interactive Course Packs stay locked as Course type'
+      );
+    }
     for (const opt of [
       { value: 'policy', label: pickLangText(lang, '规章制度 / 办事手册（6大合规板块）', 'Policy / Handbook (6 Panels)') },
       { value: 'course', label: pickLangText(lang, '学科课件 / 复习讲义（公式·避坑·闪卡）', 'Course / Study Deck') },
@@ -432,6 +650,14 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
       className: 'field-select',
       attrs: { 'data-input': 'draft-catalog-section' },
     }) as HTMLSelectElement;
+    if (d.isCoursePack) {
+      secSelect.disabled = true;
+      secSelect.title = pickLangText(
+        lang,
+        '交互课程包固定归入「学科课程」目录',
+        'Interactive Course Packs always belong to Courses'
+      );
+    }
     for (const sec of CATALOG_SECTIONS) {
       const o = el('option', {
         text: pickUiText(lang, sec.labelZh, sec.labelEn),
@@ -817,13 +1043,23 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
     }
 
     if (!cloudBlocksNewFmt) {
+      const publishBtnClass = isRawCourseNote ? 'btn' : 'btn btn-primary';
+      const publishLabel = ctx.busy
+        ? pickLangText(lang, '正在发布...', 'Publishing...')
+        : d.isCoursePack
+          ? matState.mode === 'cloud'
+            ? pickLangText(lang, '发布为云端交互课程（笔记 · 闪卡 · 测验）', 'Publish Cloud Interactive Course')
+            : pickLangText(lang, '保存为交互课程（笔记 · 闪卡 · 测验）', 'Save Interactive Course')
+          : isRawCourseNote
+            ? matState.mode === 'cloud'
+              ? pickLangText(lang, '仍以普通参考附件发布到云端', 'Publish as Reference Attachment')
+              : pickLangText(lang, '仍以普通参考附件保存到本地', 'Save as Reference Attachment')
+            : matState.mode === 'cloud'
+              ? pickLangText(lang, '确认发布到云端', 'Publish to Cloud')
+              : pickLangText(lang, '保存到本地工作台', 'Save to Local Workbench');
       const publishBtn = el('button', {
-        className: 'btn btn-primary',
-        text: ctx.busy
-          ? pickLangText(lang, '正在发布...', 'Publishing...')
-          : matState.mode === 'cloud'
-            ? pickLangText(lang, '确认发布到云端', 'Publish to Cloud')
-            : pickLangText(lang, '保存到本地工作台', 'Save to Local Workbench'),
+        className: publishBtnClass,
+        text: publishLabel,
         attrs: { type: 'button', 'data-action': 'publish-material' },
       });
       publishBtn.disabled = ctx.busy || ctx.aiAnalyzing;

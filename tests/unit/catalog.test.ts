@@ -184,12 +184,17 @@ describe('University Catalog Taxonomy (src/core/catalog.ts)', () => {
     ];
 
     const tree = buildCatalogTreeOverview(items, 'zh');
-    expect(tree.totalAllCount).toBe(4); // 1 flagship course + 3 materials
+    expect(tree.totalAllCount).toBe(6); // 3 built-in courses + 3 materials
     expect(tree.privateCount).toBe(1);
 
     const courseSec = tree.sections.find((s) => s.meta.id === 'course')!;
-    expect(courseSec.totalCount).toBe(2);
-    expect(courseSec.groups.map((g) => g.name)).toEqual(['精算学（FRM）', '数理统计']);
+    expect(courseSec.totalCount).toBe(4);
+    expect(courseSec.groups.map((g) => g.name)).toEqual([
+      '会计学原理',
+      '精算学（FRM）',
+      '马克思主义基本原理',
+      '数理统计',
+    ]);
 
     const secondSec = tree.sections.find((s) => s.meta.id === 'second_class')!;
     expect(secondSec.totalCount).toBe(0);
@@ -212,8 +217,8 @@ describe('University Catalog Taxonomy (src/core/catalog.ts)', () => {
 
     const suggestions = collectGroupSuggestions(items, 'awards', 'zh');
     expect(suggestions[0]).toBe('国家奖学金');
-    expect(collectGroupSuggestions([], 'course', 'zh')[0]).toBe('精算学（FRM）');
-    expect(collectGroupSuggestions([], 'course', 'en')[0]).toBe('Actuarial Science (FRM)');
+    expect(collectGroupSuggestions([], 'course', 'zh')).toContain('精算学（FRM）');
+    expect(collectGroupSuggestions([], 'course', 'en')).toContain('Actuarial Science (FRM)');
   });
 
   it('guards against R1 edge cases: custom slash domainLabel, builtin lang-switch group equivalence, and canonical check', () => {

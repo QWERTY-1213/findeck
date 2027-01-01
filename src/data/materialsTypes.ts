@@ -1,4 +1,14 @@
-import type { ModuleId } from './types';
+import type {
+  Flashcard,
+  KnowledgePoint,
+  ModuleId,
+  ModuleMeta,
+  QuizQuestion,
+  SpineNode,
+} from './types';
+
+export const COURSE_PACK_V2_SCHEMA = 'findeck-course/v2' as const;
+export const COURSE_PACK_V2_TAG = 'findeck-course/v2' as const;
 
 export type DocumentType = 'course' | 'policy' | 'general';
 export type CatalogSectionId =
@@ -173,6 +183,41 @@ export interface PolicyAnalysis {
   clauses?: PolicyClauseItem[];
 }
 
+export interface CoursePackDataV2 {
+  slug: string;
+  titleZh: string;
+  titleEn: string;
+  groupZh: string;
+  groupEn: string;
+  summaryZh: string;
+  summaryEn: string;
+  bilingual: boolean;
+  modules: ModuleMeta[];
+  spine: SpineNode[];
+  knowledgePoints: KnowledgePoint[];
+  flashcards: Flashcard[];
+  quizzes: QuizQuestion[];
+}
+
+export interface FinDeckCoursePackV2 {
+  schema: typeof COURSE_PACK_V2_SCHEMA;
+  slug: string;
+  titleZh: string;
+  titleEn?: string;
+  groupZh: string;
+  groupEn?: string;
+  summaryZh: string;
+  summaryEn?: string;
+  bilingual?: boolean;
+  visibility?: MaterialVisibility;
+  tags?: string[];
+  modules: ModuleMeta[];
+  spine: SpineNode[];
+  knowledgePoints: KnowledgePoint[];
+  flashcards: Flashcard[];
+  quizzes: QuizQuestion[];
+}
+
 export interface MaterialAnalysis {
   docType: DocumentType;
   catalogSection?: CatalogSectionId;
@@ -193,6 +238,7 @@ export interface MaterialAnalysis {
   flashcardDrafts: MaterialFlashcardDraft[];
   policy?: PolicyAnalysis;
   courseQuizzes?: CoursePackQuizItem[];
+  coursePack?: CoursePackDataV2;
   pptxMeta?: PptxDeckMeta;
   aiEnhanced?: boolean;
   extractionWarning?: string;

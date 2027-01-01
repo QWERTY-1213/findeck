@@ -81,6 +81,9 @@ jobs:
       - name: Check Edge Function shared module parity
         run: npm run check:edge-shared
 
+      - name: Check built-in course format & index parity
+        run: npm run check:courses
+
       - name: Typecheck
         run: npm run typecheck
 

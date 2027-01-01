@@ -1,6 +1,5 @@
 import {
   buildCatalogTreeOverview,
-  BUILTIN_COURSE_CATALOG,
   CATALOG_SECTIONS,
   getCatalogSectionLabel,
   getCatalogSectionShortLabel,
@@ -11,25 +10,33 @@ import {
   resolveMaterialCatalog,
   sortByCatalogMode,
 } from '../../core/catalog';
+import {
+  type AnyCourseId,
+  dynamicCourseIdFromMaterial,
+  formatCourseItemCode,
+  isDynamicCourseId,
+  isDynamicCourseMaterial,
+} from '../../core/dynamicCourse';
 import type {
+  HubCourseSearchInput,
+  HubCourseSearchMatch,
   HubDirectorySearchResult,
   HubMaterialSearchMatch,
 } from '../../core/search';
 import { buildSessionQueue } from '../../core/sm2';
+import { BUILTIN_POLICY_GUIDE_ID } from '../../data/builtinCatalogIndex';
 import {
-  BUILTIN_FLASHCARD_INDEX,
-  BUILTIN_KP_INDEX,
-  BUILTIN_POLICY_GUIDE_ID,
-  getLoadedBuiltinCurriculum,
-  loadBuiltinCurriculum,
-} from '../../data/builtinCatalogIndex';
+  COURSES,
+  getAllLoadedCourses,
+  getLoadedCourseCorpus,
+  loadAllCourseCorpora,
+} from '../../data/courses/registry';
 import {
   type CatalogSectionId,
   type MaterialRecord,
   MIN_PASSCODE_LENGTH,
 } from '../../data/materialsTypes';
-import { MODULES } from '../../data/modules';
-import type { LangMode } from '../../data/types';
+import type { KnowledgePoint, LangMode } from '../../data/types';
 import {
   appendHighlightedText,
   clearEl,
@@ -43,6 +50,7 @@ import type { AppStore } from '../store';
 interface CatalogIndexEntry {
   kind: 'course' | 'material';
   id: string;
+  courseId?: AnyCourseId;
   title: string;
   section: CatalogSectionId;
   group?: string;
@@ -50,6 +58,39 @@ interface CatalogIndexEntry {
   formatLabel: string;
   updatedAt: number;
   material?: MaterialRecord;
+}
+
+const EMPTY_COURSE_MATCH: HubCourseSearchMatch = {
+  matched: false,
+  kpIds: [],
+  moduleIds: [],
+  flashcardCount: 0,
+  quizCount: 0,
+  snippets: [],
+};
+
+function getCourseMatch(res: HubDirectorySearchResult, courseId: AnyCourseId | undefined): HubCourseSearchMatch {
+  return (courseId && res.courses[courseId]) || EMPTY_COURSE_MATCH;
+}
+
+function toStubKp(k: { id: string; mod: KnowledgePoint['mod']; titleZh: string; titleEn: string }): KnowledgePoint {
+  return {
+    id: k.id,
+    mod: k.mod,
+    modLabelZh: '',
+    modLabelEn: '',
+    anchor: '',
+    titleZh: k.titleZh,
+    titleEn: k.titleEn,
+    essenceZh: '',
+    essenceEn: '',
+    headersZh: [],
+    headersEn: [],
+    rows: [],
+    formula: '',
+    pitfallZh: '',
+    pitfallEn: '',
+  };
 }
 
 function getPolicyPrimaryAnchor(mat: MaterialRecord): string {
@@ -96,15 +137,25 @@ export class HubView {
     if (this.fullCorpusLoading) return;
     if (this.lastCorpusFailAt > 0 && Date.now() - this.lastCorpusFailAt < 30_000) return;
     const hasSearch = Boolean(this.searchFilterFn);
-    const hasCurr = Boolean(getLoadedBuiltinCurriculum());
+    const hasCurr = Boolean(getAllLoadedCourses());
     const hasPolicy = this.store.getAllCatalogMaterials()[0]?.rawTextLoaded !== false;
-    if (hasSearch && hasCurr && hasPolicy) return;
+    const hasUnhydratedDyn = this.store
+      .getAllWorkbenchCourses()
+      .some((c) => c.isDynamic && !c.hydrated);
+    if (hasSearch && hasCurr && hasPolicy && !hasUnhydratedDyn) return;
     this.fullCorpusLoading = true;
-    // Trigger remote/IndexedDB catalog hydration independently so slow cloud latency never blocks built-in search upgrade
-    void this.store.ensureMaterialsLoaded(true);
+    // Trigger remote/IndexedDB catalog + dynamic course hydration independently
+    void this.store
+      .ensureMaterialsLoaded(true)
+      .then(() => this.store.ensureAllDynamicCoursesLoaded())
+      .then(() => {
+        if (this.directoryQuery.trim() && this.lastContainer?.isConnected) {
+          this.updateSearchableRegions();
+        }
+      });
     void Promise.allSettled([
       hasSearch ? Promise.resolve(null) : import('../../core/search'),
-      hasCurr ? Promise.resolve(null) : loadBuiltinCurriculum(),
+      hasCurr ? Promise.resolve(null) : loadAllCourseCorpora(),
       hasPolicy ? Promise.resolve(null) : this.store.ensureFullPolicyGuideLoaded(true),
     ])
       .then(([searchRes, currRes, polRes]) => {
@@ -131,10 +182,11 @@ export class HubView {
     }
   }
 
-  private getCourseDueCount(): number {
+  private getCourseDueCount(courseId: AnyCourseId): number {
     const progress = this.store.getProgress();
+    const meta = this.store.getCourseMetaById(courseId);
     return buildSessionQueue(
-      BUILTIN_FLASHCARD_INDEX,
+      meta.cardIndex,
       progress.cards,
       'all',
       'due',
@@ -151,26 +203,28 @@ export class HubView {
       return {
         active: false,
         normalizedQuery: '',
-        course: { matched: false, kpIds: [], moduleIds: [], flashcardCount: 0, quizCount: 0, snippets: [] },
+        courses: Object.create(null) as Record<string, HubCourseSearchMatch>,
         materials: Object.create(null) as Record<string, HubMaterialSearchMatch>,
         totalMatchedDocs: 0,
         totalMatchedNodes: 0,
       };
     }
-    const loaded = getLoadedBuiltinCurriculum();
+    const loadedAll = getAllLoadedCourses();
     const hasPolicy = allMaterials[0]?.rawTextLoaded !== false;
-    if (!this.searchFilterFn || !loaded || !hasPolicy) {
+    if (!this.searchFilterFn || !loadedAll || !hasPolicy) {
       this.ensureFullSearchCorpus();
     }
     if (!this.searchFilterFn) {
       // Lightweight instant substring fallback while lazy search.ts chunk resolves (<10ms)
       const qLower = trimmed.toLowerCase();
+      const qTokens = qLower.split(/\s+/).filter(Boolean);
+      const matchTokens = (hay: string) => qTokens.length > 0 && qTokens.every((tok) => hay.includes(tok));
       const materialsMap: Record<string, HubMaterialSearchMatch> = Object.create(null);
       let totalDocs = 0;
       let totalNodes = 0;
       for (const mat of allMaterials) {
         const hay = `${mat.title}\n${mat.analysis.summary}\n${(mat.analysis.tags ?? []).join(' ')}`.toLowerCase();
-        if (hay.includes(qLower)) {
+        if (matchTokens(hay)) {
           materialsMap[mat.id] = {
             matched: true,
             score: 10,
@@ -183,59 +237,51 @@ export class HubView {
           totalNodes += 1;
         }
       }
-      const kpIds = BUILTIN_KP_INDEX.filter(
-        (k) => k.titleZh.toLowerCase().includes(qLower) || k.titleEn.toLowerCase().includes(qLower)
-      ).map((k) => k.id);
-      const qTokens = qLower.split(/\s+/).filter(Boolean);
-      const courseFallbackHay =
-        `金融市场与衍生品 金融市场与金融产品 ${BUILTIN_COURSE_CATALOG.groupZh} 精算学(frm) 精算学 frm ${BUILTIN_COURSE_CATALOG.groupEn} financial markets derivatives`.toLowerCase();
-      const courseMatched =
-        kpIds.length > 0 ||
-        (qTokens.length > 0 && qTokens.every((tok) => courseFallbackHay.includes(tok)));
-      if (courseMatched) {
-        totalDocs += 1;
-        totalNodes += Math.max(1, kpIds.length);
-      }
-      return {
-        active: true,
-        normalizedQuery: qLower,
-        course: {
+      const coursesMap = Object.create(null) as Record<string, HubCourseSearchMatch>;
+      for (const meta of this.store.getAllWorkbenchCourses()) {
+        const kpIds = meta.kpIndex
+          .filter((k) => matchTokens(`${k.titleZh} ${k.titleEn}`.toLowerCase()))
+          .map((k) => k.id);
+        const headerHay = `${meta.titleZh} ${meta.titleEn} ${meta.searchText}`.toLowerCase();
+        const courseMatched = kpIds.length > 0 || matchTokens(headerHay);
+        if (courseMatched && !meta.isDynamic) {
+          totalDocs += 1;
+          totalNodes += Math.max(1, kpIds.length);
+        }
+        coursesMap[meta.id] = {
           matched: courseMatched,
           kpIds,
           moduleIds: [],
           flashcardCount: 0,
           quizCount: 0,
           snippets: [],
-        },
+        };
+      }
+      return {
+        active: true,
+        normalizedQuery: qLower,
+        courses: coursesMap,
         materials: materialsMap,
         totalMatchedDocs: totalDocs,
         totalMatchedNodes: totalNodes,
       };
     }
-    const stubKps = BUILTIN_KP_INDEX.map((k) => ({
-      id: k.id,
-      mod: k.mod,
-      modLabelZh: '',
-      modLabelEn: '',
-      anchor: '',
-      titleZh: k.titleZh,
-      titleEn: k.titleEn,
-      essenceZh: '',
-      essenceEn: '',
-      headersZh: [],
-      headersEn: [],
-      rows: [],
-      formula: '',
-      pitfallZh: '',
-      pitfallEn: '',
-    }));
+    const allCourses = this.store.getAllWorkbenchCourses();
+    const courseInputs: HubCourseSearchInput[] = allCourses.map((meta) => {
+      const corpus = this.store.getLoadedCourseCorpusById(meta.id);
+      return {
+        id: meta.id,
+        metaText: `${meta.titleZh} ${meta.titleEn} ${meta.groupZh} ${meta.groupEn} ${meta.searchText}`,
+        modules: meta.modules,
+        knowledgePoints: corpus ? corpus.knowledgePoints : meta.kpIndex.map(toStubKp),
+        flashcards: corpus ? corpus.flashcards : [],
+        quizzes: corpus ? corpus.quizzes : [],
+      };
+    });
     return this.searchFilterFn(
       this.directoryQuery,
       {
-        modules: MODULES,
-        knowledgePoints: loaded ? loaded.knowledgePoints : stubKps,
-        flashcards: loaded ? loaded.flashcards : [],
-        quizzes: loaded ? loaded.quizzes : [],
+        courses: courseInputs,
         materials: allMaterials,
       },
       lang
@@ -246,22 +292,38 @@ export class HubView {
     allMaterials: readonly MaterialRecord[],
     lang: LangMode
   ): CatalogIndexEntry[] {
-    const entries: CatalogIndexEntry[] = [
-      {
-        kind: 'course',
-        id: BUILTIN_COURSE_CATALOG.id,
-        title: pickUiText(lang, '金融市场与衍生品', 'Financial Markets & Derivatives'),
-        section: BUILTIN_COURSE_CATALOG.section,
-        group: lang === 'en' ? BUILTIN_COURSE_CATALOG.groupEn : BUILTIN_COURSE_CATALOG.groupZh,
-        visibility: 'public',
-        formatLabel: pickUiText(lang, '课程', 'COURSE'),
-        updatedAt: BUILTIN_COURSE_CATALOG.updatedAt,
-      },
-    ];
+    const entries: CatalogIndexEntry[] = COURSES.map((meta) => ({
+      kind: 'course' as const,
+      id: meta.catalogId,
+      courseId: meta.id,
+      title: pickUiText(lang, meta.titleZh, meta.titleEn),
+      section: 'course' as CatalogSectionId,
+      group: lang === 'en' ? meta.groupEn : meta.groupZh,
+      visibility: 'public' as const,
+      formatLabel: pickUiText(lang, '课程', 'COURSE'),
+      updatedAt: meta.updatedAt,
+    }));
 
     for (let i = 0; i < allMaterials.length; i += 1) {
       const mat = allMaterials[i];
       const placement = resolveMaterialCatalog(mat);
+      if (isDynamicCourseMaterial(mat)) {
+        const dynId = dynamicCourseIdFromMaterial(mat.id);
+        const dynMeta = this.store.getCourseMetaById(dynId);
+        entries.push({
+          kind: 'course',
+          id: mat.id,
+          courseId: dynId,
+          title: pickUiText(lang, dynMeta.titleZh, dynMeta.titleEn),
+          section: placement.section,
+          group: placement.group || (lang === 'en' ? dynMeta.groupEn : dynMeta.groupZh),
+          visibility: mat.visibility,
+          formatLabel: pickUiText(lang, '课程', 'COURSE'),
+          updatedAt: mat.updatedAt || mat.createdAt || 0,
+          material: mat,
+        });
+        continue;
+      }
       entries.push({
         kind: 'material',
         id: mat.id,
@@ -312,7 +374,12 @@ export class HubView {
         return false;
       }
       if (!searchRes.active) return true;
-      if (entry.kind === 'course') return searchRes.course.matched;
+      if (entry.kind === 'course') {
+        return (
+          getCourseMatch(searchRes, entry.courseId).matched ||
+          (Boolean(entry.material) && Boolean(searchRes.materials[entry.id]?.matched))
+        );
+      }
       return Boolean(searchRes.materials[entry.id]?.matched);
     });
 
@@ -324,10 +391,11 @@ export class HubView {
         let scopedHits = 0;
         for (const e of sortedEntries) {
           if (e.kind === 'course') {
+            const cm = getCourseMatch(searchRes, e.courseId);
             scopedHits +=
-              searchRes.course.kpIds.length +
-              (searchRes.course.flashcardCount > 0 ? 1 : 0) +
-              (searchRes.course.quizCount > 0 ? 1 : 0) || 1;
+              cm.kpIds.length +
+              (cm.flashcardCount > 0 ? 1 : 0) +
+              (cm.quizCount > 0 ? 1 : 0) || 1;
           } else {
             scopedHits += Math.max(1, searchRes.materials[e.id]?.hitNodeCount ?? 1);
           }
@@ -899,7 +967,7 @@ export class HubView {
     // Col 2: Main Title button (clicking jumps straight into Notes / Split or Mobile Analysis)
     const openPrimary = () => {
       if (entry.kind === 'course') {
-        this.store.setTab('notes');
+        this.store.openCourse(entry.courseId ?? 'frm', 'notes');
       } else if (entry.material) {
         const isPolicy = entry.material.docType === 'policy' && Boolean(entry.material.analysis.policy);
         this.store.jumpToMaterial(entry.material.id, {
@@ -912,7 +980,7 @@ export class HubView {
 
     const primaryJumpAttr =
       entry.kind === 'course'
-        ? 'course:notes'
+        ? `${entry.courseId ?? 'frm'}:notes`
         : `${entry.id}:${entry.material && entry.material.docType === 'policy' && entry.material.analysis.policy ? getPolicyPrimaryAnchor(entry.material) : 'analysis-summary'}`;
 
     const titleBtn = el('button', {
@@ -936,14 +1004,23 @@ export class HubView {
         })
       );
     }
-    if (lang === 'en' && entry.material && isChineseDominantMaterial(entry.material)) {
+    const isZhOnlyCourse =
+      entry.kind === 'course' &&
+      Boolean(entry.courseId) &&
+      !this.store.getCourseMetaById(entry.courseId!).bilingual;
+    if (
+      lang === 'en' &&
+      (isZhOnlyCourse || (entry.material && isChineseDominantMaterial(entry.material)))
+    ) {
       titleBtn.appendChild(
         el('span', {
           className: 'hub-row-priv-tag mono',
           text: 'ZH',
           attrs: {
             'data-source-lang': 'zh',
-            title: 'Original content is in Chinese (offline mode does not machine-translate uploaded files)',
+            title: isZhOnlyCourse
+              ? 'Study content for this course is authored in Chinese'
+              : 'Original content is in Chinese (offline mode does not machine-translate uploaded files)',
           },
         })
       );
@@ -978,13 +1055,18 @@ export class HubView {
     metaRail.appendChild(metaLeft);
 
     if (entry.kind === 'course') {
-      const due = this.getCourseDueCount();
+      const courseId = entry.courseId ?? 'frm';
+      const courseMeta = this.store.getCourseMetaById(courseId);
+      const isUnhydratedDyn = Boolean(courseMeta.isDynamic && !courseMeta.hydrated);
+      const due = isUnhydratedDyn ? 0 : this.getCourseDueCount(courseId);
       const cardsBtn = el('button', {
         className: 'hub-row-action-link',
-        text: pickUiText(lang, `闪卡 (${due})`, `Cards (${due})`),
-        attrs: { type: 'button', 'data-hub-jump': 'course:cards' },
+        text: isUnhydratedDyn
+          ? pickUiText(lang, '闪卡', 'Cards')
+          : pickUiText(lang, `闪卡 (${due})`, `Cards (${due})`),
+        attrs: { type: 'button', 'data-hub-jump': `${courseId}:cards` },
       });
-      cardsBtn.addEventListener('click', () => this.store.setTab('cards'));
+      cardsBtn.addEventListener('click', () => this.store.openCourse(courseId, 'cards'));
       metaRail.appendChild(cardsBtn);
     } else if (entry.material) {
       const mat = entry.material;
@@ -1014,7 +1096,7 @@ export class HubView {
     // Inline Expandable Sub-Items (only mounted when expanded or active search)
     if (isExpanded) {
       if (entry.kind === 'course') {
-        wrap.appendChild(this.renderCourseChildren(lang, searchRes, q));
+        wrap.appendChild(this.renderCourseChildren(lang, entry.courseId ?? 'frm', searchRes, q));
       } else if (entry.material) {
         wrap.appendChild(
           this.renderMaterialChildren(
@@ -1032,10 +1114,13 @@ export class HubView {
 
   private renderCourseChildren(
     lang: LangMode,
+    courseId: AnyCourseId,
     searchRes: HubDirectorySearchResult,
     q: string
   ): HTMLElement {
-    const box = el('div', { className: 'hub-row-children', attrs: { 'data-row-children': BUILTIN_COURSE_CATALOG.id } });
+    const meta = this.store.getCourseMetaById(courseId);
+    const match = getCourseMatch(searchRes, courseId);
+    const box = el('div', { className: 'hub-row-children', attrs: { 'data-row-children': meta.catalogId } });
 
     // Quiet inline workbench shortcuts
     const quickBar = el('div', { className: 'hub-child-quickbar' });
@@ -1043,23 +1128,40 @@ export class HubView {
       { label: pickUiText(lang, '核心笔记', 'Notes'), tab: 'notes' },
       { label: pickUiText(lang, '记忆卡', 'Flashcards'), tab: 'cards' },
       { label: pickUiText(lang, '实战测验', 'Quiz'), tab: 'quiz' },
-      { label: pickUiText(lang, '量化沙盒', 'Sandboxes'), tab: 'tools' },
     ];
+    if (meta.hasTools) {
+      shortcuts.push({ label: pickUiText(lang, '量化沙盒', 'Sandboxes'), tab: 'tools' });
+    }
     shortcuts.forEach((sc, idx) => {
       if (idx > 0) quickBar.appendChild(el('span', { className: 'hub-child-sep', text: '·' }));
       const b = el('button', {
         className: 'hub-child-quicklink',
         text: sc.label,
-        attrs: { type: 'button', 'data-hub-jump': `course:${sc.tab}` },
+        attrs: { type: 'button', 'data-hub-jump': `${courseId}:${sc.tab}` },
       });
-      b.addEventListener('click', () => this.store.setTab(sc.tab));
+      b.addEventListener('click', () => this.store.openCourse(courseId, sc.tab));
       quickBar.appendChild(b);
     });
+    if (meta.isDynamic && meta.materialId) {
+      quickBar.appendChild(el('span', { className: 'hub-child-sep', text: '·' }));
+      const manageBtn = el('button', {
+        className: 'hub-child-quicklink',
+        text: pickUiText(lang, '管理课程包', 'Manage Pack'),
+        attrs: { type: 'button', 'data-hub-jump': `${meta.materialId}:manage` },
+      });
+      manageBtn.addEventListener('click', () =>
+        this.store.jumpToMaterial(meta.materialId!, { readerMode: 'analysis' })
+      );
+      quickBar.appendChild(manageBtn);
+    }
     box.appendChild(quickBar);
 
-    const kpSource = getLoadedBuiltinCurriculum()?.knowledgePoints ?? BUILTIN_KP_INDEX;
-    const kps = searchRes.active
-      ? kpSource.filter((k) => searchRes.course.kpIds.includes(k.id))
+    const kpSource =
+      (isDynamicCourseId(courseId)
+        ? this.store.getLoadedCourseCorpusById(courseId)?.knowledgePoints
+        : getLoadedCourseCorpus(courseId)?.knowledgePoints) ?? meta.kpIndex;
+    const kps = searchRes.active && match.kpIds.length > 0
+      ? kpSource.filter((k) => match.kpIds.includes(k.id))
       : kpSource;
 
     if (kps.length > 0) {
@@ -1070,28 +1172,34 @@ export class HubView {
           className: 'hub-child-leaf',
           attrs: { type: 'button', 'data-tree-kp': kp.id },
         });
-        btn.appendChild(el('span', { className: 'hub-child-code mono', text: kp.id }));
+        btn.appendChild(el('span', { className: 'hub-child-code mono', text: formatCourseItemCode(kp.id) }));
         const textSpan = el('span', { className: 'hub-child-text' });
         appendHighlightedText(textSpan, pickUiText(lang, kp.titleZh, kp.titleEn), q);
         btn.appendChild(textSpan);
-        btn.addEventListener('click', () => this.store.jumpToKp(kp.id));
+        btn.addEventListener('click', () => {
+          if (meta.isDynamic && !meta.hydrated) {
+            this.store.openCourse(courseId, 'notes');
+          } else {
+            this.store.jumpToKp(kp.id, courseId);
+          }
+        });
         li.appendChild(btn);
         ul.appendChild(li);
       }
       box.appendChild(ul);
-    } else if (searchRes.active && searchRes.course.snippets.length > 0) {
+    } else if (searchRes.active && match.snippets.length > 0) {
       const ul = el('ul', { className: 'hub-child-list' });
-      for (const sn of searchRes.course.snippets) {
+      for (const sn of match.snippets) {
         const li = el('li');
         const btn = el('button', { className: 'hub-child-leaf', attrs: { type: 'button' } });
         const textSpan = el('span', { className: 'hub-child-text' });
         appendHighlightedText(textSpan, sn.label, q);
         btn.appendChild(textSpan);
         btn.addEventListener('click', () => {
-          if (sn.kpId) this.store.jumpToKp(sn.kpId);
-          else if (sn.targetTab === 'cards' && sn.mod) this.store.jumpToModuleCards(sn.mod);
-          else if (sn.targetTab === 'quiz' && sn.mod) this.store.jumpToModuleQuiz(sn.mod);
-          else this.store.setTab(sn.targetTab);
+          if (sn.kpId) this.store.jumpToKp(sn.kpId, courseId);
+          else if (sn.targetTab === 'cards' && sn.mod) this.store.jumpToModuleCards(sn.mod, courseId);
+          else if (sn.targetTab === 'quiz' && sn.mod) this.store.jumpToModuleQuiz(sn.mod, courseId);
+          else this.store.openCourse(courseId, sn.targetTab);
         });
         li.appendChild(btn);
         ul.appendChild(li);

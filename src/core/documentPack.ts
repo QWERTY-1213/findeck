@@ -1,20 +1,33 @@
-import type {
-  CatalogSectionId,
-  CoursePackQuizItem,
-  DocumentType,
-  MaterialAnalysis,
-  MaterialHeading,
-  MaterialModuleTag,
-  MaterialVisibility,
-  PolicyAnalysis,
-  PolicyChecklistItem,
-  PolicyClauseItem,
-  PolicyDecisionRule,
-  PolicyFaqItem,
-  PolicyProcedureStep,
-  PolicyRedLine,
+import {
+  COURSE_PACK_V2_SCHEMA,
+  COURSE_PACK_V2_TAG,
+  type CatalogSectionId,
+  type CoursePackDataV2,
+  type CoursePackQuizItem,
+  type DocumentType,
+  type MaterialAnalysis,
+  type MaterialHeading,
+  type MaterialModuleTag,
+  type MaterialVisibility,
+  type PolicyAnalysis,
+  type PolicyChecklistItem,
+  type PolicyClauseItem,
+  type PolicyDecisionRule,
+  type PolicyFaqItem,
+  type PolicyProcedureStep,
+  type PolicyRedLine,
 } from '../data/materialsTypes';
-import { FORBIDDEN_OBJECT_KEYS as FORBIDDEN_KEYS, isPlainObject } from '../data/types';
+import {
+  type Flashcard,
+  FORBIDDEN_OBJECT_KEYS as FORBIDDEN_KEYS,
+  isPlainObject,
+  type KnowledgeFigure,
+  type KnowledgePoint,
+  type ModuleId,
+  type ModuleMeta,
+  type QuizQuestion,
+  type SpineNode,
+} from '../data/types';
 import { slugifyHeading } from './markdown';
 
 const ALLOWED_DOC_TYPES = new Set<DocumentType>(['course', 'policy', 'general']);
@@ -88,6 +101,7 @@ export interface ParsedDocumentPack {
   visibility: MaterialVisibility;
   analysis: MaterialAnalysis;
   rawText: string;
+  isCoursePack?: boolean;
 }
 
 function pad2(n: number): string {
@@ -945,5 +959,753 @@ export function parseFinDeckPackJson(
       analysis,
       rawText,
     },
+  };
+}
+
+const VALID_MODULE_IDS = new Set<ModuleId>(['m1', 'm2', 'm3', 'm4', 'm5', 'm6']);
+const RESERVED_COURSE_SLUGS = new Set([
+  'frm',
+  'acct',
+  'marx',
+  'builtin',
+  'general',
+  'all',
+  'default',
+  'course',
+  'policy',
+]);
+const ALLOWED_DIAGRAMS = new Set<NonNullable<KnowledgePoint['diagram']>>([
+  'term-structure',
+  'ccp-waterfall',
+  'bsm-payoff',
+  'accounting-equation',
+]);
+const COURSE_SLUG_RE = /^[a-z][a-z0-9_-]{1,23}$/;
+const HTML_TAG_RE = /<[a-z/][^>]*>/i;
+const MAX_COURSE_PACK_FILE_BYTES = 1_500_000;
+const INLINE_COURSE_PACK_ANALYSIS_CAP = 112 * 1024;
+
+function hasForbiddenCardMarkup(text: string): boolean {
+  return HTML_TAG_RE.test(text) || text.indexOf('**') >= 0;
+}
+
+/**
+ * Strips leading/trailing Markdown code fences (e.g. ```json ... ```) when users
+ * paste AI-generated JSON packs directly into the FinDeck uploader.
+ */
+export function stripMarkdownJsonFence(raw: string): string {
+  const trimmed = raw.replace(/^\uFEFF/, '').trim();
+  const fenced = /^```(?:json|jsonc)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(trimmed);
+  if (fenced) {
+    return fenced[1].trim();
+  }
+  return trimmed;
+}
+
+/**
+ * Strict, fail-closed validator & normalizer for `CoursePackDataV2` (used by both
+ * `findeck-course/v2` import and Edge Function / IndexedDB hydration).
+ */
+export function normalizeCoursePackDataV2(
+  raw: unknown
+): { ok: true; course: CoursePackDataV2 } | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: '课程包数据必须是对象。 / Course pack must be a JSON object.' };
+  }
+  if (hasForbiddenKeyDeep(raw)) {
+    return {
+      ok: false,
+      error:
+        '检测到非法原型链键名或过深嵌套结构，已拒绝导入。 / Prototype pollution or deep nesting rejected.',
+    };
+  }
+
+  const slug = safeStr(raw.slug, 32).toLowerCase();
+  if (!COURSE_SLUG_RE.test(slug)) {
+    return {
+      ok: false,
+      error:
+        '课程标识 slug 必须为 2–24 位小写字母开头（仅限 a-z、0-9、-、_，如 "macro" 或 "corp-fin"）。 / Invalid course slug.',
+    };
+  }
+  if (RESERVED_COURSE_SLUGS.has(slug)) {
+    return {
+      ok: false,
+      error: `课程标识 "${slug}" 为内置保留名，请更换其他英文短标识。 / Reserved course slug "${slug}".`,
+    };
+  }
+
+  const titleZh = safeStr(raw.titleZh, 120);
+  if (!titleZh) {
+    return { ok: false, error: '课程包缺少必填字段 titleZh。 / Missing required titleZh.' };
+  }
+  const titleEn = safeStr(raw.titleEn, 140) || titleZh;
+  const groupZh = safeStr(raw.groupZh, 32) || titleZh.slice(0, 32);
+  const groupEn = safeStr(raw.groupEn, 48) || groupZh;
+  const summaryZh = safeStr(raw.summaryZh, 500);
+  if (!summaryZh) {
+    return { ok: false, error: '课程包缺少必填字段 summaryZh。 / Missing required summaryZh.' };
+  }
+  const summaryEn = safeStr(raw.summaryEn, 500) || '';
+  const bilingual = raw.bilingual === true;
+
+  // 1. Modules (1..6, unique m1..m6)
+  if (!Array.isArray(raw.modules) || raw.modules.length === 0 || raw.modules.length > 6) {
+    return {
+      ok: false,
+      error: 'modules 必须包含 1 至 6 个模块（id 位于 m1..m6）。 / modules must have 1 to 6 entries.',
+    };
+  }
+  const modules: ModuleMeta[] = [];
+  const declaredMods = new Set<ModuleId>();
+  for (let i = 0; i < raw.modules.length; i += 1) {
+    const m = raw.modules[i];
+    if (!isPlainObject(m)) {
+      return { ok: false, error: `modules[${i}] 格式无效。 / Invalid module object at index ${i}.` };
+    }
+    const idRaw = safeStr(m.id, 8).toLowerCase() as ModuleId;
+    if (!VALID_MODULE_IDS.has(idRaw)) {
+      return {
+        ok: false,
+        error: `modules[${i}].id 必须为 m1..m6（收到 "${String(m.id ?? '')}"）。 / Invalid module id.`,
+      };
+    }
+    if (declaredMods.has(idRaw)) {
+      return { ok: false, error: `modules 存在重复模块 id "${idRaw}"。 / Duplicate module id "${idRaw}".` };
+    }
+    declaredMods.add(idRaw);
+    const mTitleZh = safeStr(m.titleZh, 90);
+    if (!mTitleZh) {
+      return { ok: false, error: `模块 ${idRaw} 缺少 titleZh。 / Module ${idRaw} missing titleZh.` };
+    }
+    modules.push({
+      id: idRaw,
+      code: safeStr(m.code, 12) || idRaw.toUpperCase(),
+      titleZh: mTitleZh,
+      titleEn: safeStr(m.titleEn, 110) || mTitleZh,
+      summaryZh: safeStr(m.summaryZh, 260),
+      summaryEn: safeStr(m.summaryEn, 260),
+    });
+  }
+
+  // 2. Spine nodes (optional fallback from first <=4 modules if omitted, else 1..6 validated)
+  const spine: SpineNode[] = [];
+  if (Array.isArray(raw.spine) && raw.spine.length > 0) {
+    if (raw.spine.length > 6) {
+      return { ok: false, error: 'spine 逻辑主线节点不能超过 6 个。 / spine exceeds max 6 nodes.' };
+    }
+    for (let i = 0; i < raw.spine.length; i += 1) {
+      const s = raw.spine[i];
+      if (!isPlainObject(s)) {
+        return { ok: false, error: `spine[${i}] 格式无效。 / Invalid spine node at index ${i}.` };
+      }
+      const modRaw = safeStr(s.mod, 8).toLowerCase() as ModuleId;
+      if (!declaredMods.has(modRaw)) {
+        return {
+          ok: false,
+          error: `spine[${i}].mod ("${modRaw}") 未在 modules 中声明。 / Spine mod not declared in modules.`,
+        };
+      }
+      const sTitleZh = safeStr(s.titleZh, 80);
+      if (!sTitleZh) {
+        return { ok: false, error: `spine[${i}] 缺少 titleZh。 / Spine node missing titleZh.` };
+      }
+      spine.push({
+        step: safeStr(s.step, 8) || pad2(i + 1),
+        mod: modRaw,
+        titleZh: sTitleZh,
+        titleEn: safeStr(s.titleEn, 100) || sTitleZh,
+        subtitleZh: safeStr(s.subtitleZh, 200),
+        subtitleEn: safeStr(s.subtitleEn, 200),
+      });
+    }
+  } else {
+    const fallbackMods = modules.slice(0, 4);
+    for (let i = 0; i < fallbackMods.length; i += 1) {
+      const fm = fallbackMods[i];
+      spine.push({
+        step: pad2(i + 1),
+        mod: fm.id,
+        titleZh: fm.titleZh,
+        titleEn: fm.titleEn,
+        subtitleZh: fm.summaryZh || fm.titleZh,
+        subtitleEn: fm.summaryEn || fm.titleEn,
+      });
+    }
+  }
+
+  // 3. Knowledge Points (1..48, strict slug namespace)
+  if (
+    !Array.isArray(raw.knowledgePoints) ||
+    raw.knowledgePoints.length === 0 ||
+    raw.knowledgePoints.length > 48
+  ) {
+    return {
+      ok: false,
+      error:
+        'knowledgePoints 必须包含 1 至 48 个知识点。 / knowledgePoints must contain 1 to 48 entries.',
+    };
+  }
+  const knowledgePoints: KnowledgePoint[] = [];
+  const kpById = new Map<string, KnowledgePoint>();
+  const kpPrefix = `kp-${slug}-`;
+  const modById = new Map<ModuleId, ModuleMeta>(modules.map((m) => [m.id, m]));
+
+  for (let i = 0; i < raw.knowledgePoints.length; i += 1) {
+    const k = raw.knowledgePoints[i];
+    if (!isPlainObject(k)) {
+      return { ok: false, error: `knowledgePoints[${i}] 格式无效。 / Invalid KP object.` };
+    }
+    const id = safeAnchor(k.id, '');
+    if (!id || !id.startsWith(kpPrefix)) {
+      return {
+        ok: false,
+        error: `知识点 id "${String(k.id ?? '')}" 必须以 "${kpPrefix}" 开头以隔离跨课命名空间。 / KP id must start with "${kpPrefix}".`,
+      };
+    }
+    if (kpById.has(id)) {
+      return { ok: false, error: `知识点 id "${id}" 重复。 / Duplicate KP id "${id}".` };
+    }
+    const mod = safeStr(k.mod, 8).toLowerCase() as ModuleId;
+    if (!declaredMods.has(mod)) {
+      return {
+        ok: false,
+        error: `知识点 ${id} 的 mod ("${mod}") 未在 modules 中声明。 / KP mod not declared.`,
+      };
+    }
+    const kpTitleZh = safeStr(k.titleZh, 140);
+    const essenceZh = safeStr(k.essenceZh, 600);
+    if (!kpTitleZh || !essenceZh) {
+      return {
+        ok: false,
+        error: `知识点 ${id} 缺少 titleZh 或 essenceZh。 / KP ${id} missing titleZh or essenceZh.`,
+      };
+    }
+    const headersZh = Array.isArray(k.headersZh)
+      ? k.headersZh.map((h) => safeStr(h, 60)).filter(Boolean).slice(0, 6)
+      : [];
+    if (headersZh.length < 2) {
+      return {
+        ok: false,
+        error: `知识点 ${id} 的对比表 headersZh 至少需要 2 列。 / KP ${id} needs >= 2 table columns.`,
+      };
+    }
+    const headersEn = Array.isArray(k.headersEn)
+      ? k.headersEn.map((h) => safeStr(h, 60)).slice(0, headersZh.length)
+      : [];
+
+    if (!Array.isArray(k.rows) || k.rows.length < 2 || k.rows.length > 16) {
+      return {
+        ok: false,
+        error: `知识点 ${id} 的对比表 rows 须包含 2 至 16 行。 / KP ${id} needs 2 to 16 table rows.`,
+      };
+    }
+    const rows: Array<{ zh: string[]; en: string[] }> = [];
+    for (let r = 0; r < k.rows.length; r += 1) {
+      const rowObj = k.rows[r];
+      if (!isPlainObject(rowObj) || !Array.isArray(rowObj.zh)) {
+        return { ok: false, error: `知识点 ${id} 第 ${r + 1} 行表格格式无效。 / Invalid table row in ${id}.` };
+      }
+      const zhCells = rowObj.zh.map((c) => safeStr(c, 360));
+      if (zhCells.length !== headersZh.length) {
+        return {
+          ok: false,
+          error: `知识点 ${id} 第 ${r + 1} 行列数 (${zhCells.length}) 与表头 (${headersZh.length}) 不一致。 / Row column mismatch in ${id}.`,
+        };
+      }
+      const enCellsRaw = Array.isArray(rowObj.en)
+        ? rowObj.en.slice(0, headersZh.length).map((c) => safeStr(c, 360))
+        : [];
+      const enCells =
+        enCellsRaw.length > 0
+          ? Array.from({ length: headersZh.length }, (_, idx) => enCellsRaw[idx] ?? '')
+          : [];
+      rows.push({ zh: zhCells, en: enCells });
+    }
+
+    let figure: KnowledgeFigure | undefined;
+    if (isPlainObject(k.figure)) {
+      const fKind = k.figure.kind === 'cycle' ? 'cycle' : 'flow';
+      const fTitleZh = safeStr(k.figure.titleZh, 80);
+      const fNodesZh = Array.isArray(k.figure.nodesZh)
+        ? k.figure.nodesZh.map((n) => safeStr(n, 80)).filter(Boolean).slice(0, 8)
+        : [];
+      if (fTitleZh && fNodesZh.length >= 2) {
+        const fNodesEn = Array.isArray(k.figure.nodesEn)
+          ? k.figure.nodesEn.map((n) => safeStr(n, 90)).filter(Boolean).slice(0, fNodesZh.length)
+          : undefined;
+        figure = {
+          kind: fKind,
+          titleZh: fTitleZh,
+          ...(safeStr(k.figure.titleEn, 100) ? { titleEn: safeStr(k.figure.titleEn, 100) } : {}),
+          nodesZh: fNodesZh,
+          ...(fNodesEn && fNodesEn.length === fNodesZh.length ? { nodesEn: fNodesEn } : {}),
+          ...(safeStr(k.figure.captionZh, 220) ? { captionZh: safeStr(k.figure.captionZh, 220) } : {}),
+          ...(safeStr(k.figure.captionEn, 220) ? { captionEn: safeStr(k.figure.captionEn, 220) } : {}),
+        };
+      }
+    }
+
+    const rawDiagram = safeStr(k.diagram, 32) as NonNullable<KnowledgePoint['diagram']>;
+    const diagram = ALLOWED_DIAGRAMS.has(rawDiagram) ? rawDiagram : undefined;
+    const modMeta = modById.get(mod)!;
+
+    const kp: KnowledgePoint = {
+      id,
+      mod,
+      modLabelZh: safeStr(k.modLabelZh, 60) || `${modMeta.code} · ${modMeta.titleZh}`,
+      modLabelEn: safeStr(k.modLabelEn, 80) || `${modMeta.code} · ${modMeta.titleEn}`,
+      anchor: safeStr(k.anchor, 60) || `${modMeta.code}-${i + 1}`,
+      titleZh: kpTitleZh,
+      titleEn: safeStr(k.titleEn, 160) || kpTitleZh,
+      essenceZh,
+      essenceEn: safeStr(k.essenceEn, 600),
+      headersZh,
+      headersEn,
+      rows,
+      formula: safeStr(k.formula, 360),
+      ...(safeStr(k.formulaEn, 360) ? { formulaEn: safeStr(k.formulaEn, 360) } : {}),
+      pitfallZh: safeStr(k.pitfallZh, 600) || '注意结合核心本质与对比表辨析易混条件。',
+      pitfallEn: safeStr(k.pitfallEn, 600),
+      ...(diagram ? { diagram } : {}),
+      ...(figure ? { figure } : {}),
+    };
+    kpById.set(id, kp);
+    knowledgePoints.push(kp);
+  }
+
+  // 4. SM-2 Flashcards (1..96, strictly plain text, valid kpId & mod)
+  if (!Array.isArray(raw.flashcards) || raw.flashcards.length === 0 || raw.flashcards.length > 96) {
+    return {
+      ok: false,
+      error: 'flashcards 必须包含 1 至 96 张 SM-2 闪卡。 / flashcards must contain 1 to 96 cards.',
+    };
+  }
+  const flashcards: Flashcard[] = [];
+  const seenCardIds = new Set<string>();
+  const cardPrefix = `${slug}-c`;
+
+  for (let i = 0; i < raw.flashcards.length; i += 1) {
+    const c = raw.flashcards[i];
+    if (!isPlainObject(c)) {
+      return { ok: false, error: `flashcards[${i}] 格式无效。 / Invalid flashcard object.` };
+    }
+    const id = safeAnchor(c.id, '');
+    if (!id || !id.startsWith(cardPrefix)) {
+      return {
+        ok: false,
+        error: `闪卡 id "${String(c.id ?? '')}" 必须以 "${cardPrefix}" 开头（如 ${cardPrefix}01）。 / Card id must start with "${cardPrefix}".`,
+      };
+    }
+    if (seenCardIds.has(id)) {
+      return { ok: false, error: `闪卡 id "${id}" 重复。 / Duplicate flashcard id "${id}".` };
+    }
+    seenCardIds.add(id);
+
+    const kpId = safeAnchor(c.kpId, '');
+    const targetKp = kpById.get(kpId);
+    if (!targetKp) {
+      return {
+        ok: false,
+        error: `闪卡 ${id} 关联的 kpId "${kpId}" 不存在。 / Card ${id} references missing kpId "${kpId}".`,
+      };
+    }
+    const mod = (safeStr(c.mod, 8).toLowerCase() || targetKp.mod) as ModuleId;
+    if (mod !== targetKp.mod) {
+      return {
+        ok: false,
+        error: `闪卡 ${id} 的 mod (${mod}) 与关联知识点 ${kpId} (${targetKp.mod}) 不一致。 / Card mod mismatch.`,
+      };
+    }
+    const qZh = safeStr(c.qZh, 280);
+    const aZh = safeStr(c.aZh, 700);
+    const qEn = safeStr(c.qEn, 280);
+    const aEn = safeStr(c.aEn, 700);
+    if (!qZh || !aZh) {
+      return { ok: false, error: `闪卡 ${id} 缺少 qZh 或 aZh。 / Card ${id} missing qZh or aZh.` };
+    }
+    if (
+      hasForbiddenCardMarkup(qZh) ||
+      hasForbiddenCardMarkup(aZh) ||
+      hasForbiddenCardMarkup(qEn) ||
+      hasForbiddenCardMarkup(aEn)
+    ) {
+      return {
+        ok: false,
+        error: `闪卡 ${id} 含 HTML 标签或 Markdown 粗体 (**)，闪卡正文必须为纯文本。 / Card ${id} must be plain text (zero HTML or **).`,
+      };
+    }
+    const takeawaysZh = Array.isArray(c.takeawaysZh)
+      ? c.takeawaysZh.map((t) => safeStr(t, 180)).filter(Boolean).slice(0, 6)
+      : undefined;
+    const takeawaysEn = Array.isArray(c.takeawaysEn)
+      ? c.takeawaysEn.map((t) => safeStr(t, 180)).filter(Boolean).slice(0, 6)
+      : undefined;
+    if (
+      (takeawaysZh && takeawaysZh.some(hasForbiddenCardMarkup)) ||
+      (takeawaysEn && takeawaysEn.some(hasForbiddenCardMarkup))
+    ) {
+      return {
+        ok: false,
+        error: `闪卡 ${id} 的 takeaways 含 HTML 或 ** 粗体。 / Card takeaways must be plain text.`,
+      };
+    }
+    const formula = safeStr(c.formula, 260) || undefined;
+
+    flashcards.push({
+      id,
+      kpId,
+      mod,
+      qZh,
+      qEn,
+      aZh,
+      aEn,
+      ...(takeawaysZh && takeawaysZh.length > 0 ? { takeawaysZh } : {}),
+      ...(takeawaysEn && takeawaysEn.length > 0 ? { takeawaysEn } : {}),
+      ...(formula ? { formula } : {}),
+    });
+  }
+
+  // 5. Interactive Quizzes (1..96, 4 unique options, valid kpId & mod)
+  if (!Array.isArray(raw.quizzes) || raw.quizzes.length === 0 || raw.quizzes.length > 96) {
+    return {
+      ok: false,
+      error: 'quizzes 必须包含 1 至 96 道单选题。 / quizzes must contain 1 to 96 questions.',
+    };
+  }
+  const quizzes: QuizQuestion[] = [];
+  const seenQuizIds = new Set<string>();
+  const quizPrefix = `${slug}-q`;
+
+  for (let i = 0; i < raw.quizzes.length; i += 1) {
+    const q = raw.quizzes[i];
+    if (!isPlainObject(q)) {
+      return { ok: false, error: `quizzes[${i}] 格式无效。 / Invalid quiz object.` };
+    }
+    const id = safeAnchor(q.id, '');
+    if (!id || !id.startsWith(quizPrefix)) {
+      return {
+        ok: false,
+        error: `题目 id "${String(q.id ?? '')}" 必须以 "${quizPrefix}" 开头（如 ${quizPrefix}01）。 / Quiz id must start with "${quizPrefix}".`,
+      };
+    }
+    if (seenQuizIds.has(id)) {
+      return { ok: false, error: `题目 id "${id}" 重复。 / Duplicate quiz id "${id}".` };
+    }
+    seenQuizIds.add(id);
+
+    const kpId = safeAnchor(q.kpId, '');
+    const targetKp = kpById.get(kpId);
+    if (!targetKp) {
+      return {
+        ok: false,
+        error: `题目 ${id} 关联的 kpId "${kpId}" 不存在。 / Quiz ${id} references missing kpId "${kpId}".`,
+      };
+    }
+    const mod = (safeStr(q.mod, 8).toLowerCase() || targetKp.mod) as ModuleId;
+    if (mod !== targetKp.mod) {
+      return {
+        ok: false,
+        error: `题目 ${id} 的 mod (${mod}) 与关联知识点 ${kpId} (${targetKp.mod}) 不一致。 / Quiz mod mismatch.`,
+      };
+    }
+    const qZh = safeStr(q.qZh, 420);
+    const optsZhRaw = Array.isArray(q.optsZh) ? q.optsZh.map((o) => safeStr(o, 220)) : [];
+    if (!qZh || optsZhRaw.length !== 4 || optsZhRaw.some((o) => !o)) {
+      return {
+        ok: false,
+        error: `题目 ${id} 必须包含非空题干和 4 个有效选项 optsZh。 / Quiz ${id} requires qZh and 4 non-empty optsZh.`,
+      };
+    }
+    if (new Set(optsZhRaw.map((o) => o.toLowerCase())).size !== 4) {
+      return { ok: false, error: `题目 ${id} 存在重复选项。 / Quiz ${id} has duplicate options.` };
+    }
+    if (typeof q.ans !== 'number' || !Number.isInteger(q.ans) || q.ans < 0 || q.ans > 3) {
+      return { ok: false, error: `题目 ${id} 的答案 ans 必须为 0..3 的整数。 / Quiz ${id} ans must be an integer 0..3.` };
+    }
+    const ans = q.ans;
+    const expZh = safeStr(q.expZh, 600);
+    const trapNotesZh = safeStr(q.trapNotesZh, 450);
+    if (!expZh || !trapNotesZh) {
+      return {
+        ok: false,
+        error: `题目 ${id} 缺少解析 expZh 或干扰项排雷 trapNotesZh。 / Quiz ${id} missing expZh or trapNotesZh.`,
+      };
+    }
+    const optsEnRaw = Array.isArray(q.optsEn) ? q.optsEn.slice(0, 4).map((o) => safeStr(o, 220)) : [];
+    const optsEn: [string, string, string, string] = [
+      optsEnRaw[0] ?? '',
+      optsEnRaw[1] ?? '',
+      optsEnRaw[2] ?? '',
+      optsEnRaw[3] ?? '',
+    ];
+
+    quizzes.push({
+      id,
+      kpId,
+      mod,
+      topicZh: safeStr(q.topicZh, 60) || targetKp.anchor,
+      topicEn: safeStr(q.topicEn, 80),
+      qZh,
+      qEn: safeStr(q.qEn, 420),
+      optsZh: [optsZhRaw[0], optsZhRaw[1], optsZhRaw[2], optsZhRaw[3]],
+      optsEn,
+      ans: ans as 0 | 1 | 2 | 3,
+      expZh,
+      expEn: safeStr(q.expEn, 600),
+      trapNotesZh,
+      trapNotesEn: safeStr(q.trapNotesEn, 450),
+    });
+  }
+
+  return {
+    ok: true,
+    course: {
+      slug,
+      titleZh,
+      titleEn,
+      groupZh,
+      groupEn,
+      summaryZh,
+      summaryEn,
+      bilingual,
+      modules,
+      spine,
+      knowledgePoints,
+      flashcards,
+      quizzes,
+    },
+  };
+}
+
+/**
+ * Validate and hydrate a FinDeck Dynamic Course Pack (`schema: "findeck-course/v2"`).
+ * Produces a `MaterialAnalysis` fully compatible with both Local IndexedDB and un-redeployed
+ * Supabase Edge Functions (compact summary metadata + inline `coursePack` when <= 112 KB,
+ * plus canonical JSON stored in rawText / file bytes for lossless L2/L3 hydration).
+ */
+export function parseFinDeckCoursePackV2(
+  jsonText: string
+):
+  | { ok: true; pack: ParsedDocumentPack; course: CoursePackDataV2; canonicalJson: string }
+  | { ok: false; error: string } {
+  const cleaned = stripMarkdownJsonFence(jsonText);
+  if (!cleaned) {
+    return { ok: false, error: '课程包 JSON 内容为空。 / Course pack JSON is empty.' };
+  }
+  if (utf8ByteLength(cleaned) > MAX_COURSE_PACK_FILE_BYTES) {
+    return {
+      ok: false,
+      error: '课程包体积超过 1.5 MB 上限，请精简冗余文本。 / Course pack exceeds 1.5 MB limit.',
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    return { ok: false, error: 'JSON 语法格式有误，请检查引号、逗号或括号闭合。 / Malformed JSON syntax.' };
+  }
+  return parseFinDeckCoursePackV2FromObject(parsed);
+}
+
+export function parseFinDeckCoursePackV2FromObject(
+  parsed: unknown
+):
+  | { ok: true; pack: ParsedDocumentPack; course: CoursePackDataV2; canonicalJson: string }
+  | { ok: false; error: string } {
+  if (!isPlainObject(parsed)) {
+    return { ok: false, error: '课程包根节点必须是 JSON 对象。 / Pack root must be a JSON object.' };
+  }
+  if (parsed.schema !== COURSE_PACK_V2_SCHEMA) {
+    return {
+      ok: false,
+      error: `预期 schema 为 "${COURSE_PACK_V2_SCHEMA}"。 / Expected schema: "${COURSE_PACK_V2_SCHEMA}".`,
+    };
+  }
+
+  let visibility: MaterialVisibility = 'public';
+  if (parsed.visibility !== undefined) {
+    if (parsed.visibility === 'public' || parsed.visibility === 'private') {
+      visibility = parsed.visibility;
+    } else {
+      return {
+        ok: false,
+        error: 'visibility 仅允许 "public" 或 "private"。 / Invalid visibility value.',
+      };
+    }
+  }
+
+  const normalized = normalizeCoursePackDataV2(parsed);
+  if (!normalized.ok) return normalized;
+  const course = normalized.course;
+
+  const userTags = Array.isArray(parsed.tags)
+    ? parsed.tags
+        .map((t) => safeStr(t, 28))
+        .filter((t) => Boolean(t) && t !== COURSE_PACK_V2_TAG)
+        .slice(0, 7)
+    : [];
+  const tags = [COURSE_PACK_V2_TAG, ...userTags];
+
+  const outline: MaterialHeading[] = [];
+  for (let i = 0; i < course.modules.length && outline.length < 24; i += 1) {
+    const m = course.modules[i];
+    outline.push({
+      level: 2,
+      text: `${m.code} · ${m.titleZh}`,
+      anchor: `mod-${m.id}`,
+    });
+    for (let j = 0; j < course.knowledgePoints.length && outline.length < 24; j += 1) {
+      const kp = course.knowledgePoints[j];
+      if (kp.mod === m.id) {
+        outline.push({
+          level: 3,
+          text: `${kp.anchor} · ${kp.titleZh}`,
+          anchor: kp.id,
+        });
+      }
+    }
+  }
+
+  const keyPoints = course.knowledgePoints.slice(0, 12).map((kp) => `${kp.titleZh}：${kp.essenceZh}`.slice(0, 240));
+  const formulas = course.knowledgePoints
+    .map((kp) => kp.formula.trim())
+    .filter(Boolean)
+    .slice(0, 12);
+  const pitfalls = course.knowledgePoints
+    .map((kp) => kp.pitfallZh.trim())
+    .filter(Boolean)
+    .slice(0, 10);
+  const flashcardDrafts = course.flashcards.slice(0, 12).map((c) => ({
+    q: c.qZh.slice(0, 240),
+    a: c.aZh.slice(0, 420),
+  }));
+  const courseQuizzes: CoursePackQuizItem[] = course.quizzes.slice(0, 12).map((q) => ({
+    id: q.id,
+    question: q.qZh.slice(0, 300),
+    options: [
+      q.optsZh[0].slice(0, 200),
+      q.optsZh[1].slice(0, 200),
+      q.optsZh[2].slice(0, 200),
+      q.optsZh[3].slice(0, 200),
+    ],
+    answerIndex: q.ans,
+    explanation: q.expZh.slice(0, 500),
+    trapNote: q.trapNotesZh.slice(0, 320),
+  }));
+
+  const canonicalPackJson = JSON.stringify({
+    schema: COURSE_PACK_V2_SCHEMA,
+    ...course,
+    visibility,
+    tags: userTags,
+  });
+  if (utf8ByteLength(canonicalPackJson) > MAX_COURSE_PACK_FILE_BYTES) {
+    return {
+      ok: false,
+      error: '规范化课程包体积超过 1.5 MB 上限。 / Canonical course pack exceeds 1.5 MB limit.',
+    };
+  }
+  const rawText = canonicalPackJson.slice(0, MAX_PACK_RAW_TEXT);
+  const proseSample = [
+    course.titleZh,
+    course.summaryZh,
+    ...course.knowledgePoints.map((k) => `${k.titleZh} ${k.essenceZh} ${k.pitfallZh}`),
+  ].join('\n');
+  const charCount = proseSample.replace(/\s+/g, '').length;
+  const enWords = (proseSample.match(/[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*/g) ?? []).length;
+  const zhChars = (proseSample.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  const wordCount = Math.max(1, zhChars + enWords);
+  const bilingualRatio =
+    wordCount > 0
+      ? Math.min(1, Math.round(((Math.min(zhChars, enWords) * 2) / wordCount) * 100) / 100)
+      : 0;
+
+  const baseAnalysis: MaterialAnalysis = {
+    docType: 'course',
+    catalogSection: 'course',
+    catalogGroup: course.groupZh,
+    domainLabel: `学科课程 · ${course.groupZh}`.slice(0, 60),
+    tags,
+    summary: course.summaryZh,
+    charCount,
+    wordCount,
+    estimatedReadMinutes: Math.max(2, Math.ceil(wordCount / 260)),
+    bilingualRatio,
+    suggestedModule: 'general',
+    outline,
+    keyPoints,
+    formulas,
+    pitfalls,
+    glossary: [],
+    flashcardDrafts,
+    courseQuizzes,
+    aiEnhanced: true,
+  };
+
+  // Embed full `coursePack` inline when it fits comfortably below the 128 KB cloud analysis cap;
+  // larger courses stay compact in `analysis` and hydrate losslessly from `rawText` / Storage bytes.
+  const analysisWithCourse: MaterialAnalysis = { ...baseAnalysis, coursePack: course };
+  const finalAnalysis =
+    utf8ByteLength(JSON.stringify(analysisWithCourse)) <= INLINE_COURSE_PACK_ANALYSIS_CAP
+      ? analysisWithCourse
+      : baseAnalysis;
+
+  return {
+    ok: true,
+    course,
+    canonicalJson: canonicalPackJson,
+    pack: {
+      title: course.titleZh,
+      docType: 'course',
+      moduleTag: 'general',
+      visibility,
+      analysis: finalAnalysis,
+      rawText,
+      isCoursePack: true,
+    },
+  };
+}
+
+/**
+ * Unified FinDeck JSON pack dispatcher supporting both `findeck-course/v2`
+ * (full interactive Course Workbench) and `findeck-pack/v1` (Policy / Reference Pack).
+ * Enforces byte cap BEFORE JSON.parse to prevent main-thread DoS on huge pastes.
+ */
+export function parseAnyFinDeckPackJson(
+  jsonText: string
+):
+  | { ok: true; pack: ParsedDocumentPack; course?: CoursePackDataV2; canonicalJson?: string }
+  | { ok: false; error: string } {
+  const cleaned = stripMarkdownJsonFence(jsonText);
+  if (!cleaned) {
+    return { ok: false, error: '知识包 JSON 内容为空。 / Document pack JSON is empty.' };
+  }
+  if (utf8ByteLength(cleaned) > MAX_COURSE_PACK_FILE_BYTES) {
+    return {
+      ok: false,
+      error: '知识包体积超过 1.5 MB 上限，请精简冗余文本。 / Pack exceeds 1.5 MB limit.',
+    };
+  }
+  let peek: unknown;
+  try {
+    peek = JSON.parse(cleaned);
+  } catch {
+    return { ok: false, error: 'JSON 语法格式有误，请检查引号与逗号。 / Malformed JSON syntax.' };
+  }
+  if (!isPlainObject(peek)) {
+    return { ok: false, error: '知识包根节点必须是 JSON 对象。 / Pack root must be a JSON object.' };
+  }
+  if (peek.schema === COURSE_PACK_V2_SCHEMA) {
+    return parseFinDeckCoursePackV2FromObject(peek);
+  }
+  if (peek.schema === 'findeck-pack/v1') {
+    return parseFinDeckPackJson(cleaned);
+  }
+  return {
+    ok: false,
+    error:
+      '仅支持 schema 为 "findeck-course/v2"（完整交互课程包）或 "findeck-pack/v1"（规章/资料知识包）的 JSON。 / Expected schema "findeck-course/v2" or "findeck-pack/v1".',
   };
 }

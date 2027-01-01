@@ -19,6 +19,7 @@ export const MAX_INLINE_HTML_PREVIEW_BYTES = 2 * 1024 * 1024;
 
 export interface UploadDraftState {
   isAgentPack: boolean;
+  isCoursePack?: boolean;
   parsed: ParsedMaterialResult;
   frontmatter?: ParsedFrontmatter;
   bytes: Uint8Array;
@@ -88,6 +89,49 @@ export async function downloadSamplePackFile(lang: LangMode = 'zh'): Promise<voi
   triggerBlobDownload(json, 'application/octet-stream', fileName, 30_000);
 }
 
+export async function downloadSampleCoursePackFile(): Promise<void> {
+  const mod = await import('../../../data/coursePackTemplates');
+  triggerBlobDownload(
+    mod.SAMPLE_COURSE_PACK_V2_JSON,
+    'application/octet-stream',
+    'micro-economics-demo.findeck.json',
+    30_000
+  );
+}
+
+export async function copyCoursePackPromptToClipboard(
+  lang: LangMode = 'zh',
+  rawNotesExcerpt?: string
+): Promise<{ ok: boolean; promptText: string }> {
+  const mod = await import('../../../data/coursePackTemplates');
+  const promptText = mod.buildCoursePackAiPrompt(lang, rawNotesExcerpt);
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(promptText);
+      return { ok: true, promptText };
+    }
+  } catch {
+    // Fall through to execCommand fallback
+  }
+  try {
+    if (typeof document !== 'undefined') {
+      const ta = document.createElement('textarea');
+      ta.value = promptText;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return { ok: copied, promptText };
+    }
+  } catch {
+    // ignore
+  }
+  return { ok: false, promptText };
+}
+
 export interface MaterialsViewHost {
   readonly store: AppStore;
   readerMode: ReaderLayoutMode;
@@ -99,6 +143,8 @@ export interface MaterialsViewHost {
   originalSearchHitCount: number;
   fullscreenOriginal: boolean;
   showUploadPanel: boolean;
+  showPasteJsonBox: boolean;
+  pasteJsonText: string;
   showCloudPanel: boolean;
   showPasscodePanel: boolean;
   presetCatalogSection: CatalogSectionId | null;

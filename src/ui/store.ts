@@ -9,8 +9,21 @@ import {
   BUILTIN_POLICY_CATALOG,
   type HubCatalogFilter,
   type HubSortMode,
+  isEquivalentBuiltinCourseGroup,
   normalizeHubCatalogFilter,
 } from '../core/catalog';
+import {
+  type AnyCourseId,
+  buildDynamicCourseRuntime,
+  buildDynamicCourseStubMeta,
+  type DynamicCourseRuntime,
+  dynamicCourseIdFromMaterial,
+  extractMaterialIdFromDynamicItem,
+  isDynamicCourseId,
+  isDynamicCourseMaterial,
+  materialIdFromDynamicCourseId,
+  type WorkbenchCourseMeta,
+} from '../core/dynamicCourse';
 import {
   createDefaultProgress,
   exportProgressJson,
@@ -29,12 +42,15 @@ import {
   loadBuiltinPolicyGuide,
 } from '../data/builtinCatalogIndex';
 import {
+  type CourseCorpus,
   COURSES,
-  courseIdFromItemId,
   DEFAULT_COURSE_ID,
   getCourseMeta,
+  getLoadedCourseCorpus,
+  getMergedLoadedCorpus,
   isCourseId,
   moduleIdFromKpId,
+  parseCourseIdStrict,
 } from '../data/courses/registry';
 import { localizeErrorMessage, pickUiText } from './dom';
 import type {
@@ -55,7 +71,6 @@ import type {
 } from '../data/materialsTypes';
 import type { SubmissionsRepository } from '../data/submissionsTypes';
 import {
-  type CourseId,
   FORBIDDEN_OBJECT_KEYS as FORBIDDEN_STORE_KEYS,
   type LangMode,
   type ModuleId,
@@ -77,8 +92,8 @@ const ACTIVE_COURSE_STORAGE_KEY = 'findeck_active_course_v1';
 
 export interface UiSessionState {
   activeTab: WorkspaceTab;
-  /** Built-in course whose notes / cards / quiz / tools tabs are currently shown. */
-  activeCourseId: CourseId;
+  /** Active course (built-in or uploaded dynamic course) shown in notes / cards / quiz / tools. */
+  activeCourseId: AnyCourseId;
   hubDomainFilter: HubCatalogFilter;
   hubGroupFilter: string | null;
   hubSortMode: HubSortMode;
@@ -196,6 +211,9 @@ export class AppStore {
   private configSeq = 0;
   private refreshSeq = 0;
   private detailSeq = 0;
+  private dynamicCourseEpoch = 0;
+  private dynamicCourses = new Map<string, DynamicCourseRuntime>();
+  private dynamicCoursePending = new Map<string, Promise<DynamicCourseRuntime | null>>();
   private submissionsDialogListeners = new Set<(req: { mode: 'submit' | 'admin-inbox'; slug?: string }) => void>();
   private pendingMaterialIntent: PendingMaterialIntent = {
     anchor: null,
@@ -655,9 +673,13 @@ export class AppStore {
     }
   }
 
-  async ensureMaterialsLoaded(silentIfEmpty = false): Promise<void> {
-    if (this.materialsLoadedOnce || this.materialsLoading) return;
-    if (this.lastRefreshFailedAt > 0 && Date.now() - this.lastRefreshFailedAt < 30_000) {
+  async ensureMaterialsLoaded(silentIfEmpty = false, force = false): Promise<void> {
+    if (!force) {
+      if (this.materialsLoadedOnce || this.materialsLoading) return;
+      if (this.lastRefreshFailedAt > 0 && Date.now() - this.lastRefreshFailedAt < 30_000) {
+        return;
+      }
+    } else if (this.materialsLoading) {
       return;
     }
     await this.refreshMaterials(silentIfEmpty);
@@ -666,6 +688,7 @@ export class AppStore {
   async setPasscode(passcode: string): Promise<void> {
     this.activePasscode = passcode.trim();
     this.detailSeq += 1;
+    this.invalidateAllDynamicCourses();
     this.userMaterialsList = [];
     this.localOnlyMaterialsList = [];
     await this.refreshMaterials();
@@ -732,6 +755,7 @@ export class AppStore {
         localSupplement.length > 0;
       this.userMaterialsList = items;
       this.localOnlyMaterialsList = localSupplement;
+      this.syncDynamicCourseCache();
       this.materialsLoadedOnce = true;
       this.lastRefreshFailedAt = 0;
 
@@ -818,17 +842,35 @@ export class AppStore {
         ...this.userMaterialsList.filter((m) => m.id !== created.id),
       ];
     }
-    if (input.visibility === 'private' && input.passcode?.trim() && !this.activePasscode) {
+    this.syncDynamicCourseCache();
+    if (input.visibility === 'private' && input.passcode?.trim()) {
       this.activePasscode = input.passcode.trim();
     }
-    this.ui = {
-      ...this.ui,
-      activeTab: 'materials',
-      selectedMaterialId: created.id,
-      materialsDocTypeFilter: 'all',
-      materialsModFilter: 'all',
-      materialsFormatFilter: 'all',
-    };
+    if (isDynamicCourseMaterial(created)) {
+      const dynId = dynamicCourseIdFromMaterial(created.id);
+      const dynMeta = this.getCourseMetaById(dynId);
+      this.ui = {
+        ...this.ui,
+        activeCourseId: dynId,
+        activeTab: 'notes',
+        notesModFilter: dynMeta.modules[0]?.id ?? 'm1',
+        notesBookmarksOnly: false,
+        cardsModFilter: 'all',
+        quizModFilter: 'all',
+        quizWrongOnly: false,
+        highlightedKpId: null,
+        selectedMaterialId: created.id,
+      };
+    } else {
+      this.ui = {
+        ...this.ui,
+        activeTab: 'materials',
+        selectedMaterialId: created.id,
+        materialsDocTypeFilter: 'all',
+        materialsModFilter: 'all',
+        materialsFormatFilter: 'all',
+      };
+    }
     this.mutationRevision += 1;
     this.notify();
     await this.refreshMaterials();
@@ -862,17 +904,35 @@ export class AppStore {
       created,
       ...this.userMaterialsList.filter((m) => m.id !== created.id),
     ];
-    if (input.visibility === 'private' && input.passcode?.trim() && !this.activePasscode) {
+    this.syncDynamicCourseCache();
+    if (input.visibility === 'private' && input.passcode?.trim()) {
       this.activePasscode = input.passcode.trim();
     }
-    this.ui = {
-      ...this.ui,
-      activeTab: 'materials',
-      selectedMaterialId: created.id,
-      materialsDocTypeFilter: 'all',
-      materialsModFilter: 'all',
-      materialsFormatFilter: 'all',
-    };
+    if (isDynamicCourseMaterial(created)) {
+      const dynId = dynamicCourseIdFromMaterial(created.id);
+      const dynMeta = this.getCourseMetaById(dynId);
+      this.ui = {
+        ...this.ui,
+        activeCourseId: dynId,
+        activeTab: 'notes',
+        notesModFilter: dynMeta.modules[0]?.id ?? 'm1',
+        notesBookmarksOnly: false,
+        cardsModFilter: 'all',
+        quizModFilter: 'all',
+        quizWrongOnly: false,
+        highlightedKpId: null,
+        selectedMaterialId: created.id,
+      };
+    } else {
+      this.ui = {
+        ...this.ui,
+        activeTab: 'materials',
+        selectedMaterialId: created.id,
+        materialsDocTypeFilter: 'all',
+        materialsModFilter: 'all',
+        materialsFormatFilter: 'all',
+      };
+    }
     await this.refreshMaterials();
     return created;
   }
@@ -916,6 +976,16 @@ export class AppStore {
     await repo.deleteMaterial(id, {
       adminToken: !localOnly && repo.mode === 'cloud' ? this.adminToken || undefined : undefined,
     });
+    this.dynamicCourseEpoch += 1;
+    this.dynamicCourses.delete(id);
+    this.dynamicCoursePending.delete(id);
+    const deletedDynId = dynamicCourseIdFromMaterial(id);
+    if (this.ui.activeCourseId === deletedDynId) {
+      this.ui = {
+        ...this.ui,
+        ...this.resetActiveCourseToDefault(),
+      };
+    }
     if (this.ui.selectedMaterialId === id) {
       this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
     }
@@ -1043,6 +1113,8 @@ export class AppStore {
       } catch {
         this.localOnlyMaterialsList = [];
       }
+      this.invalidateAllDynamicCourses();
+      this.syncDynamicCourseCache();
       this.materialsLoadedOnce = true;
       this.lastRefreshFailedAt = 0;
       this.materialsError = null;
@@ -1088,6 +1160,7 @@ export class AppStore {
     this.submissionsInitPromise = null;
     this.userMaterialsList = [];
     this.localOnlyMaterialsList = [];
+    this.invalidateAllDynamicCourses();
     this.ui = { ...this.ui, selectedMaterialId: BUILTIN_POLICY_GUIDE_ID };
     await this.refreshMaterials();
   }
@@ -1251,18 +1324,284 @@ export class AppStore {
     }
   }
 
-  getActiveCourseId(): CourseId {
+  getActiveCourseId(): AnyCourseId {
     return this.ui.activeCourseId;
   }
 
+  private resetActiveCourseToDefault(): Partial<UiSessionState> {
+    return {
+      activeCourseId: DEFAULT_COURSE_ID,
+      notesModFilter: 'm1',
+      notesBookmarksOnly: false,
+      cardsModFilter: 'all',
+      quizModFilter: 'all',
+      quizWrongOnly: false,
+      highlightedKpId: null,
+      ...(this.ui.activeTab === 'notes' ||
+      this.ui.activeTab === 'cards' ||
+      this.ui.activeTab === 'quiz'
+        ? { activeTab: 'hub' as const }
+        : {}),
+    };
+  }
+
+  private invalidateAllDynamicCourses(): void {
+    this.dynamicCourseEpoch += 1;
+    this.dynamicCourses.clear();
+    this.dynamicCoursePending.clear();
+    if (isDynamicCourseId(this.ui.activeCourseId)) {
+      const matId = materialIdFromDynamicCourseId(this.ui.activeCourseId);
+      const stillVisible = this.getAllCatalogMaterials().some(
+        (m) => m.id === matId && isDynamicCourseMaterial(m)
+      );
+      if (!stillVisible) {
+        this.ui = {
+          ...this.ui,
+          ...this.resetActiveCourseToDefault(),
+        };
+      }
+    }
+  }
+
+  private syncDynamicCourseCache(): void {
+    const allUser = [...this.localOnlyMaterialsList, ...this.userMaterialsList];
+    const activeIds = new Set<string>();
+    for (const mat of allUser) {
+      if (!isDynamicCourseMaterial(mat)) continue;
+      activeIds.add(mat.id);
+      const cached = this.dynamicCourses.get(mat.id);
+      const ts = mat.updatedAt || mat.createdAt || 0;
+      if (mat.analysis.coursePack) {
+        if (!cached || cached.updatedAt !== ts || cached.meta.titleZh !== mat.title) {
+          this.dynamicCourses.set(mat.id, buildDynamicCourseRuntime(mat, mat.analysis.coursePack));
+        }
+      } else if (cached && cached.updatedAt !== ts) {
+        this.dynamicCourses.delete(mat.id);
+      }
+    }
+    for (const cachedId of Array.from(this.dynamicCourses.keys())) {
+      if (!activeIds.has(cachedId)) {
+        this.dynamicCourses.delete(cachedId);
+      }
+    }
+    if (isDynamicCourseId(this.ui.activeCourseId)) {
+      const activeMatId = materialIdFromDynamicCourseId(this.ui.activeCourseId);
+      if (!activeIds.has(activeMatId)) {
+        this.ui = {
+          ...this.ui,
+          ...this.resetActiveCourseToDefault(),
+        };
+      }
+    }
+  }
+
+  getDynamicCourseRuntime(materialId: string): DynamicCourseRuntime | null {
+    const cached = this.dynamicCourses.get(materialId);
+    if (cached) return cached;
+    const mat = this.getAllCatalogMaterials().find((m) => m.id === materialId);
+    if (mat?.analysis.coursePack) {
+      const rt = buildDynamicCourseRuntime(mat, mat.analysis.coursePack);
+      this.dynamicCourses.set(materialId, rt);
+      return rt;
+    }
+    return null;
+  }
+
+  getCourseMetaById(courseId: AnyCourseId): WorkbenchCourseMeta {
+    if (isDynamicCourseId(courseId)) {
+      const matId = materialIdFromDynamicCourseId(courseId);
+      const hydrated = this.getDynamicCourseRuntime(matId);
+      if (hydrated) return hydrated.meta;
+      const mat = this.getAllCatalogMaterials().find((m) => m.id === matId);
+      if (mat && isDynamicCourseMaterial(mat)) {
+        return buildDynamicCourseStubMeta(mat);
+      }
+      return getCourseMeta(DEFAULT_COURSE_ID);
+    }
+    return getCourseMeta(courseId);
+  }
+
+  getLoadedCourseCorpusById(courseId: AnyCourseId): CourseCorpus | null {
+    if (isDynamicCourseId(courseId)) {
+      return this.getDynamicCourseRuntime(materialIdFromDynamicCourseId(courseId))?.corpus ?? null;
+    }
+    return getLoadedCourseCorpus(courseId);
+  }
+
+  getAllWorkbenchCourses(): WorkbenchCourseMeta[] {
+    const list: WorkbenchCourseMeta[] = [...COURSES];
+    const mats = this.getAllCatalogMaterials();
+    for (const mat of mats) {
+      if (!isDynamicCourseMaterial(mat)) continue;
+      const rt = this.getDynamicCourseRuntime(mat.id);
+      list.push(rt ? rt.meta : buildDynamicCourseStubMeta(mat));
+    }
+    return list;
+  }
+
+  getMergedLoadedWorkbenchCorpus(): CourseCorpus | null {
+    const builtin = getMergedLoadedCorpus();
+    if (!builtin) return null;
+    const dynList = Array.from(this.dynamicCourses.values());
+    if (dynList.length === 0) return builtin;
+    return {
+      knowledgePoints: [
+        ...builtin.knowledgePoints,
+        ...dynList.flatMap((d) => d.corpus.knowledgePoints),
+      ],
+      flashcards: [...builtin.flashcards, ...dynList.flatMap((d) => d.corpus.flashcards)],
+      quizzes: [...builtin.quizzes, ...dynList.flatMap((d) => d.corpus.quizzes)],
+    };
+  }
+
+  findCourseIdForItem(itemId: string): AnyCourseId {
+    const dynMatId = extractMaterialIdFromDynamicItem(itemId);
+    if (dynMatId) {
+      return dynamicCourseIdFromMaterial(dynMatId);
+    }
+    const strictBuiltin = parseCourseIdStrict(itemId);
+    if (strictBuiltin) return strictBuiltin;
+    for (const rt of this.dynamicCourses.values()) {
+      if (
+        rt.corpus.knowledgePoints.some((k) => k.id === itemId) ||
+        rt.corpus.flashcards.some((c) => c.id === itemId) ||
+        rt.corpus.quizzes.some((q) => q.id === itemId)
+      ) {
+        return rt.id;
+      }
+    }
+    return DEFAULT_COURSE_ID;
+  }
+
   /**
-   * Enters a built-in course workbench (notes / cards / quiz / tools). Switching to a
-   * different course resets the per-course module filters so stale filters never leak.
+   * 3-tier lossless hydration for uploaded `findeck-course/v2` courses:
+   *   L1: Inline `analysis.coursePack` (0ms on Local IndexedDB & updated Edge Function)
+   *   L2: `loadMaterialDetail(id)` -> parse `rawText` (covers <=120 KB packs on legacy Edge)
+   *   L3: `getMaterialFileBytes(id)` -> decode UTF-8 `.findeck.json` (up to 1.5 MB)
+   *
+   * Guarded by `dynamicCourseEpoch` + live record existence/updatedAt re-check so a
+   * concurrent delete, update, passcode clear, or cloud disconnect can NEVER resurrect stale data.
    */
-  openCourse(courseId: CourseId, tab: 'notes' | 'cards' | 'quiz' | 'tools' = 'notes'): void {
+  async ensureDynamicCourseLoaded(materialId: string): Promise<DynamicCourseRuntime | null> {
+    const existing = this.getDynamicCourseRuntime(materialId);
+    if (existing) return existing;
+
+    let pending = this.dynamicCoursePending.get(materialId);
+    if (!pending) {
+      const startEpoch = this.dynamicCourseEpoch;
+      const commitIfValid = (
+        expectedUpdatedAt: number,
+        rt: DynamicCourseRuntime
+      ): DynamicCourseRuntime | null => {
+        if (this.dynamicCourseEpoch !== startEpoch) return null;
+        const liveMat = this.getAllCatalogMaterials().find((m) => m.id === materialId);
+        if (!liveMat || !isDynamicCourseMaterial(liveMat)) return null;
+        const liveTs = liveMat.updatedAt || liveMat.createdAt || 0;
+        if (liveTs !== expectedUpdatedAt) return null;
+
+        this.dynamicCourses.set(materialId, rt);
+        // Reconcile highlighted KP module and default notesModFilter once real modules arrive
+        if (this.ui.activeCourseId === rt.id) {
+          const hlKp = this.ui.highlightedKpId
+            ? rt.corpus.knowledgePoints.find((k) => k.id === this.ui.highlightedKpId)
+            : undefined;
+          if (hlKp) {
+            this.ui = { ...this.ui, notesModFilter: hlKp.mod };
+          } else if (
+            this.ui.notesModFilter !== 'all' &&
+            !rt.meta.modules.some((m) => m.id === this.ui.notesModFilter)
+          ) {
+            this.ui = { ...this.ui, notesModFilter: rt.meta.modules[0]?.id ?? 'm1' };
+          }
+        }
+        this.mutationRevision += 1;
+        this.notify();
+        return rt;
+      };
+
+      const task = (async (): Promise<DynamicCourseRuntime | null> => {
+        if (!this.materialsLoadedOnce) {
+          await this.ensureMaterialsLoaded(false, true);
+        }
+        if (this.dynamicCourseEpoch !== startEpoch) return null;
+        const ready = this.getDynamicCourseRuntime(materialId);
+        if (ready) {
+          return commitIfValid(ready.updatedAt, ready);
+        }
+
+        const mat = this.getAllCatalogMaterials().find((m) => m.id === materialId);
+        if (!mat || !isDynamicCourseMaterial(mat)) return null;
+        const expectedTs = mat.updatedAt || mat.createdAt || 0;
+        const { parseFinDeckCoursePackV2 } = await import('../core/documentPack');
+
+        // L2: Material detail rawText
+        try {
+          const detail = await this.loadMaterialDetail(materialId);
+          if (this.dynamicCourseEpoch !== startEpoch) return null;
+          if (detail?.analysis.coursePack) {
+            return commitIfValid(expectedTs, buildDynamicCourseRuntime(detail, detail.analysis.coursePack));
+          }
+          if (detail?.rawText && detail.rawText.trim().startsWith('{')) {
+            const parsed = parseFinDeckCoursePackV2(detail.rawText);
+            if (parsed.ok) {
+              return commitIfValid(expectedTs, buildDynamicCourseRuntime(detail, parsed.course));
+            }
+          }
+        } catch {
+          // Fall through to L3 Storage file download
+        }
+
+        // L3: Original `.findeck.json` binary blob from Storage / IndexedDB
+        try {
+          const file = await this.getMaterialFileBytes(materialId);
+          if (this.dynamicCourseEpoch !== startEpoch) return null;
+          if (file && file.bytes.byteLength > 0) {
+            const text = new TextDecoder('utf-8').decode(file.bytes);
+            const parsed = parseFinDeckCoursePackV2(text);
+            if (parsed.ok) {
+              return commitIfValid(expectedTs, buildDynamicCourseRuntime(mat, parsed.course));
+            }
+          }
+        } catch {
+          // Fall through
+        }
+
+        return null;
+      })();
+
+      pending = task.finally(() => {
+        if (this.dynamicCoursePending.get(materialId) === pending) {
+          this.dynamicCoursePending.delete(materialId);
+        }
+      });
+      this.dynamicCoursePending.set(materialId, pending);
+    }
+    return pending;
+  }
+
+  /**
+   * Hydrates all currently visible dynamic courses so global & Hub directory search
+   * return identical results on first boot vs after opening courses.
+   */
+  async ensureAllDynamicCoursesLoaded(): Promise<void> {
+    await this.ensureMaterialsLoaded(true);
+    const unhydrated = this.getAllCatalogMaterials()
+      .filter((m) => isDynamicCourseMaterial(m) && !this.dynamicCourses.has(m.id))
+      .slice(0, 24);
+    if (unhydrated.length === 0) return;
+    await Promise.allSettled(unhydrated.map((m) => this.ensureDynamicCourseLoaded(m.id)));
+  }
+
+  /**
+   * Enters a built-in or uploaded dynamic course workbench (notes / cards / quiz / tools).
+   * Switching courses resets per-course module filters so stale filters never leak.
+   */
+  openCourse(courseId: AnyCourseId, tab: 'notes' | 'cards' | 'quiz' | 'tools' = 'notes'): void {
+    const meta = this.getCourseMetaById(courseId);
     const switching = this.ui.activeCourseId !== courseId;
-    const nextTab = tab === 'tools' && !getCourseMeta(courseId).hasTools ? 'notes' : tab;
+    const nextTab = tab === 'tools' && !meta.hasTools ? 'notes' : tab;
     if (!switching && this.ui.activeTab === nextTab) return;
+    const firstMod = meta.modules[0]?.id ?? 'm1';
     this.ui = {
       ...this.ui,
       activeCourseId: courseId,
@@ -1270,7 +1609,7 @@ export class AppStore {
       searchQuery: '',
       ...(switching
         ? {
-            notesModFilter: 'm1' as const,
+            notesModFilter: firstMod,
             notesBookmarksOnly: false,
             cardsModFilter: 'all' as const,
             quizModFilter: 'all' as const,
@@ -1279,17 +1618,22 @@ export class AppStore {
           }
         : {}),
     };
-    if (switching) this.storage.setItem(ACTIVE_COURSE_STORAGE_KEY, courseId);
+    if (switching && isCourseId(courseId)) {
+      this.storage.setItem(ACTIVE_COURSE_STORAGE_KEY, courseId);
+    }
     this.mutationRevision += 1;
     this.notify();
   }
 
-  private withCourse(courseId: CourseId | undefined): Partial<UiSessionState> {
+  private withCourse(courseId: AnyCourseId | undefined): Partial<UiSessionState> {
     if (!courseId || courseId === this.ui.activeCourseId) return {};
-    this.storage.setItem(ACTIVE_COURSE_STORAGE_KEY, courseId);
+    if (isCourseId(courseId)) {
+      this.storage.setItem(ACTIVE_COURSE_STORAGE_KEY, courseId);
+    }
+    const firstMod = this.getCourseMetaById(courseId).modules[0]?.id ?? 'm1';
     return {
       activeCourseId: courseId,
-      notesModFilter: 'm1',
+      notesModFilter: firstMod,
       notesBookmarksOnly: false,
       cardsModFilter: 'all',
       quizModFilter: 'all',
@@ -1302,9 +1646,7 @@ export class AppStore {
     this.progress = { ...this.progress, lang, updatedAt: Date.now() };
     const builtinCourseGroup =
       this.ui.hubDomainFilter === 'course'
-        ? COURSES.find(
-            (c) => this.ui.hubGroupFilter === c.groupZh || this.ui.hubGroupFilter === c.groupEn
-          )
+        ? COURSES.find((c) => isEquivalentBuiltinCourseGroup(this.ui.hubGroupFilter, c.groupZh))
         : undefined;
     if (builtinCourseGroup) {
       this.ui = {
@@ -1412,15 +1754,21 @@ export class AppStore {
     this.notify();
   }
 
-  jumpToKp(kpId: string): void {
-    const courseId = courseIdFromItemId(kpId);
+  jumpToKp(kpId: string, explicitCourseId?: AnyCourseId): void {
+    const courseId = explicitCourseId ?? this.findCourseIdForItem(kpId);
+    let mod: ModuleId = moduleIdFromKpId(kpId);
+    if (isDynamicCourseId(courseId)) {
+      const rt = this.getDynamicCourseRuntime(materialIdFromDynamicCourseId(courseId));
+      const matched = rt?.corpus.knowledgePoints.find((k) => k.id === kpId);
+      if (matched) mod = matched.mod;
+    }
     this.jumpNonce += 1;
     this.mutationRevision += 1;
     this.ui = {
       ...this.ui,
       ...this.withCourse(courseId),
       activeTab: 'notes',
-      notesModFilter: moduleIdFromKpId(kpId),
+      notesModFilter: mod,
       notesBookmarksOnly: false,
       searchQuery: '',
       highlightedKpId: kpId,
@@ -1433,7 +1781,7 @@ export class AppStore {
     this.ui = { ...this.ui, highlightedKpId: null };
   }
 
-  jumpToModuleCards(mod: ModuleId, courseId?: CourseId): void {
+  jumpToModuleCards(mod: ModuleId, courseId?: AnyCourseId): void {
     this.mutationRevision += 1;
     this.ui = {
       ...this.ui,
@@ -1446,7 +1794,7 @@ export class AppStore {
     this.notify();
   }
 
-  jumpToModuleQuiz(mod: ModuleId, courseId?: CourseId): void {
+  jumpToModuleQuiz(mod: ModuleId, courseId?: AnyCourseId): void {
     this.mutationRevision += 1;
     this.ui = {
       ...this.ui,

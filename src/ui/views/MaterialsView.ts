@@ -5,6 +5,10 @@ import {
   isChineseDominantMaterial,
   resolveMaterialCatalog,
 } from '../../core/catalog';
+import {
+  dynamicCourseIdFromMaterial,
+  isDynamicCourseMaterial,
+} from '../../core/dynamicCourse';
 import type {
   CatalogSectionId,
   DocumentType,
@@ -66,6 +70,8 @@ export class MaterialsView implements MaterialsViewHost {
   originalSearchHitCount = 0;
   fullscreenOriginal = false;
   showUploadPanel = false;
+  showPasteJsonBox = false;
+  pasteJsonText = '';
   showCloudPanel = false;
   showPasscodePanel = false;
   presetCatalogSection: CatalogSectionId | null = null;
@@ -1022,6 +1028,47 @@ export class MaterialsView implements MaterialsViewHost {
 
     topBar.appendChild(headControls);
     wrap.appendChild(topBar);
+
+    if (isDynamicCourseMaterial(record)) {
+      const dynId = dynamicCourseIdFromMaterial(record.id);
+      const courseBanner = el('div', {
+        className: 'info-banner pack-attach-row',
+        attrs: { 'data-dynamic-course-banner': record.id },
+      });
+      const cp = record.analysis.coursePack;
+      const statsText = cp
+        ? pickUiText(
+            lang,
+            `${cp.modules.length} 模块 · ${cp.knowledgePoints.length} 考点 · ${cp.flashcards.length} SM-2 闪卡 · ${cp.quizzes.length} 道测验`,
+            `${cp.modules.length} modules · ${cp.knowledgePoints.length} KPs · ${cp.flashcards.length} SM-2 cards · ${cp.quizzes.length} quizzes`
+          )
+        : pickUiText(
+            lang,
+            '支持完整「核心笔记 · SM-2 记忆卡 · 实战测验」课程工作台',
+            'Full interactive Course Workbench (Notes · SM-2 Flashcards · Exam Quiz)'
+          );
+      const textWrap = el('div');
+      textWrap.appendChild(
+        el('strong', {
+          text: pickUiText(
+            lang,
+            '结构化交互课程包（findeck-course/v2）',
+            'Interactive Course Pack (findeck-course/v2)'
+          ),
+        })
+      );
+      textWrap.appendChild(el('span', { className: 'search-hit-meta', text: statsText }));
+      courseBanner.appendChild(textWrap);
+
+      const openWbBtn = el('button', {
+        className: 'btn btn-sm btn-primary',
+        text: pickUiText(lang, '进入课程工作台 →', 'Open Course Workbench →'),
+        attrs: { type: 'button', 'data-action': 'open-dynamic-course-workbench' },
+      });
+      openWbBtn.addEventListener('click', () => this.store.openCourse(dynId, 'notes'));
+      courseBanner.appendChild(openWbBtn);
+      wrap.appendChild(courseBanner);
+    }
 
     if (this.editDraft && this.editDraft.recordId === record.id) {
       wrap.appendChild(renderInlineEditCard(this, lang, record, this.editDraft));

@@ -1,9 +1,8 @@
+import { formatCourseItemCode } from '../../core/dynamicCourse';
 import { calcBsmOption } from '../../core/finance';
 import '../../styles/content-blocks.css';
 import '../../styles/course.css';
-import { KNOWLEDGE_POINTS } from '../../data/knowledgePoints';
-import { MODULES, SPINE_NODES } from '../../data/modules';
-import type { KnowledgePoint, LangMode, ModuleId } from '../../data/types';
+import type { KnowledgeFigure, KnowledgePoint, LangMode, ModuleId } from '../../data/types';
 import {
   clearEl,
   createBiSpan,
@@ -14,11 +13,17 @@ import {
 } from '../dom';
 import type { AppStore } from '../store';
 import {
+  type AccountingEquationSessionState,
+  createAccountingEquationSession,
+  renderAccountingEquationParts,
+} from '../accountingEquation';
+import {
   CCP_WATERFALL_LAYERS,
   renderBsmPayoffSvg,
   renderCcpWaterfallSvg,
   renderTermStructureSvg,
 } from '../svgCharts';
+import { getActiveCourseContext } from './courseContext';
 
 export class NotesView {
   private termStoragePct = 2.0;
@@ -28,8 +33,11 @@ export class NotesView {
   private bsmTenor = 0.5;
   private bsmOptionType: 'call' | 'put' = 'call';
   private selectedWaterfallLayer = 'l1';
+  private acctEquationSession: AccountingEquationSessionState = createAccountingEquationSession();
+  private unpinnedDiagramIds = new Set<string>();
 
   private activeKpId: string | null = null;
+  private lastCourseId: string | null = null;
   private compactDrawerOpen = false;
   private tocNotice: string | null = null;
   private noticeFromToc = false;
@@ -61,7 +69,7 @@ export class NotesView {
   }
 
   private getStageLabelForModule(modId: ModuleId, lang: LangMode): string {
-    const node = SPINE_NODES.find((s) => s.mod === modId);
+    const node = getActiveCourseContext(this.store).meta.spine.find((s) => s.mod === modId);
     if (!node) return '';
     return `${node.step} · ${pickUiText(lang, node.titleZh, node.titleEn)}`;
   }
@@ -91,10 +99,11 @@ export class NotesView {
     const hiddenByModule = ui.notesModFilter !== 'all' && ui.notesModFilter !== kp.mod;
 
     if (hiddenByBookmark) {
+      const code = formatCourseItemCode(kp.id).toUpperCase();
       this.tocNotice = pickUiText(
         lang,
-        `「${kp.id.toUpperCase()}」尚未收藏，已自动退出「仅收藏」筛选并定位至对应模块。`,
-        `"${kp.id.toUpperCase()}" is not bookmarked; exited bookmarks-only filter to navigate.`
+        `「${code}」尚未收藏，已自动退出「仅收藏」筛选并定位至对应模块。`,
+        `"${code}" is not bookmarked; exited bookmarks-only filter to navigate.`
       );
       this.noticeFromToc = true;
       this.activeKpId = kp.id;
@@ -133,6 +142,9 @@ export class NotesView {
     variant: 'desktop' | 'compact'
   ): HTMLElement {
     const wrap = el('div', { className: 'notes-toc-inner' });
+    const { meta: course, corpus } = getActiveCourseContext(this.store);
+    const KNOWLEDGE_POINTS = corpus.knowledgePoints;
+    const MODULES = course.modules;
 
     const topTools = el('div', { className: 'notes-toc-tools' });
     const isShowingAll = activeMod === 'all' && !bookmarksOnly;
@@ -152,14 +164,15 @@ export class NotesView {
       this.tocNotice = null;
       this.noticeFromToc = false;
       this.compactDrawerOpen = false;
-      const nextMod: ModuleId | 'all' = isShowingAll ? 'm1' : 'all';
+      const nextMod: ModuleId | 'all' = isShowingAll ? (MODULES[0]?.id ?? 'm1') : 'all';
       this.store.setNotesFilter(nextMod, false);
     });
     topTools.appendChild(allBtn);
 
+    const courseBmCount = KNOWLEDGE_POINTS.filter((k) => bookmarks.has(k.id)).length;
     const bmBtn = el('button', {
       className: `btn btn-sm${bookmarksOnly ? ' btn-quant' : ''}`,
-      text: `★ ${pickUiText(lang, '仅收藏', 'Saved')} (${bookmarks.size})`,
+      text: `★ ${pickUiText(lang, '仅收藏', 'Saved')} (${courseBmCount})`,
       attrs: {
         type: 'button',
         'data-action': `notes-toggle-bookmarks-${variant}`,
@@ -221,7 +234,7 @@ export class NotesView {
           },
         });
         kpBtn.appendChild(
-          el('span', { className: 'notes-toc-kp-code mono', text: kp.id.toUpperCase() })
+          el('span', { className: 'notes-toc-kp-code mono', text: formatCourseItemCode(kp.id).toUpperCase() })
         );
         kpBtn.appendChild(
           el('span', {
@@ -250,9 +263,20 @@ export class NotesView {
     clearEl(container);
 
     const ui = this.store.getUi();
+    if (this.lastCourseId !== null && this.lastCourseId !== ui.activeCourseId) {
+      this.tocNotice = null;
+      this.noticeFromToc = false;
+      this.compactDrawerOpen = false;
+      this.activeKpId = null;
+      this.unpinnedDiagramIds.clear();
+    }
+    this.lastCourseId = ui.activeCourseId;
     const progress = this.store.getProgress();
     const lang = progress.lang;
     const bookmarks = new Set(progress.bookmarkedKpIds);
+    const { meta: course, corpus } = getActiveCourseContext(this.store);
+    const KNOWLEDGE_POINTS = corpus.knowledgePoints;
+    const MODULES = course.modules;
 
     const filtered = KNOWLEDGE_POINTS.filter((kp) => {
       if (ui.notesModFilter !== 'all' && kp.mod !== ui.notesModFilter) return false;
@@ -283,7 +307,7 @@ export class NotesView {
         className: 'view-title',
         text: activeModMeta
           ? `${activeModMeta.code} · ${pickUiText(lang, activeModMeta.titleZh, activeModMeta.titleEn)}`
-          : pickUiText(lang, '核心笔记 · 全部模块', 'Core Notes · All Modules'),
+          : pickUiText(lang, `${course.titleZh} · 核心笔记 · 全部模块`, `${course.titleEn} · Core Notes`),
       })
     );
     const stageCue = activeModMeta ? this.getStageLabelForModule(activeModMeta.id, lang) : '';
@@ -296,8 +320,8 @@ export class NotesView {
             : pickUiText(lang, `本模块共 ${filtered.length} 个高频知识点`, `${filtered.length} KPs in this module`)
           : pickUiText(
               lang,
-              `共 6 大模块 ${KNOWLEDGE_POINTS.length} 个高频知识点 · 点击左侧/顶部目录可快速定位`,
-              `6 modules, ${KNOWLEDGE_POINTS.length} structured KPs · use the sticky TOC to jump`
+              `${course.titleZh} · 共 ${MODULES.length} 大模块 ${KNOWLEDGE_POINTS.length} 个高频知识点 · 点击左侧/顶部目录可快速定位`,
+              `${MODULES.length} modules, ${KNOWLEDGE_POINTS.length} structured KPs · use the sticky TOC to jump`
             ),
       })
     );
@@ -392,7 +416,11 @@ export class NotesView {
     tocAside.appendChild(
       el('div', {
         className: 'notes-toc-head mono',
-        text: pickUiText(lang, '模块目录 · M1–M6', 'MODULE OUTLINE · M1–M6'),
+        text: pickUiText(
+          lang,
+          `模块目录 · ${MODULES[0]?.code ?? 'M1'}–${MODULES[MODULES.length - 1]?.code ?? 'M6'}`,
+          `MODULE OUTLINE · ${MODULES[0]?.code ?? 'M1'}–${MODULES[MODULES.length - 1]?.code ?? 'M6'}`
+        ),
       })
     );
     tocAside.appendChild(
@@ -416,14 +444,19 @@ export class NotesView {
           ),
         })
       );
+      const firstMod = MODULES[0];
       const resetBtn = el('button', {
         className: 'btn btn-primary btn-sm',
-        text: pickUiText(lang, '返回 M1 模块', 'Show Module M1'),
+        text: pickUiText(
+          lang,
+          `返回 ${firstMod?.code ?? 'M1'} 模块`,
+          `Show Module ${firstMod?.code ?? 'M1'}`
+        ),
         attrs: { type: 'button' },
       });
       resetBtn.addEventListener('click', () => {
         this.tocNotice = null;
-        this.store.setNotesFilter('m1', false);
+        this.store.setNotesFilter(firstMod?.id ?? 'm1', false);
       });
       empty.appendChild(resetBtn);
       readingPane.appendChild(empty);
@@ -525,8 +558,9 @@ export class NotesView {
     isBookmarked: boolean,
     collapseLongByDefault: boolean
   ): HTMLElement {
+    const hasMedia = Boolean(kp.diagram || kp.figure);
     const card = el('article', {
-      className: 'card kp-card',
+      className: `card kp-card${hasMedia ? ' has-media' : ''}`,
       attrs: { id: kp.id, 'data-kp-id': kp.id },
     });
 
@@ -543,9 +577,11 @@ export class NotesView {
     if (lang === 'bi') {
       h3.textContent = kp.titleZh;
       titleBox.appendChild(h3);
-      titleBox.appendChild(el('p', { className: 'kp-title-sub', text: kp.titleEn }));
+      if (kp.titleEn && kp.titleEn !== kp.titleZh) {
+        titleBox.appendChild(el('p', { className: 'kp-title-sub', text: kp.titleEn }));
+      }
     } else {
-      h3.textContent = lang === 'zh' ? kp.titleZh : kp.titleEn;
+      h3.textContent = lang === 'zh' ? kp.titleZh : kp.titleEn || kp.titleZh;
       titleBox.appendChild(h3);
     }
     head.appendChild(titleBox);
@@ -574,10 +610,16 @@ export class NotesView {
     essence.appendChild(createBiSpan(lang, kp.essenceZh, kp.essenceEn));
     card.appendChild(essence);
 
+    // 图随数动 Figure-beside-Data layout: when a KP owns a figure/diagram, the table +
+    // formula (data) and the figure sit in ONE split block. Desktop (>=1360px): figure sits
+    // in a sticky right column level with the rows it explains. Mobile/narrow (<1360px):
+    // interactive diagram docks sticky at top (with 1-tap pin toggle) while data scrolls beneath.
+    const dataHost = hasMedia ? el('div', { className: 'kp-media-main' }) : card;
+
     // Collapsible Comparison Matrix Table (open in focused single-module view, collapsible anytime)
     const tableFold = el('details', {
       className: 'kp-fold',
-      attrs: collapseLongByDefault && kp.rows.length >= 4 ? {} : { open: '' },
+      attrs: collapseLongByDefault && kp.rows.length >= 4 && !hasMedia ? {} : { open: '' },
     });
     tableFold.appendChild(
       el('summary', {
@@ -615,29 +657,75 @@ export class NotesView {
     table.appendChild(tbody);
     tableWrap.appendChild(table);
     tableFold.appendChild(tableWrap);
-    card.appendChild(tableFold);
+    dataHost.appendChild(tableFold);
 
     // Formula
-    const formulaText = lang === 'en' ? (kp.formulaEn ?? kp.formula) : kp.formula;
+    const formulaText = lang === 'en' ? (kp.formulaEn || kp.formula) : kp.formula;
     if (formulaText.trim()) {
       const formulaBox = el('pre', { className: 'formula-box', text: formulaText });
-      card.appendChild(formulaBox);
+      dataHost.appendChild(formulaBox);
     }
 
-    // Collapsible Embedded Interactive Diagram
-    if (kp.diagram) {
-      const diagFold = el('details', {
-        className: 'kp-fold',
-        attrs: { open: '' },
+    if (hasMedia) {
+      const isInteractive = Boolean(kp.diagram);
+      const split = el('div', {
+        className: `kp-media-split${isInteractive ? ' is-interactive' : ' is-static'}`,
       });
-      diagFold.appendChild(
-        el('summary', {
-          className: 'kp-fold-summary',
-          text: pickUiText(lang, '交互式图解（点击折叠/展开）', 'Interactive Diagram (toggle)'),
-        })
-      );
-      diagFold.appendChild(this.renderEmbeddedDiagram(kp.diagram, lang));
-      card.appendChild(diagFold);
+      const isPinned = isInteractive && !this.unpinnedDiagramIds.has(kp.id);
+      const aside = el('div', {
+        className: `kp-media-aside${isPinned ? ' is-pinned' : ''}`,
+        attrs: { 'data-kp-figure': kp.diagram ?? 'figure' },
+      });
+      if (isInteractive && kp.diagram) {
+        const dockBar = el('div', { className: 'live-dock-bar' });
+        dockBar.appendChild(
+          el('span', {
+            className: 'live-dock-badge mono',
+            text: pickUiText(lang, '图随数动 · 实时联动', 'LIVE FIGURE'),
+          })
+        );
+        const pinBtn = el('button', {
+          className: `live-pin-btn${isPinned ? ' is-active' : ''}`,
+          text: isPinned
+            ? pickUiText(lang, '已固定随数动', 'Pinned')
+            : pickUiText(lang, '固定图随数动', 'Pin Chart'),
+          attrs: {
+            type: 'button',
+            'data-action': 'toggle-pin-figure',
+            'aria-pressed': String(isPinned),
+          },
+        });
+        pinBtn.addEventListener('click', () => {
+          const nextPinned = aside.classList.toggle('is-pinned');
+          if (nextPinned) this.unpinnedDiagramIds.delete(kp.id);
+          else this.unpinnedDiagramIds.add(kp.id);
+          pinBtn.classList.toggle('is-active', nextPinned);
+          pinBtn.setAttribute('aria-pressed', String(nextPinned));
+          pinBtn.textContent = nextPinned
+            ? pickUiText(lang, '已固定随数动', 'Pinned')
+            : pickUiText(lang, '固定图随数动', 'Pin Chart');
+        });
+        dockBar.appendChild(pinBtn);
+        aside.appendChild(dockBar);
+
+        // Split compact visual (pinned on mobile) from interactive controls (regular flow on mobile).
+        // `.kp-media-rail` uses `display: contents` on <1360px and `position: sticky` column on >=1360px.
+        const rail = el('div', { className: 'kp-media-rail' });
+        const parts = this.renderEmbeddedDiagramParts(kp.diagram, lang);
+        aside.appendChild(parts.visualEl);
+        rail.appendChild(aside);
+        if (parts.controlsEl) {
+          parts.controlsEl.classList.add('kp-media-controls');
+          rail.appendChild(parts.controlsEl);
+        }
+        split.appendChild(rail);
+        split.appendChild(dataHost);
+      } else if (kp.figure) {
+        aside.appendChild(this.renderLogicFigure(kp.figure, lang));
+        split.appendChild(aside);
+        split.appendChild(dataHost);
+      }
+      card.appendChild(split);
     }
 
     // Exam Pitfall
@@ -658,7 +746,9 @@ export class NotesView {
       text: `→ ${pickUiText(lang, '刷本模块记忆卡', 'Module Flashcards')}`,
       attrs: { type: 'button' },
     });
-    toCards.addEventListener('click', () => this.store.jumpToModuleCards(kp.mod));
+    toCards.addEventListener('click', () =>
+      this.store.jumpToModuleCards(kp.mod, this.store.getActiveCourseId())
+    );
     actions.appendChild(toCards);
 
     const toQuiz = el('button', {
@@ -666,22 +756,67 @@ export class NotesView {
       text: `→ ${pickUiText(lang, '测本模块选择题', 'Module Quiz')}`,
       attrs: { type: 'button' },
     });
-    toQuiz.addEventListener('click', () => this.store.jumpToModuleQuiz(kp.mod));
+    toQuiz.addEventListener('click', () =>
+      this.store.jumpToModuleQuiz(kp.mod, this.store.getActiveCourseId())
+    );
     actions.appendChild(toQuiz);
     card.appendChild(actions);
 
     return card;
   }
 
-  private renderEmbeddedDiagram(
+  /** Static logic figure (flow chain / cycle) rendered as accessible HTML nodes + arrows. */
+  private renderLogicFigure(fig: KnowledgeFigure, lang: LangMode): HTMLElement {
+    const panel = el('figure', { className: `diagram-panel logic-figure is-${fig.kind}` });
+    panel.appendChild(
+      el('strong', {
+        className: 'logic-figure-title',
+        text: `${fig.kind === 'cycle' ? '↻' : '→'} ${pickLangText(lang, fig.titleZh, fig.titleEn ?? '')}`,
+      })
+    );
+    const chain = el('ol', { className: 'logic-figure-chain' });
+    fig.nodesZh.forEach((nodeZh, idx) => {
+      const li = el('li', { className: 'logic-figure-node' });
+      li.appendChild(el('span', { className: 'logic-figure-step mono', text: String(idx + 1) }));
+      li.appendChild(createBiSpan(lang, nodeZh, fig.nodesEn?.[idx] ?? ''));
+      chain.appendChild(li);
+    });
+    if (fig.kind === 'cycle' && fig.nodesZh.length > 0) {
+      const hasEnNodes = Boolean(fig.nodesEn && fig.nodesEn.length > 0);
+      const back = el('li', { className: 'logic-figure-node is-return', attrs: { 'aria-hidden': 'true' } });
+      back.appendChild(el('span', { className: 'logic-figure-step mono', text: '↺' }));
+      back.appendChild(
+        el('span', {
+          text: hasEnNodes
+            ? pickUiText(lang, `回到「${fig.nodesZh[0]}」螺旋上升`, `Back to "${fig.nodesEn![0]}" (spiral)`)
+            : `回到「${fig.nodesZh[0]}」螺旋上升`,
+        })
+      );
+      chain.appendChild(back);
+    }
+    panel.appendChild(chain);
+    if (fig.captionZh) {
+      const cap = el('figcaption', { className: 'logic-figure-caption' });
+      cap.appendChild(createBiSpan(lang, fig.captionZh, fig.captionEn ?? ''));
+      panel.appendChild(cap);
+    }
+    return panel;
+  }
+
+  private renderEmbeddedDiagramParts(
     diagram: NonNullable<KnowledgePoint['diagram']>,
     lang: LangMode
-  ): HTMLElement {
+  ): { visualEl: HTMLElement; controlsEl?: HTMLElement } {
+    if (diagram === 'accounting-equation') {
+      return renderAccountingEquationParts(lang, this.acctEquationSession);
+    }
+
     const panel = el('div', { className: 'diagram-panel' });
 
     if (diagram === 'term-structure') {
       panel.appendChild(
         el('strong', {
+          className: 'diagram-panel-title',
           text: pickLangText(
             lang,
             '交互图解 · 商品期货期限结构 (Contango vs Backwardation)',
@@ -690,13 +825,37 @@ export class NotesView {
         })
       );
 
+      const kpiStrip = el('div', { className: 'live-kpi-strip' });
       const chartSlot = el('div');
+      const controlsCard = el('div', { className: 'diagram-controls-card' });
       const controls = el('div', { className: 'diagram-controls' });
 
       const yValSpan = el('span', { text: `${this.termConveniencePct.toFixed(1)}%` });
       const uValSpan = el('span', { text: `${this.termStoragePct.toFixed(1)}%` });
 
       const redraw = () => {
+        const netCarry = 3.0 + this.termStoragePct - this.termConveniencePct;
+        const f1y = this.termSpot * Math.exp(netCarry / 100);
+        const regime =
+          netCarry > 0.15
+            ? pickUiText(lang, 'Contango 正向', 'Contango')
+            : netCarry < -0.15
+              ? pickUiText(lang, 'Backwardation 反向', 'Backwardation')
+              : pickUiText(lang, 'Flat 持平', 'Flat');
+        clearEl(kpiStrip);
+        kpiStrip.appendChild(
+          el('span', { className: 'live-kpi-chip mono', text: `${pickUiText(lang, '形态', 'Curve')} ${regime}` })
+        );
+        kpiStrip.appendChild(
+          el('span', {
+            className: 'live-kpi-chip mono',
+            text: `r+u−y = ${netCarry >= 0 ? '+' : ''}${netCarry.toFixed(1)}%`,
+          })
+        );
+        kpiStrip.appendChild(
+          el('span', { className: 'live-kpi-chip mono', text: `F(1Y) = ${f1y.toFixed(2)}` })
+        );
+
         clearEl(chartSlot);
         chartSlot.appendChild(
           renderTermStructureSvg({
@@ -753,15 +912,17 @@ export class NotesView {
 
       controls.appendChild(yLabel);
       controls.appendChild(uLabel);
-      panel.appendChild(controls);
-      redraw();
+      controlsCard.appendChild(controls);
+      panel.appendChild(kpiStrip);
       panel.appendChild(chartSlot);
-      return panel;
+      redraw();
+      return { visualEl: panel, controlsEl: controlsCard };
     }
 
     if (diagram === 'ccp-waterfall') {
       panel.appendChild(
         el('strong', {
+          className: 'diagram-panel-title',
           text: pickLangText(
             lang,
             '交互图解 · CCP 四层违约瀑布 (点击各层查看吸收顺序)',
@@ -771,6 +932,7 @@ export class NotesView {
       );
 
       const chartSlot = el('div');
+      const controlsCard = el('div', { className: 'diagram-controls-card' });
       const detailBox = el('div', { className: 'info-banner' });
 
       const redraw = () => {
@@ -790,13 +952,14 @@ export class NotesView {
 
       redraw();
       panel.appendChild(chartSlot);
-      panel.appendChild(detailBox);
-      return panel;
+      controlsCard.appendChild(detailBox);
+      return { visualEl: panel, controlsEl: controlsCard };
     }
 
     // diagram === 'bsm-payoff'
     panel.appendChild(
       el('strong', {
+        className: 'diagram-panel-title',
         text: pickLangText(
           lang,
           '交互图解 · BSM 欧式期权现值曲线 vs 到期损益',
@@ -805,7 +968,9 @@ export class NotesView {
       })
     );
 
+    const kpiStrip = el('div', { className: 'live-kpi-strip' });
     const chartSlot = el('div');
+    const controlsCard = el('div', { className: 'diagram-controls-card' });
     const controls = el('div', { className: 'diagram-controls' });
 
     const tValSpan = el('span', { text: `${this.bsmTenor.toFixed(2)}Y` });
@@ -813,6 +978,7 @@ export class NotesView {
 
     const redraw = () => {
       clearEl(chartSlot);
+      clearEl(kpiStrip);
       const res = calcBsmOption({
         S: 100,
         K: 100,
@@ -822,9 +988,24 @@ export class NotesView {
         T: this.bsmTenor,
       });
       if (res.ok) {
+        const d = res.data;
+        const price = this.bsmOptionType === 'call' ? d.callPrice : d.putPrice;
+        const delta = this.bsmOptionType === 'call' ? d.callDelta : d.putDelta;
+        kpiStrip.appendChild(
+          el('span', {
+            className: 'live-kpi-chip mono',
+            text: `${this.bsmOptionType === 'call' ? 'Call' : 'Put'} ${price.toFixed(2)}`,
+          })
+        );
+        kpiStrip.appendChild(
+          el('span', { className: 'live-kpi-chip mono', text: `Δ ${delta.toFixed(3)}` })
+        );
+        kpiStrip.appendChild(
+          el('span', { className: 'live-kpi-chip mono', text: `Vega ${d.vega.toFixed(3)}` })
+        );
         chartSlot.appendChild(
           renderBsmPayoffSvg({
-            curve: res.data.curve,
+            curve: d.curve,
             spot: 100,
             strike: 100,
             optionType: this.bsmOptionType,
@@ -862,7 +1043,7 @@ export class NotesView {
     controls.appendChild(callPutSeg);
 
     const tInput = el('input', {
-      attrs: { type: 'range', min: '0', max: '2', step: '0.1', value: String(this.bsmTenor) },
+      attrs: { type: 'range', min: '0', max: '2', step: '0.1', value: String(this.bsmTenor), 'aria-label': 'Tenor T (years)' },
     });
     tInput.addEventListener('input', () => {
       this.bsmTenor = Number(tInput.value);
@@ -876,7 +1057,7 @@ export class NotesView {
     controls.appendChild(tLabel);
 
     const sigInput = el('input', {
-      attrs: { type: 'range', min: '5', max: '60', step: '5', value: String(this.bsmSigmaPct) },
+      attrs: { type: 'range', min: '5', max: '60', step: '5', value: String(this.bsmSigmaPct), 'aria-label': 'Volatility sigma (%)' },
     });
     sigInput.addEventListener('input', () => {
       this.bsmSigmaPct = Number(sigInput.value);
@@ -889,9 +1070,10 @@ export class NotesView {
     sigLabel.appendChild(sigValSpan);
     controls.appendChild(sigLabel);
 
-    panel.appendChild(controls);
-    redraw();
+    controlsCard.appendChild(controls);
+    panel.appendChild(kpiStrip);
     panel.appendChild(chartSlot);
-    return panel;
+    redraw();
+    return { visualEl: panel, controlsEl: controlsCard };
   }
 }

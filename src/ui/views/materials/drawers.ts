@@ -7,6 +7,7 @@ import {
   resolveMaterialCatalog,
   sanitizeCatalogGroup,
 } from '../../../core/catalog';
+import { isDynamicCourseMaterial } from '../../../core/dynamicCourse';
 import {
   type CatalogSectionId,
   type DocumentType,
@@ -273,9 +274,14 @@ export function renderInlineEditCard(ctx: MaterialsViewHost,
     tGroup.appendChild(tInput);
     grid.appendChild(tGroup);
 
+    const isDynCourse = isDynamicCourseMaterial(record);
     const dtGroup = el('div', { className: 'field-group' });
     dtGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '文档类型', 'Doc Type') }));
     const dtSelect = el('select', { className: 'field-select' }) as HTMLSelectElement;
+    if (isDynCourse) {
+      dtSelect.disabled = true;
+      draft.docType = 'course';
+    }
     for (const c of [
       { value: 'policy', label: pickLangText(lang, '规章制度', 'Policy') },
       { value: 'course', label: pickLangText(lang, '学科课件', 'Course') },
@@ -294,6 +300,10 @@ export function renderInlineEditCard(ctx: MaterialsViewHost,
     const secGroup = el('div', { className: 'field-group' });
     secGroup.appendChild(el('label', { className: 'field-label', text: pickLangText(lang, '目录大类', 'Catalog Section') }));
     const secSelect = el('select', { className: 'field-select' }) as HTMLSelectElement;
+    if (isDynCourse) {
+      secSelect.disabled = true;
+      draft.catalogSection = 'course';
+    }
     for (const sec of CATALOG_SECTIONS) {
       const opt = el('option', {
         text: pickUiText(lang, sec.labelZh, sec.labelEn),

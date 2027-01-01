@@ -19,6 +19,7 @@ import type { ModuleId } from '../data/types';
 import {
   detectDocumentType,
   extractPolicyAnalysis,
+  normalizeCoursePackDataV2,
   normalizeCourseQuizzes,
   normalizePolicyAnalysis,
   parseMarkdownFrontmatter,
@@ -322,6 +323,9 @@ export function normalizeMaterialAnalysis(raw: unknown): MaterialAnalysis {
 
   const policy = normalizePolicyAnalysis(obj.policy);
   const courseQuizzes = normalizeCourseQuizzes(obj.courseQuizzes);
+  const normalizedCourseRes =
+    obj.coursePack !== undefined ? normalizeCoursePackDataV2(obj.coursePack) : null;
+  const coursePack = normalizedCourseRes?.ok ? normalizedCourseRes.course : undefined;
 
   const rawDocType = String(obj.docType ?? '').toLowerCase() as DocumentType;
   const docType: DocumentType = ALLOWED_DOC_TYPES.has(rawDocType)
@@ -381,6 +385,7 @@ export function normalizeMaterialAnalysis(raw: unknown): MaterialAnalysis {
     flashcardDrafts,
     policy,
     courseQuizzes: courseQuizzes.length > 0 ? courseQuizzes : undefined,
+    ...(coursePack ? { coursePack } : {}),
     pptxMeta,
     aiEnhanced: obj.aiEnhanced === true ? true : undefined,
     extractionWarning:

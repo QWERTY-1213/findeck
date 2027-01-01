@@ -1,6 +1,6 @@
 import type { MaterialRecord } from '../data/materialsTypes';
 import type { Flashcard, KnowledgePoint, LangMode, ModuleId, ModuleMeta, QuizQuestion } from '../data/types';
-import { BUILTIN_COURSE_CATALOG, getCatalogSectionLabel, resolveMaterialCatalog } from './catalog';
+import { getCatalogSectionLabel, resolveMaterialCatalog } from './catalog';
 
 export interface SearchHit<T> {
   item: T;
@@ -45,10 +45,22 @@ export interface HubMaterialSearchMatch {
 export interface HubDirectorySearchResult {
   active: boolean;
   normalizedQuery: string;
-  course: HubCourseSearchMatch;
+  /** Per built-in course match, keyed by course id ('frm' | 'acct' | 'marx'). */
+  courses: Record<string, HubCourseSearchMatch>;
   materials: Record<string, HubMaterialSearchMatch>;
   totalMatchedDocs: number;
   totalMatchedNodes: number;
+}
+
+/** One built-in course fed into the Hub directory search. */
+export interface HubCourseSearchInput {
+  id: string;
+  /** Course title / group / keyword header text. */
+  metaText: string;
+  modules: readonly ModuleMeta[];
+  knowledgePoints: readonly KnowledgePoint[];
+  flashcards: readonly Flashcard[];
+  quizzes: readonly QuizQuestion[];
 }
 
 interface WeightedField {
@@ -290,16 +302,74 @@ function tokensMatchText(tokens: readonly string[], text: string): boolean {
 
 /**
  * Pure-TS Homepage Directory search & node filter (0 DOM, ES2015-safe).
- * Synchronously evaluates both the flagship Course (modules/KPs/cards/quizzes)
+ * Synchronously evaluates every built-in Course (modules/KPs/cards/quizzes)
  * and all polymorphic MaterialRecords (titles, summaries, policy panels, clauses, outlines, rawText).
  */
+function matchHubCourse(
+  phrase: string,
+  tokens: readonly string[],
+  course: HubCourseSearchInput,
+  isEn: boolean
+): HubCourseSearchMatch {
+  const currHits = searchCurriculum(phrase, course);
+  const matchedKpIdSet = new Set<string>(currHits.knowledgePoints.map((h) => h.item.id));
+  const matchedModIdSet = new Set<ModuleId>(currHits.knowledgePoints.map((h) => h.item.mod));
+
+  for (const mod of course.modules) {
+    if (tokensMatchText(tokens, `${mod.code} ${mod.titleZh} ${mod.titleEn} ${mod.summaryZh} ${mod.summaryEn}`)) {
+      matchedModIdSet.add(mod.id);
+      for (const kp of course.knowledgePoints) {
+        if (kp.mod === mod.id) matchedKpIdSet.add(kp.id);
+      }
+    }
+  }
+
+  const courseHeaderMatched = tokensMatchText(tokens, course.metaText);
+  const matched =
+    courseHeaderMatched ||
+    matchedKpIdSet.size > 0 ||
+    currHits.flashcards.length > 0 ||
+    currHits.quizzes.length > 0;
+
+  const snippets: HubCourseSearchMatch['snippets'] = [];
+  for (const h of currHits.knowledgePoints.slice(0, 3)) {
+    snippets.push({
+      label: `${h.item.id} · ${isEn && h.item.titleEn ? h.item.titleEn : h.item.titleZh}`,
+      targetTab: 'notes',
+      kpId: h.item.id,
+    });
+  }
+  if (snippets.length < 3 && currHits.flashcards.length > 0) {
+    const fc = currHits.flashcards[0].item;
+    snippets.push({
+      label: isEn && fc.qEn ? `Card · ${fc.qEn.slice(0, 28)}` : `闪卡 · ${fc.qZh.slice(0, 28)}`,
+      targetTab: 'cards',
+      mod: fc.mod,
+    });
+  }
+  if (snippets.length < 3 && currHits.quizzes.length > 0) {
+    const q = currHits.quizzes[0].item;
+    snippets.push({
+      label: isEn && q.topicEn ? `Quiz · ${q.topicEn}` : `测验 · ${q.topicZh}`,
+      targetTab: 'quiz',
+      mod: q.mod,
+    });
+  }
+
+  return {
+    matched,
+    kpIds: Array.from(matchedKpIdSet),
+    moduleIds: Array.from(matchedModIdSet),
+    flashcardCount: currHits.flashcards.length,
+    quizCount: currHits.quizzes.length,
+    snippets,
+  };
+}
+
 export function filterHubDirectory(
   query: string,
   corpus: {
-    modules: readonly ModuleMeta[];
-    knowledgePoints: readonly KnowledgePoint[];
-    flashcards: readonly Flashcard[];
-    quizzes: readonly QuizQuestion[];
+    courses: readonly HubCourseSearchInput[];
     materials: readonly MaterialRecord[];
   },
   lang: LangMode = 'zh'
@@ -307,6 +377,7 @@ export function filterHubDirectory(
   const isEn = lang === 'en';
   const phrase = query.trim().toLowerCase();
   const materialMap = Object.create(null) as Record<string, HubMaterialSearchMatch>;
+  const courseMap = Object.create(null) as Record<string, HubCourseSearchMatch>;
 
   if (!phrase) {
     for (const mat of corpus.materials) {
@@ -319,76 +390,39 @@ export function filterHubDirectory(
         hitNodeCount: 0,
       };
     }
+    for (const course of corpus.courses) {
+      courseMap[course.id] = {
+        matched: true,
+        kpIds: course.knowledgePoints.map((k) => k.id),
+        moduleIds: course.modules.map((m) => m.id),
+        flashcardCount: course.flashcards.length,
+        quizCount: course.quizzes.length,
+        snippets: [],
+      };
+    }
     return {
       active: false,
       normalizedQuery: '',
-      course: {
-        matched: true,
-        kpIds: corpus.knowledgePoints.map((k) => k.id),
-        moduleIds: corpus.modules.map((m) => m.id),
-        flashcardCount: corpus.flashcards.length,
-        quizCount: corpus.quizzes.length,
-        snippets: [],
-      },
+      courses: courseMap,
       materials: materialMap,
-      totalMatchedDocs: 1 + corpus.materials.length,
+      totalMatchedDocs: corpus.courses.length + corpus.materials.length,
       totalMatchedNodes: 0,
     };
   }
 
   const tokens = phrase.split(/\s+/).filter(Boolean);
 
-  // 1. Flagship Course matching
-  const currHits = searchCurriculum(phrase, {
-    knowledgePoints: corpus.knowledgePoints,
-    flashcards: corpus.flashcards,
-    quizzes: corpus.quizzes,
-  });
-
-  const matchedKpIdSet = new Set<string>(currHits.knowledgePoints.map((h) => h.item.id));
-  const matchedModIdSet = new Set<ModuleId>(currHits.knowledgePoints.map((h) => h.item.mod));
-
-  for (const mod of corpus.modules) {
-    if (tokensMatchText(tokens, `${mod.code} ${mod.titleZh} ${mod.titleEn} ${mod.summaryZh} ${mod.summaryEn}`)) {
-      matchedModIdSet.add(mod.id);
-      for (const kp of corpus.knowledgePoints) {
-        if (kp.mod === mod.id) matchedKpIdSet.add(kp.id);
-      }
+  // 1. Built-in course matching
+  let totalMatchedDocs = 0;
+  let totalMatchedNodes = 0;
+  for (const course of corpus.courses) {
+    const res = matchHubCourse(phrase, tokens, course, isEn);
+    courseMap[course.id] = res;
+    if (res.matched) {
+      totalMatchedDocs += 1;
+      totalMatchedNodes +=
+        res.kpIds.length + (res.flashcardCount > 0 ? 1 : 0) + (res.quizCount > 0 ? 1 : 0);
     }
-  }
-
-  const courseMetaText =
-    `金融市场与衍生品 金融市场与金融产品 ${BUILTIN_COURSE_CATALOG.groupZh} 精算学(FRM) 精算学 FRM ${BUILTIN_COURSE_CATALOG.groupEn} 双语衍生品工作台 期货 远期 期权定价 风险对冲 Financial Markets & Derivatives Risk Workbench SM-2 闪卡 记忆卡 量化沙盒 BSM IRP HWM Beta Margin`;
-  const courseHeaderMatched = tokensMatchText(tokens, courseMetaText);
-  const courseMatched =
-    courseHeaderMatched ||
-    matchedKpIdSet.size > 0 ||
-    currHits.flashcards.length > 0 ||
-    currHits.quizzes.length > 0;
-
-  const courseSnippets: HubCourseSearchMatch['snippets'] = [];
-  for (const h of currHits.knowledgePoints.slice(0, 3)) {
-    courseSnippets.push({
-      label: `${h.item.id} · ${isEn ? h.item.titleEn : h.item.titleZh}`,
-      targetTab: 'notes',
-      kpId: h.item.id,
-    });
-  }
-  if (courseSnippets.length < 3 && currHits.flashcards.length > 0) {
-    const fc = currHits.flashcards[0].item;
-    courseSnippets.push({
-      label: isEn ? `Card · ${fc.qEn.slice(0, 28)}` : `闪卡 · ${fc.qZh.slice(0, 28)}`,
-      targetTab: 'cards',
-      mod: fc.mod,
-    });
-  }
-  if (courseSnippets.length < 3 && currHits.quizzes.length > 0) {
-    const q = currHits.quizzes[0].item;
-    courseSnippets.push({
-      label: isEn ? `Quiz · ${q.topicEn}` : `测验 · ${q.topicZh}`,
-      targetTab: 'quiz',
-      mod: q.mod,
-    });
   }
 
   // 2. Materials matching (with deep node-level match extraction)
@@ -397,12 +431,6 @@ export function filterHubDirectory(
   for (const h of matHits) {
     scoreById.set(h.item.id, h.score);
   }
-
-  let totalMatchedDocs = courseMatched ? 1 : 0;
-  let totalMatchedNodes =
-    matchedKpIdSet.size +
-    (currHits.flashcards.length > 0 ? 1 : 0) +
-    (currHits.quizzes.length > 0 ? 1 : 0);
 
   for (const mat of corpus.materials) {
     const baseScore = scoreById.get(mat.id) ?? 0;
@@ -496,14 +524,7 @@ export function filterHubDirectory(
   return {
     active: true,
     normalizedQuery: phrase,
-    course: {
-      matched: courseMatched,
-      kpIds: Array.from(matchedKpIdSet),
-      moduleIds: Array.from(matchedModIdSet),
-      flashcardCount: currHits.flashcards.length,
-      quizCount: currHits.quizzes.length,
-      snippets: courseSnippets,
-    },
+    courses: courseMap,
     materials: materialMap,
     totalMatchedDocs,
     totalMatchedNodes,

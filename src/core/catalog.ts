@@ -3,6 +3,7 @@ import type {
   DocumentType,
   MaterialRecord,
 } from '../data/materialsTypes';
+import { COURSES } from '../data/courses/registry';
 import type { LangMode } from '../data/types';
 
 export interface CatalogSectionMeta {
@@ -180,8 +181,12 @@ export function formatLocalizedDomainLabel(
   const secLabel = getCatalogSectionLabel(parsed.section, 'en');
   if (!parsed.group) return secLabel;
   let localizedGroup = parsed.group;
-  if (parsed.section === 'course' && isEquivalentBuiltinCourseGroup(parsed.group, BUILTIN_COURSE_CATALOG.groupZh)) {
-    localizedGroup = BUILTIN_COURSE_CATALOG.groupEn;
+  const builtinCourse =
+    parsed.section === 'course'
+      ? COURSES.find((c) => isEquivalentBuiltinCourseGroup(parsed.group, c.groupZh))
+      : undefined;
+  if (builtinCourse) {
+    localizedGroup = builtinCourse.groupEn;
   } else if (
     parsed.section === 'academics' &&
     isEquivalentBuiltinPolicyGroup(parsed.group, BUILTIN_POLICY_CATALOG.groupZh)
@@ -363,11 +368,13 @@ export function buildCatalogTreeOverview(
     sectionTotals.set(id, 0);
   }
 
-  // Include built-in flagship course
-  const courseGroupName =
-    lang === 'en' ? BUILTIN_COURSE_CATALOG.groupEn : BUILTIN_COURSE_CATALOG.groupZh;
-  sectionTotals.set('course', 1);
-  sectionMap.get('course')!.set(courseGroupName, 1);
+  // Include every built-in course (金融市场与衍生品 / 会计学原理 / 马克思主义基本原理)
+  const courseGroups = sectionMap.get('course')!;
+  for (const course of COURSES) {
+    const name = lang === 'en' ? course.groupEn : course.groupZh;
+    courseGroups.set(name, (courseGroups.get(name) ?? 0) + 1);
+  }
+  sectionTotals.set('course', COURSES.length);
 
   let privateCount = 0;
   for (let i = 0; i < materials.length; i += 1) {
@@ -378,8 +385,22 @@ export function buildCatalogTreeOverview(
     const placement = resolveMaterialCatalog(mat);
     sectionTotals.set(placement.section, (sectionTotals.get(placement.section) ?? 0) + 1);
     if (placement.group) {
+      let normalizedGroup = placement.group;
+      if (placement.section === 'course') {
+        const matchedCourse = COURSES.find((c) =>
+          isEquivalentBuiltinCourseGroup(placement.group, c.groupZh)
+        );
+        if (matchedCourse) {
+          normalizedGroup = lang === 'en' ? matchedCourse.groupEn : matchedCourse.groupZh;
+        }
+      } else if (
+        placement.section === 'academics' &&
+        isEquivalentBuiltinPolicyGroup(placement.group, BUILTIN_POLICY_CATALOG.groupZh)
+      ) {
+        normalizedGroup = lang === 'en' ? BUILTIN_POLICY_CATALOG.groupEn : BUILTIN_POLICY_CATALOG.groupZh;
+      }
       const grpMap = sectionMap.get(placement.section)!;
-      grpMap.set(placement.group, (grpMap.get(placement.group) ?? 0) + 1);
+      grpMap.set(normalizedGroup, (grpMap.get(normalizedGroup) ?? 0) + 1);
     }
   }
 
@@ -399,7 +420,7 @@ export function buildCatalogTreeOverview(
   });
 
   return {
-    totalAllCount: 1 + materials.length,
+    totalAllCount: COURSES.length + materials.length,
     privateCount,
     sections,
   };
@@ -451,12 +472,12 @@ export function collectGroupSuggestions(
 
 export function isEquivalentBuiltinCourseGroup(a?: string | null, b?: string | null): boolean {
   if (!a || !b) return false;
-  const set = new Set([
-    BUILTIN_COURSE_CATALOG.groupZh,
-    '精算学(FRM)',
-    BUILTIN_COURSE_CATALOG.groupEn,
-  ]);
-  return set.has(a) && set.has(b);
+  for (const course of COURSES) {
+    const set = new Set([course.groupZh, course.groupEn]);
+    if (course.id === 'frm') set.add('精算学(FRM)');
+    if (set.has(a) && set.has(b)) return true;
+  }
+  return false;
 }
 
 export function isEquivalentBuiltinPolicyGroup(a?: string | null, b?: string | null): boolean {

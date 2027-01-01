@@ -1341,6 +1341,7 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
     let slotHandle: { slotId: number; holderToken: string } | null = null;
     let trustedRawText = '';
     let extractedPptxMeta: Record<string, unknown> | undefined;
+    let extractedPackAnalysis: Record<string, unknown> | undefined;
 
     try {
       const slot = await ctx.acquireBodySlot('approve_extract');
@@ -1475,6 +1476,9 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
           if (val.value.pptxMeta) {
             extractedPptxMeta = val.value.pptxMeta as unknown as Record<string, unknown>;
           }
+          if (val.value.packParsed?.isCoursePack) {
+            extractedPackAnalysis = val.value.packParsed.analysis as unknown as Record<string, unknown>;
+          }
         } else if (sub.format === 'pdf') {
           trustedRawText = safeStr(reqBody.verifiedRawText, MAX_RAW_TEXT_CHARS);
         } else {
@@ -1524,9 +1528,28 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
 
     // Trust boundary: NEVER silently promote untrusted client draft_analysis_json unless admin explicitly opts in
     // via `reqBody.analysis` or `reqBody.useDraftAnalysis === true`.
-    const baseAnalysis =
+    // When the quarantined file is a server-validated `findeck-course/v2` pack, the verified pack ALWAYS remains
+    // the authoritative source of truth for `coursePack`/`docType`/`catalogSection`/`tags` — admin request body may
+    // only merge whitelisted display metadata (`summary`, `catalogGroup`, `domainLabel`).
+    const adminBodyAnalysis =
       reqBody.analysis && typeof reqBody.analysis === 'object' && !Array.isArray(reqBody.analysis)
         ? (reqBody.analysis as Record<string, unknown>)
+        : null;
+    const baseAnalysis: Record<string, unknown> = extractedPackAnalysis
+      ? {
+          ...extractedPackAnalysis,
+          ...(adminBodyAnalysis && typeof adminBodyAnalysis.summary === 'string' && adminBodyAnalysis.summary.trim()
+            ? { summary: adminBodyAnalysis.summary }
+            : {}),
+          ...(adminBodyAnalysis && typeof adminBodyAnalysis.catalogGroup === 'string' && adminBodyAnalysis.catalogGroup.trim()
+            ? { catalogGroup: adminBodyAnalysis.catalogGroup }
+            : {}),
+          ...(adminBodyAnalysis && typeof adminBodyAnalysis.domainLabel === 'string' && adminBodyAnalysis.domainLabel.trim()
+            ? { domainLabel: adminBodyAnalysis.domainLabel }
+            : {}),
+        }
+      : adminBodyAnalysis
+        ? adminBodyAnalysis
         : reqBody.useDraftAnalysis === true &&
             sub.draft_analysis_json &&
             typeof sub.draft_analysis_json === 'object' &&
@@ -1536,7 +1559,7 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
     const mergedAnalysis = extractedPptxMeta && !baseAnalysis.pptxMeta
       ? { ...baseAnalysis, pptxMeta: extractedPptxMeta }
       : baseAnalysis;
-    const allowAiEnhanced = Boolean(reqBody.analysis && typeof reqBody.analysis === 'object');
+    const allowAiEnhanced = Boolean(adminBodyAnalysis) || Boolean(extractedPackAnalysis);
     const analysisRes = sanitizeAnalysisPayload(mergedAnalysis, { allowAiEnhanced });
     if (!analysisRes.ok) {
       await supabase.rpc('findeck_rollback_submission_approve', {
@@ -1554,11 +1577,13 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
     }
 
     const rawDocType = safeStr(reqBody.docType, 20).toLowerCase();
-    const docType = ALLOWED_DOC_TYPES.has(rawDocType)
-      ? rawDocType
-      : ALLOWED_DOC_TYPES.has(sub.doc_type)
-        ? sub.doc_type
-        : 'general';
+    const docType = extractedPackAnalysis
+      ? 'course'
+      : ALLOWED_DOC_TYPES.has(rawDocType)
+        ? rawDocType
+        : ALLOWED_DOC_TYPES.has(sub.doc_type)
+          ? sub.doc_type
+          : 'general';
     analysisRes.value.docType = docType;
     const moduleTag = ALLOWED_MODULES.has(String(reqBody.moduleTag ?? sub.module_tag))
       ? String(reqBody.moduleTag ?? sub.module_tag)
@@ -1599,12 +1624,16 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
       });
     } catch {
       // Ambiguous commit timeout: reconcile against committed material BEFORE any rollback!
-      const liveCheck = await supabase
-        .from(MATERIALS_TABLE)
-        .select('*')
-        .eq('source_submission_id', id)
-        .maybeSingle()
-        .catch(() => ({ data: null, error: true }));
+      let liveCheck: { data: unknown; error: unknown } = { data: null, error: true };
+      try {
+        liveCheck = await supabase
+          .from(MATERIALS_TABLE)
+          .select('*')
+          .eq('source_submission_id', id)
+          .maybeSingle();
+      } catch {
+        // PostgrestFilterBuilder has no .catch()
+      }
       if (!liveCheck.error && liveCheck.data) {
         return jsonResponse(
           {

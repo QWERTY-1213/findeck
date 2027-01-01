@@ -327,12 +327,14 @@ export function createFinDeckHandler(options: HandlerRuntimeOptions) {
     };
 
     const releaseBodySlot = async (slotId: number, holderToken: string): Promise<void> => {
-      await supabase
-        .rpc('findeck_release_body_slot', {
+      try {
+        await supabase.rpc('findeck_release_body_slot', {
           p_slot_id: slotId,
           p_holder_token: holderToken,
-        })
-        .catch(() => undefined);
+        });
+      } catch {
+        // PostgrestFilterBuilder is a PromiseLike without .catch(); use try/catch so finally never throws
+      }
     };
 
     /**
@@ -402,15 +404,17 @@ export function createFinDeckHandler(options: HandlerRuntimeOptions) {
           }
         } catch (err) {
           failed += 1;
-          await supabase
-            .rpc('findeck_nack_delete_queue', {
+          try {
+            await supabase.rpc('findeck_nack_delete_queue', {
               p_qid: item.qid,
               p_claimed_version: item.queue_version,
               p_claim_token: item.claim_token,
               p_error: err instanceof Error ? err.message : 'remove_exception',
               p_now: nowFn(),
-            })
-            .catch(() => undefined);
+            });
+          } catch {
+            // PostgrestFilterBuilder has no .catch(); swallow secondary nack failure cleanly
+          }
         }
       }
       return { claimed: data.length, deleted, failed, noop };

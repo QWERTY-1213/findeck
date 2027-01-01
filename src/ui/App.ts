@@ -2,17 +2,23 @@ import {
   buildCatalogTreeOverview,
   type HubCatalogFilter,
 } from '../core/catalog';
+import {
+  type AnyCourseId,
+  dynamicCourseIdFromMaterial,
+  isDynamicCourseId,
+  isDynamicCourseMaterial,
+  materialIdFromDynamicCourseId,
+} from '../core/dynamicCourse';
 import { buildSessionQueue } from '../core/sm2';
 import {
-  BUILTIN_FLASHCARD_COUNT,
-  BUILTIN_FLASHCARD_INDEX,
-  BUILTIN_KP_COUNT,
   BUILTIN_POLICY_GUIDE_ID,
-  BUILTIN_QUIZ_COUNT,
-  getLoadedBuiltinCurriculum,
-  loadBuiltinCurriculum,
   loadSamplePolicyPackJson,
 } from '../data/builtinCatalogIndex';
+import {
+  COURSES,
+  loadAllCourseCorpora,
+  loadCourseCorpus,
+} from '../data/courses/registry';
 import type { CatalogSectionId } from '../data/materialsTypes';
 import type { LangMode } from '../data/types';
 import {
@@ -86,6 +92,7 @@ export class FinDeckApp {
   private lastChromeKey = '';
   private lastStageKey = '';
   private lastActiveTab: WorkspaceTab | null = null;
+  private lastActiveCourseId: AnyCourseId | null = null;
   private stageLoadSeq = 0;
   private modalLoadSeq = 0;
   private searchLoadSeq = 0;
@@ -111,7 +118,23 @@ export class FinDeckApp {
     }
   }
 
-  private async ensureViewForTab(tab: LazyStageTab): Promise<{ render(container: HTMLElement): void }> {
+  private async ensureViewForTab(
+    tab: LazyStageTab,
+    courseId: AnyCourseId
+  ): Promise<{ render(container: HTMLElement): void }> {
+    if (tab !== 'materials' && tab !== 'tools') {
+      // Course workbench tabs (notes/cards/quiz) always need the target course corpus before rendering
+      if (isDynamicCourseId(courseId)) {
+        const rt = await this.store.ensureDynamicCourseLoaded(
+          materialIdFromDynamicCourseId(courseId)
+        );
+        if (!rt) {
+          throw new Error('Failed to load uploaded course pack.');
+        }
+      } else {
+        await loadCourseCorpus(courseId);
+      }
+    }
     if (tab === 'notes') {
       if (!this.notesView) {
         const m = await import('./views/NotesView');
@@ -454,21 +477,22 @@ export class FinDeckApp {
 
   private getTabCounts(): Record<WorkspaceTab, string> {
     const progress = this.store.getProgress();
+    const course = this.store.getCourseMetaById(this.store.getActiveCourseId());
     const dueCount = buildSessionQueue(
-      BUILTIN_FLASHCARD_INDEX,
+      course.cardIndex,
       progress.cards,
       'all',
       'due',
       Date.now()
     ).length;
-    const quizAnswered = Object.keys(progress.quizAnswers).length;
+    const quizAnswered = course.quizIds.filter((id) => progress.quizAnswers[id] !== undefined).length;
     const matCount = this.store.getMaterialsState().items.length;
     return {
-      hub: String(1 + matCount),
-      notes: String(BUILTIN_KP_COUNT),
-      cards: `${dueCount}/${BUILTIN_FLASHCARD_COUNT}`,
-      quiz: `${quizAnswered}/${BUILTIN_QUIZ_COUNT}`,
-      tools: '5',
+      hub: String(COURSES.length + matCount),
+      notes: String(course.kpIndex.length),
+      cards: `${dueCount}/${course.cardIndex.length}`,
+      quiz: `${quizAnswered}/${course.quizIds.length}`,
+      tools: course.hasTools ? '5' : '—',
       materials: String(matCount),
     };
   }
@@ -786,22 +810,29 @@ export class FinDeckApp {
     backBtn.addEventListener('click', () => this.store.jumpToHub());
     this.sidebarEl.appendChild(backBtn);
 
-    // Course Mastery Widget (strictly scoped inside the Course workspace)
+    // Course Mastery Widget (strictly scoped to the active course's own cards & quizzes)
     const progress = this.store.getProgress();
-    const cardStates = Object.values(progress.cards);
+    const course = this.store.getCourseMetaById(this.store.getActiveCourseId());
+    const cardStates = course.cardIndex
+      .map((c) => progress.cards[c.id])
+      .filter((s): s is NonNullable<typeof s> => Boolean(s));
     const masteredCards = cardStates.filter((c) => c.status === 'mastered').length;
     const learningCards = cardStates.filter((c) => c.status === 'learning').length;
-    const quizAnswered = Object.keys(progress.quizAnswers).length;
-    const quizCorrect = Math.max(0, quizAnswered - progress.wrongQuizIds.length);
+    const wrongSet = new Set(progress.wrongQuizIds);
+    const quizAnswered = course.quizIds.filter((id) => progress.quizAnswers[id] !== undefined).length;
+    const quizWrong = course.quizIds.filter((id) => wrongSet.has(id)).length;
+    const quizCorrect = Math.max(0, quizAnswered - quizWrong);
+    const totalCards = course.cardIndex.length;
+    const quizTotal = course.quizIds.length;
 
     const masteryCard = el('div', { className: 'sidebar-card mastery-widget' });
     const ringHost = el('div', { className: 'mastery-ring-slot' });
     const ringData = {
       masteredCards,
       learningCards,
-      totalCards: BUILTIN_FLASHCARD_COUNT,
+      totalCards,
       quizCorrect,
-      quizTotal: BUILTIN_QUIZ_COUNT,
+      quizTotal,
     };
     if (this.renderMasteryRingFn) {
       ringHost.appendChild(this.renderMasteryRingFn(ringData));
@@ -817,7 +848,7 @@ export class FinDeckApp {
     const stats = el('div', { className: 'mastery-stats' });
     stats.appendChild(
       el('strong', {
-        text: pickUiText(lang, '金融市场与衍生品', 'Financial Markets'),
+        text: pickUiText(lang, course.titleZh, course.titleEn),
       })
     );
     stats.appendChild(
@@ -825,8 +856,8 @@ export class FinDeckApp {
         className: 'mono',
         text: pickUiText(
           lang,
-          `闪卡 ${masteredCards}/${BUILTIN_FLASHCARD_COUNT}`,
-          `Cards ${masteredCards}/${BUILTIN_FLASHCARD_COUNT}`
+          `闪卡 ${masteredCards}/${totalCards}`,
+          `Cards ${masteredCards}/${totalCards}`
         ),
       })
     );
@@ -835,8 +866,8 @@ export class FinDeckApp {
         className: 'mono',
         text: pickUiText(
           lang,
-          `测验 ${quizCorrect}/${BUILTIN_QUIZ_COUNT}`,
-          `Quiz ${quizCorrect}/${BUILTIN_QUIZ_COUNT}`
+          `测验 ${quizCorrect}/${quizTotal}`,
+          `Quiz ${quizCorrect}/${quizTotal}`
         ),
       })
     );
@@ -869,8 +900,57 @@ export class FinDeckApp {
       nav.appendChild(btn);
     };
 
-    for (const tab of TABS.filter((t) => t.group === 'course')) {
+    for (const tab of TABS.filter(
+      (t) => t.group === 'course' && (t.key !== 'tools' || course.hasTools || activeTab === 'tools')
+    )) {
       renderTabBtn(tab);
+    }
+
+    // Course switcher: built-in courses + uploaded dynamic courses share the same workbench shape
+    const allCourses = this.store.getAllWorkbenchCourses();
+    nav.appendChild(
+      el('div', {
+        className: 'sidebar-group-label',
+        text: pickUiText(lang, '切换课程', 'SWITCH COURSE'),
+      })
+    );
+    for (const other of allCourses) {
+      const isCurrent = other.id === course.id;
+      const cBtn = el('button', {
+        className: `sidebar-tab-btn${isCurrent ? ' active' : ''}`,
+        attrs: {
+          type: 'button',
+          'data-course-switch': other.id,
+          'aria-pressed': String(isCurrent),
+        },
+      });
+      cBtn.appendChild(el('span', { text: pickUiText(lang, other.titleZh, other.titleEn) }));
+      cBtn.appendChild(
+        el('span', {
+          className: 'tab-count-pill',
+          text: other.kpIndex.length > 0 ? String(other.kpIndex.length) : 'PACK',
+        })
+      );
+      cBtn.addEventListener('click', () => {
+        const keepTab = activeTab === 'cards' || activeTab === 'quiz' ? activeTab : 'notes';
+        this.store.openCourse(other.id, keepTab);
+      });
+      nav.appendChild(cBtn);
+    }
+
+    if (course.isDynamic && course.materialId) {
+      const manageBtn = el('button', {
+        className: 'sidebar-tab-btn',
+        attrs: { type: 'button', 'data-action': 'manage-dynamic-course' },
+      });
+      manageBtn.appendChild(
+        el('span', { text: pickUiText(lang, '管理 / 导出本课程包', 'Manage / Export Pack') })
+      );
+      manageBtn.appendChild(el('span', { className: 'tab-count-pill', text: 'JSON' }));
+      manageBtn.addEventListener('click', () =>
+        this.store.jumpToMaterial(course.materialId!, { readerMode: 'analysis' })
+      );
+      nav.appendChild(manageBtn);
     }
 
     nav.appendChild(el('div', { className: 'sidebar-divider' }));
@@ -948,16 +1028,23 @@ export class FinDeckApp {
     }
 
     nav.appendChild(el('div', { className: 'sidebar-divider' }));
-    const courseJump = el('button', {
-      className: 'sidebar-tab-btn',
-      attrs: { type: 'button', 'data-tab': 'notes' },
-    });
-    courseJump.appendChild(
-      el('span', { text: pickUiText(lang, '金融市场与衍生品', 'Financial Markets') })
-    );
-    courseJump.appendChild(el('span', { className: 'tab-count-pill', text: counts.notes }));
-    courseJump.addEventListener('click', () => this.store.setTab('notes'));
-    nav.appendChild(courseJump);
+    for (const course of this.store.getAllWorkbenchCourses()) {
+      const courseJump = el('button', {
+        className: 'sidebar-tab-btn',
+        attrs: { type: 'button', 'data-tab': 'notes', 'data-course-switch': course.id },
+      });
+      courseJump.appendChild(
+        el('span', { text: pickUiText(lang, course.titleZh, course.titleEn) })
+      );
+      courseJump.appendChild(
+        el('span', {
+          className: 'tab-count-pill',
+          text: course.kpIndex.length > 0 ? String(course.kpIndex.length) : 'PACK',
+        })
+      );
+      courseJump.addEventListener('click', () => this.store.openCourse(course.id, 'notes'));
+      nav.appendChild(courseJump);
+    }
 
     this.sidebarEl.appendChild(nav);
   }
@@ -1001,10 +1088,20 @@ export class FinDeckApp {
     }
 
     const tabMeta = TABS.find((t) => t.key === activeTab);
+    const activeCourse = this.store.getCourseMetaById(this.store.getActiveCourseId());
+    if (activeTab === 'tools' && !activeCourse.hasTools) {
+      this.breadcrumbEl.appendChild(
+        el('span', {
+          className: 'breadcrumb-current',
+          text: pickUiText(lang, '量化沙盒与数据备份', 'Quantitative Sandboxes & Backup'),
+        })
+      );
+      return;
+    }
     this.breadcrumbEl.appendChild(
       el('span', {
         className: 'breadcrumb-mid',
-        text: pickUiText(lang, '金融市场与衍生品', 'Financial Markets & Derivatives'),
+        text: pickUiText(lang, activeCourse.titleZh, activeCourse.titleEn),
       })
     );
     this.breadcrumbEl.appendChild(el('span', { className: 'breadcrumb-sep', text: '/' }));
@@ -1042,6 +1139,7 @@ export class FinDeckApp {
       activeTab === 'quiz' ||
       activeTab === 'tools';
 
+    const activeCourseMeta = this.store.getCourseMetaById(this.store.getActiveCourseId());
     const mobileTabs: Array<{
       key: WorkspaceTab;
       zh: string;
@@ -1052,7 +1150,9 @@ export class FinDeckApp {
           { key: 'notes', zh: '笔记', en: 'Notes' },
           { key: 'cards', zh: '闪卡', en: 'Cards' },
           { key: 'quiz', zh: '测验', en: 'Quiz' },
-          { key: 'tools', zh: '沙盒', en: 'Tools' },
+          ...(activeCourseMeta.hasTools || activeTab === 'tools'
+            ? [{ key: 'tools' as WorkspaceTab, zh: activeCourseMeta.hasTools ? '沙盒' : '工具', en: 'Tools' }]
+            : []),
         ]
       : [
           { key: 'hub', zh: '资料架', en: 'Library' },
@@ -1061,7 +1161,7 @@ export class FinDeckApp {
           { key: 'tools', zh: '工具', en: 'Tools' },
         ];
 
-    this.mobileBottomNavEl.className = `mobile-bottom-nav ${isCourseWorkspace ? 'cols-5' : 'cols-4'}`;
+    this.mobileBottomNavEl.className = `mobile-bottom-nav ${mobileTabs.length === 5 ? 'cols-5' : 'cols-4'}`;
 
     for (const tab of mobileTabs) {
       const isActive = activeTab === tab.key;
@@ -1088,14 +1188,19 @@ export class FinDeckApp {
 
   private async ensureGlobalSearchReady(): Promise<void> {
     const hasPolicy = this.store.getAllCatalogMaterials()[0]?.rawTextLoaded !== false;
-    if (this.searchMod && getLoadedBuiltinCurriculum() && hasPolicy) return;
+    const hasUnhydratedDyn = this.store
+      .getAllWorkbenchCourses()
+      .some((c) => c.isDynamic && !c.hydrated);
+    if (this.searchMod && this.store.getMergedLoadedWorkbenchCorpus() && hasPolicy && !hasUnhydratedDyn) {
+      return;
+    }
     const seq = ++this.searchLoadSeq;
     try {
       const [mod] = await Promise.all([
         import('../core/search'),
-        loadBuiltinCurriculum(),
+        loadAllCourseCorpora(),
         this.store.ensureFullPolicyGuideLoaded(),
-        this.store.ensureMaterialsLoaded(true),
+        this.store.ensureMaterialsLoaded(true).then(() => this.store.ensureAllDynamicCoursesLoaded()),
       ]);
       this.searchMod = mod;
       if (seq === this.searchLoadSeq) {
@@ -1126,7 +1231,7 @@ export class FinDeckApp {
     }
 
     this.searchDropdownEl.hidden = false;
-    const corpus = getLoadedBuiltinCurriculum();
+    const corpus = this.store.getMergedLoadedWorkbenchCorpus();
     if (!this.searchMod || !corpus) {
       this.searchDropdownEl.appendChild(
         el('div', {
@@ -1196,10 +1301,14 @@ export class FinDeckApp {
         );
         btn.addEventListener('click', () => {
           this.searchInputEl.value = '';
-          this.store.jumpToMaterial(h.item.id, {
-            anchor: h.matchAnchor,
-            readerMode: 'split',
-          });
+          if (isDynamicCourseMaterial(h.item)) {
+            this.store.openCourse(dynamicCourseIdFromMaterial(h.item.id), 'notes');
+          } else {
+            this.store.jumpToMaterial(h.item.id, {
+              anchor: h.matchAnchor,
+              readerMode: 'split',
+            });
+          }
         });
         this.searchDropdownEl.appendChild(btn);
       }
@@ -1226,10 +1335,13 @@ export class FinDeckApp {
           kpFormula.toLowerCase().includes(query.trim().toLowerCase())
             ? ` · ${kpFormula.split('\n')[0].slice(0, 64)}`
             : '';
+        const owningCourse = this.store.getCourseMetaById(
+          this.store.findCourseIdForItem(h.item.id)
+        );
         btn.appendChild(
           el('span', {
             className: 'search-hit-meta',
-            text: `${h.item.id} · ${pickLangText(lang, h.item.modLabelZh, h.item.modLabelEn)}${formulaHint}`,
+            text: `${pickUiText(lang, owningCourse.titleZh, owningCourse.titleEn)} · ${pickLangText(lang, h.item.modLabelZh, h.item.modLabelEn)}${formulaHint}`,
           })
         );
         btn.addEventListener('click', () => {
@@ -1263,7 +1375,7 @@ export class FinDeckApp {
         );
         btn.addEventListener('click', () => {
           this.searchInputEl.value = '';
-          this.store.jumpToModuleCards(h.item.mod);
+          this.store.jumpToModuleCards(h.item.mod, this.store.findCourseIdForItem(h.item.id));
         });
         this.searchDropdownEl.appendChild(btn);
       }
@@ -1292,7 +1404,7 @@ export class FinDeckApp {
         );
         btn.addEventListener('click', () => {
           this.searchInputEl.value = '';
-          this.store.jumpToModuleQuiz(h.item.mod);
+          this.store.jumpToModuleQuiz(h.item.mod, this.store.findCourseIdForItem(h.item.id));
         });
         this.searchDropdownEl.appendChild(btn);
       }
@@ -1321,6 +1433,7 @@ export class FinDeckApp {
     const chromeKey = JSON.stringify([
       isDesktop,
       ui.activeTab,
+      ui.activeCourseId,
       ui.hubDomainFilter,
       ui.hubGroupFilter,
       ui.selectedMaterialId,
@@ -1344,6 +1457,7 @@ export class FinDeckApp {
 
     const stageKey = JSON.stringify([
       ui.activeTab,
+      ui.activeCourseId,
       ui.hubDomainFilter,
       ui.hubGroupFilter,
       ui.hubSortMode,
@@ -1369,7 +1483,10 @@ export class FinDeckApp {
     this.lastStageKey = stageKey;
 
     const tabChanged = this.lastActiveTab !== null && this.lastActiveTab !== ui.activeTab;
+    const courseChanged =
+      this.lastActiveCourseId !== null && this.lastActiveCourseId !== ui.activeCourseId;
     this.lastActiveTab = ui.activeTab;
+    this.lastActiveCourseId = ui.activeCourseId;
 
     if (ui.activeTab !== 'materials') {
       this.materialsView?.dispose();
@@ -1394,10 +1511,16 @@ export class FinDeckApp {
                 ? this.materialsView
                 : this.toolsView;
 
+      const targetCourseId = ui.activeCourseId;
       const isBuiltinSelected =
         !ui.selectedMaterialId || ui.selectedMaterialId === BUILTIN_POLICY_GUIDE_ID;
+      const courseReady =
+        targetTab === 'materials' ||
+        targetTab === 'tools' ||
+        Boolean(this.store.getLoadedCourseCorpusById(targetCourseId));
       if (
         syncView &&
+        courseReady &&
         (targetTab !== 'materials' ||
           !isBuiltinSelected ||
           this.store.getAllCatalogMaterials()[0]?.rawTextLoaded !== false)
@@ -1414,13 +1537,27 @@ export class FinDeckApp {
             attrs: { 'data-view-loading': 'true', role: 'status', 'aria-live': 'polite' },
           })
         );
-        void this.ensureViewForTab(targetTab)
+        void this.ensureViewForTab(targetTab, targetCourseId)
           .then((view) => {
-            if (seq !== this.stageLoadSeq || this.store.getUi().activeTab !== targetTab) return;
+            const cur = this.store.getUi();
+            if (
+              seq !== this.stageLoadSeq ||
+              cur.activeTab !== targetTab ||
+              (targetTab !== 'materials' && targetTab !== 'tools' && cur.activeCourseId !== targetCourseId)
+            ) {
+              return;
+            }
             view.render(this.stageEl);
           })
           .catch((err) => {
-            if (seq !== this.stageLoadSeq || this.store.getUi().activeTab !== targetTab) return;
+            const cur = this.store.getUi();
+            if (
+              seq !== this.stageLoadSeq ||
+              cur.activeTab !== targetTab ||
+              (targetTab !== 'materials' && targetTab !== 'tools' && cur.activeCourseId !== targetCourseId)
+            ) {
+              return;
+            }
             this.renderChunkErrorBanner(err, () => {
               this.lastStageKey = '';
               this.render();
@@ -1429,7 +1566,7 @@ export class FinDeckApp {
       }
     }
 
-    if (tabChanged && !ui.highlightedKpId && ui.activeTab !== 'materials') {
+    if ((tabChanged || courseChanged) && !ui.highlightedKpId && ui.activeTab !== 'materials') {
       window.scrollTo({ top: 0 });
     }
   }

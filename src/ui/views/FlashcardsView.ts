@@ -1,9 +1,8 @@
 import '../../styles/content-blocks.css';
 import '../../styles/course.css';
+import { formatCourseItemCode } from '../../core/dynamicCourse';
 import { buildSessionQueue, createInitialCardState, previewIntervals } from '../../core/sm2';
 import type { DeckQueueMode } from '../../core/sm2';
-import { FLASHCARDS } from '../../data/flashcards';
-import { MODULES } from '../../data/modules';
 import type { Flashcard, LangMode, ModuleId, SM2Rating } from '../../data/types';
 import {
   appendPlainMultiline,
@@ -13,6 +12,7 @@ import {
   pickLangText,
 } from '../dom';
 import type { AppStore } from '../store';
+import { getActiveCourseContext } from './courseContext';
 
 export class FlashcardsView {
   private queue: string[] = [];
@@ -66,7 +66,7 @@ export class FlashcardsView {
 
   private syncQueueIfNeeded(): void {
     const ui = this.store.getUi();
-    const signature = `${ui.cardsModFilter}|${ui.cardsQueueMode}|${this.store.getProgressRevision()}`;
+    const signature = `${ui.activeCourseId}|${ui.cardsModFilter}|${ui.cardsQueueMode}|${this.store.getProgressRevision()}`;
     if (signature !== this.lastFilterSignature) {
       this.lastFilterSignature = signature;
       this.rebuildQueue();
@@ -77,7 +77,7 @@ export class FlashcardsView {
     const ui = this.store.getUi();
     const progress = this.store.getProgress();
     this.queue = buildSessionQueue(
-      FLASHCARDS,
+      getActiveCourseContext(this.store).corpus.flashcards,
       progress.cards,
       ui.cardsModFilter,
       ui.cardsQueueMode,
@@ -151,6 +151,8 @@ export class FlashcardsView {
     const ui = this.store.getUi();
     const progress = this.store.getProgress();
     const lang = progress.lang;
+    const { meta: course, corpus } = getActiveCourseContext(this.store);
+    const deckSize = corpus.flashcards.length;
 
     // Header
     const header = el('div', { className: 'view-header' });
@@ -158,7 +160,7 @@ export class FlashcardsView {
     titleWrap.appendChild(
       el('h2', {
         className: 'view-title',
-        text: pickLangText(lang, 'SM-2 间隔重复记忆卡', 'SM-2 Spaced Repetition Deck'),
+        text: pickLangText(lang, `${course.titleZh} · SM-2 记忆卡`, `${course.titleEn} · SM-2 Deck`),
       })
     );
     titleWrap.appendChild(
@@ -166,8 +168,8 @@ export class FlashcardsView {
         className: 'view-subtitle',
         text: pickLangText(
           lang,
-          '24张高频核心概念卡 · 快捷键: Space/Enter 翻转 · 1/2/3/4 评分 · ←/→ 切换',
-          '24 Bilingual Core Cards · Shortcuts: Space/Enter Flip · 1/2/3/4 Rate · ←/→ Navigate'
+          `${deckSize} 张高频核心概念卡 · 快捷键: Space/Enter 翻转 · 1/2/3/4 评分 · ←/→ 切换`,
+          `${deckSize} Core Cards · Shortcuts: Space/Enter Flip · 1/2/3/4 Rate · ←/→ Navigate`
         ),
       })
     );
@@ -208,14 +210,14 @@ export class FlashcardsView {
       filterStrip.appendChild(pill);
     };
     addModPill(pickLangText(lang, '全部模块', 'All Modules'), 'all');
-    for (const m of MODULES) {
+    for (const m of course.modules) {
       addModPill(`${m.code} · ${pickLangText(lang, m.titleZh, m.titleEn)}`, m.id);
     }
     container.appendChild(filterStrip);
 
     // Empty Queue State
     const activeId = this.queue[this.cursor];
-    const card: Flashcard | undefined = FLASHCARDS.find((c) => c.id === activeId);
+    const card: Flashcard | undefined = corpus.flashcards.find((c) => c.id === activeId);
 
     if (!card) {
       const doneCard = el('div', { className: 'card deck-stage' });
@@ -268,7 +270,7 @@ export class FlashcardsView {
     const meta = el('div', { className: 'flashcard-meta' });
     const leftMeta = el('span', {
       className: 'mono',
-      text: `${card.id.toUpperCase()} · ${card.mod.toUpperCase()} · ${this.cursor + 1} / ${this.queue.length}`,
+      text: `${formatCourseItemCode(card.id).toUpperCase()} · ${card.mod.toUpperCase()} · ${this.cursor + 1} / ${this.queue.length}`,
     });
     const statusClass =
       cardState.status === 'mastered' ? 'ok' : cardState.status === 'learning' ? 'warn' : 'neutral';
@@ -299,7 +301,7 @@ export class FlashcardsView {
       if (lang === 'zh') {
         appendPlainMultiline(answerLines, card.aZh);
       } else if (lang === 'en') {
-        appendPlainMultiline(answerLines, card.aEn);
+        appendPlainMultiline(answerLines, card.aEn || card.aZh);
       } else {
         appendPlainMultiline(answerLines, card.aZh);
         if (card.aEn && card.aEn !== card.aZh) {
@@ -312,7 +314,9 @@ export class FlashcardsView {
       answerBox.appendChild(answerLines);
 
       const takeaways =
-        lang === 'en' ? card.takeawaysEn ?? [] : card.takeawaysZh ?? [];
+        lang === 'en' && (card.takeawaysEn ?? []).length > 0
+          ? card.takeawaysEn ?? []
+          : card.takeawaysZh ?? [];
       if (takeaways.length > 0) {
         const ul = el('ul', { className: 'takeaway-list' });
         takeaways.forEach((item, idx) => {
@@ -340,9 +344,10 @@ export class FlashcardsView {
       hideBtn.addEventListener('click', () => this.toggleFlip());
       cardFooter.appendChild(hideBtn);
 
+      const shortKp = formatCourseItemCode(card.kpId);
       const jumpBtn = el('button', {
         className: 'btn btn-sm btn-quant',
-        text: pickLangText(lang, `回看原知识点 (${card.kpId})`, `Source KP (${card.kpId})`),
+        text: pickLangText(lang, `回看原知识点 (${shortKp})`, `Source KP (${shortKp})`),
         attrs: { type: 'button', 'data-jump-kp': card.kpId },
       });
       jumpBtn.addEventListener('click', () => this.store.jumpToKp(card.kpId));

@@ -8,7 +8,7 @@ import {
   calcMarginPath,
 } from '../../core/finance';
 import type { LangMode } from '../../data/types';
-import { clearEl, el, pickLangText, triggerBlobDownload } from '../dom';
+import { clearEl, el, pickLangText, pickUiText, triggerBlobDownload } from '../dom';
 import type { AppStore } from '../store';
 import { renderBsmPayoffSvg, renderMarginPathSvg } from '../svgCharts';
 
@@ -350,9 +350,9 @@ export class ToolsView {
       })
     );
 
-    card.appendChild(form);
     updateOutput();
     card.appendChild(outputSlot);
+    card.appendChild(form);
     return card;
   }
 
@@ -486,9 +486,9 @@ export class ToolsView {
       })
     );
 
-    card.appendChild(form);
     updateOutput();
     card.appendChild(outputSlot);
+    card.appendChild(form);
     return card;
   }
 
@@ -593,16 +593,121 @@ export class ToolsView {
       })
     );
 
-    card.appendChild(form);
     updateOutput();
     card.appendChild(outputSlot);
+    card.appendChild(form);
     return card;
   }
 
+  private makeNumericField(
+    labelText: string,
+    value: string,
+    onInput: (val: string) => void,
+    step: string = 'any',
+    sliderSpec?: { min: number; max: number; step: number }
+  ): { group: HTMLElement; input: HTMLInputElement; slider?: HTMLInputElement } {
+    const id = this.nextFieldId('input');
+    const group = el('div', { className: 'field-group' });
+    const label = el('label', {
+      className: 'field-label',
+      text: labelText,
+      attrs: { for: id },
+    });
+    const input = el('input', {
+      className: 'field-input',
+      attrs: { id, type: 'number', value, step },
+    }) as HTMLInputElement;
+    input.value = value;
+
+    let slider: HTMLInputElement | undefined;
+    if (sliderSpec) {
+      slider = el('input', {
+        className: 'sandbox-range',
+        attrs: {
+          type: 'range',
+          min: String(sliderSpec.min),
+          max: String(sliderSpec.max),
+          step: String(sliderSpec.step),
+          value,
+          'aria-label': `${labelText} slider`,
+        },
+      }) as HTMLInputElement;
+      slider.value = value;
+      slider.addEventListener('input', () => {
+        input.value = slider!.value;
+        onInput(slider!.value);
+      });
+    }
+
+    input.addEventListener('input', () => {
+      if (slider) {
+        const n = Number(input.value);
+        if (Number.isFinite(n)) {
+          // Dynamically widen range bounds if user types a valid value outside defaults so slider & input never disagree
+          if (n > Number(slider.max)) slider.max = String(Math.ceil(n));
+          if (n < Number(slider.min)) slider.min = String(Math.floor(n));
+          slider.value = String(n);
+        }
+      }
+      onInput(input.value);
+    });
+
+    group.appendChild(label);
+    group.appendChild(input);
+    if (slider) group.appendChild(slider);
+    return { group, input, slider };
+  }
+
+  /** Builds the responsive live-chart dock header (sticky on mobile, side-by-side sticky on desktop). */
+  private makeLiveVisualDock(
+    lang: LangMode,
+    titleText: string,
+    extraRight?: HTMLElement
+  ): { dock: HTMLElement; kpiStrip: HTMLElement; chartSlot: HTMLElement } {
+    const dock = el('div', {
+      className: 'sandbox-live-visual is-pinned',
+      attrs: { 'data-live-visual': 'true' },
+    });
+    const bar = el('div', { className: 'live-dock-bar' });
+    bar.appendChild(el('span', { className: 'live-dock-badge mono', text: titleText }));
+
+    const rightControls = el('div', { className: 'live-dock-actions' });
+    if (extraRight) rightControls.appendChild(extraRight);
+
+    const pinBtn = el('button', {
+      className: 'live-pin-btn is-active',
+      text: pickUiText(lang, '已固定随数动', 'Pinned'),
+      attrs: {
+        type: 'button',
+        'data-action': 'toggle-pin-chart',
+        'aria-pressed': 'true',
+      },
+    });
+    pinBtn.addEventListener('click', () => {
+      const pinned = dock.classList.toggle('is-pinned');
+      pinBtn.classList.toggle('is-active', pinned);
+      pinBtn.setAttribute('aria-pressed', String(pinned));
+      pinBtn.textContent = pinned
+        ? pickUiText(lang, '已固定随数动', 'Pinned')
+        : pickUiText(lang, '固定图随数动', 'Pin Chart');
+    });
+    rightControls.appendChild(pinBtn);
+    bar.appendChild(rightControls);
+
+    const kpiStrip = el('div', { className: 'live-kpi-strip' });
+    const chartSlot = el('div', { className: 'sandbox-chart-slot' });
+    dock.appendChild(bar);
+    dock.appendChild(kpiStrip);
+    dock.appendChild(chartSlot);
+    return { dock, kpiStrip, chartSlot };
+  }
+
   private renderBsmSandbox(lang: LangMode): HTMLElement {
-    const card = el('section', { className: 'card tool-card-wide', attrs: { 'data-sandbox': 'bsm' } });
-    const headRow = el('div', { className: 'control-row' });
-    headRow.appendChild(
+    const card = el('section', {
+      className: 'card tool-card-wide has-live-visual',
+      attrs: { 'data-sandbox': 'bsm' },
+    });
+    card.appendChild(
       el('h3', {
         className: 'kp-title',
         text: `4. ${pickLangText(
@@ -613,27 +718,32 @@ export class ToolsView {
       })
     );
 
-    const chartSeg = el('div', { className: 'segmented' });
+    const chartSeg = el('div', { className: 'segmented segmented-compact' });
     const callBtn = el('button', {
       className: `seg-btn${this.bsmState.chartType === 'call' ? ' active' : ''}`,
-      text: 'Call Curve',
+      text: 'Call',
       attrs: { type: 'button' },
     });
     const putBtn = el('button', {
       className: `seg-btn${this.bsmState.chartType === 'put' ? ' active' : ''}`,
-      text: 'Put Curve',
+      text: 'Put',
       attrs: { type: 'button' },
     });
     chartSeg.appendChild(callBtn);
     chartSeg.appendChild(putBtn);
-    headRow.appendChild(chartSeg);
-    card.appendChild(headRow);
 
-    const outputSlot = el('div');
-    outputSlot.style.marginTop = '12px';
+    const { dock, kpiStrip, chartSlot } = this.makeLiveVisualDock(
+      lang,
+      pickUiText(lang, '实时曲线 · 改数即动', 'LIVE BSM CURVE'),
+      chartSeg
+    );
+
+    const detailsSlot = el('div', { className: 'sandbox-details-slot' });
 
     const updateOutput = () => {
-      clearEl(outputSlot);
+      clearEl(detailsSlot);
+      clearEl(kpiStrip);
+      clearEl(chartSlot);
       const S = this.numOrErr(this.bsmState.S);
       const K = this.numOrErr(this.bsmState.K);
       const mCall = this.optionalNum(this.bsmState.marketCall);
@@ -651,11 +761,40 @@ export class ToolsView {
       });
 
       if (!res.ok) {
-        outputSlot.appendChild(el('div', { className: 'error-banner', text: res.error }));
+        kpiStrip.appendChild(
+          el('span', {
+            className: 'live-kpi-chip mono is-warn',
+            text: pickUiText(lang, '参数待修正', 'Invalid input'),
+          })
+        );
+        chartSlot.appendChild(
+          el('div', { className: 'error-banner', text: res.error, attrs: { role: 'alert' } })
+        );
         return;
       }
 
       const d = res.data;
+      kpiStrip.appendChild(el('span', { className: 'live-kpi-chip mono', text: `Call ${d.callPrice.toFixed(3)}` }));
+      kpiStrip.appendChild(el('span', { className: 'live-kpi-chip mono', text: `Put ${d.putPrice.toFixed(3)}` }));
+      kpiStrip.appendChild(
+        el('span', {
+          className: 'live-kpi-chip mono',
+          text: `Δ ${this.bsmState.chartType === 'call' ? d.callDelta.toFixed(3) : d.putDelta.toFixed(3)}`,
+        })
+      );
+      kpiStrip.appendChild(el('span', { className: 'live-kpi-chip mono', text: `Γ ${d.gamma.toFixed(4)}` }));
+      kpiStrip.appendChild(el('span', { className: 'live-kpi-chip mono', text: `Vega ${d.vega.toFixed(3)}` }));
+
+      chartSlot.appendChild(
+        renderBsmPayoffSvg({
+          curve: d.curve,
+          spot: S,
+          strike: K,
+          optionType: this.bsmState.chartType,
+          lang,
+        })
+      );
+
       const metrics = el('div', { className: 'metrics-grid' });
       metrics.appendChild(this.makeMetric('Call (c)', d.callPrice.toFixed(4)));
       metrics.appendChild(this.makeMetric('Put (p)', d.putPrice.toFixed(4)));
@@ -665,7 +804,7 @@ export class ToolsView {
       metrics.appendChild(this.makeMetric('Vega (per 1% σ)', d.vega.toFixed(4)));
       metrics.appendChild(this.makeMetric('Call Theta / day', d.callThetaDaily.toFixed(4)));
       metrics.appendChild(this.makeMetric('Call Rho (per 1% r)', d.callRho.toFixed(4)));
-      outputSlot.appendChild(metrics);
+      detailsSlot.appendChild(metrics);
 
       if (d.parityCheck) {
         const pc = d.parityCheck;
@@ -689,21 +828,8 @@ export class ToolsView {
                 );
         const banner = el('div', { className: 'info-banner', text: parityMsg });
         banner.style.marginTop = '10px';
-        outputSlot.appendChild(banner);
+        detailsSlot.appendChild(banner);
       }
-
-      const chartWrap = el('div');
-      chartWrap.style.marginTop = '12px';
-      chartWrap.appendChild(
-        renderBsmPayoffSvg({
-          curve: d.curve,
-          spot: S,
-          strike: K,
-          optionType: this.bsmState.chartType,
-          lang,
-        })
-      );
-      outputSlot.appendChild(chartWrap);
     };
 
     callBtn.addEventListener('click', () => {
@@ -720,18 +846,53 @@ export class ToolsView {
     });
 
     const form = el('div', { className: 'form-grid' });
-    form.style.marginTop = '12px';
     form.appendChild(
-      this.makeField(pickLangText(lang, '标的价格 S', 'Spot Price S'), this.bsmState.S, (v) => {
-        this.bsmState.S = v;
-        updateOutput();
-      })
+      this.makeNumericField(
+        pickLangText(lang, '标的价格 S', 'Spot Price S'),
+        this.bsmState.S,
+        (v) => {
+          this.bsmState.S = v;
+          updateOutput();
+        },
+        '1',
+        { min: 50, max: 160, step: 1 }
+      ).group
     );
     form.appendChild(
-      this.makeField(pickLangText(lang, '行权价 K', 'Strike K'), this.bsmState.K, (v) => {
-        this.bsmState.K = v;
-        updateOutput();
-      })
+      this.makeNumericField(
+        pickLangText(lang, '行权价 K', 'Strike K'),
+        this.bsmState.K,
+        (v) => {
+          this.bsmState.K = v;
+          updateOutput();
+        },
+        '1',
+        { min: 50, max: 160, step: 1 }
+      ).group
+    );
+    form.appendChild(
+      this.makeNumericField(
+        pickLangText(lang, '波动率 σ (%)', 'Volatility σ (%)'),
+        this.bsmState.sigmaPct,
+        (v) => {
+          this.bsmState.sigmaPct = v;
+          updateOutput();
+        },
+        '1',
+        { min: 5, max: 80, step: 1 }
+      ).group
+    );
+    form.appendChild(
+      this.makeNumericField(
+        pickLangText(lang, '到期时间 T (年, 0=到期)', 'Time to Maturity T (Y)'),
+        this.bsmState.T,
+        (v) => {
+          this.bsmState.T = v;
+          updateOutput();
+        },
+        '0.05',
+        { min: 0, max: 3, step: 0.05 }
+      ).group
     );
     form.appendChild(
       this.makeField(pickLangText(lang, '无风险利率 r (%)', 'Risk-free Rate r (%)'), this.bsmState.rPct, (v) => {
@@ -742,18 +903,6 @@ export class ToolsView {
     form.appendChild(
       this.makeField(pickLangText(lang, '股息率 q (%)', 'Dividend Yield q (%)'), this.bsmState.qPct, (v) => {
         this.bsmState.qPct = v;
-        updateOutput();
-      })
-    );
-    form.appendChild(
-      this.makeField(pickLangText(lang, '波动率 σ (%)', 'Volatility σ (%)'), this.bsmState.sigmaPct, (v) => {
-        this.bsmState.sigmaPct = v;
-        updateOutput();
-      })
-    );
-    form.appendChild(
-      this.makeField(pickLangText(lang, '到期时间 T (年, 0=到期)', 'Time to Maturity T (Y)'), this.bsmState.T, (v) => {
-        this.bsmState.T = v;
         updateOutput();
       })
     );
@@ -770,14 +919,24 @@ export class ToolsView {
       })
     );
 
-    card.appendChild(form);
+    const controlsCol = el('div', { className: 'sandbox-live-controls' });
+    controlsCol.appendChild(form);
+    controlsCol.appendChild(detailsSlot);
+
+    const split = el('div', { className: 'sandbox-live-split' });
+    split.appendChild(dock);
+    split.appendChild(controlsCol);
+    card.appendChild(split);
+
     updateOutput();
-    card.appendChild(outputSlot);
     return card;
   }
 
   private renderMarginSandbox(lang: LangMode): HTMLElement {
-    const card = el('section', { className: 'card tool-card-wide', attrs: { 'data-sandbox': 'margin' } });
+    const card = el('section', {
+      className: 'card tool-card-wide has-live-visual',
+      attrs: { 'data-sandbox': 'margin' },
+    });
     card.appendChild(
       el('h3', {
         className: 'kp-title',
@@ -789,8 +948,12 @@ export class ToolsView {
       })
     );
 
-    const outputSlot = el('div');
-    outputSlot.style.marginTop = '12px';
+    const { dock, kpiStrip, chartSlot } = this.makeLiveVisualDock(
+      lang,
+      pickUiText(lang, '实时保证金路径 · 改数即动', 'LIVE MARGIN PATH')
+    );
+
+    const detailsSlot = el('div', { className: 'sandbox-details-slot' });
 
     const parsePrices = (text: string): number[] => {
       const parts = text
@@ -801,7 +964,9 @@ export class ToolsView {
     };
 
     const updateOutput = () => {
-      clearEl(outputSlot);
+      clearEl(detailsSlot);
+      clearEl(kpiStrip);
+      clearEl(chartSlot);
       const res = calcMarginPath({
         contractCount: this.numOrErr(this.marginState.contractCount),
         multiplier: this.numOrErr(this.marginState.multiplier),
@@ -813,11 +978,47 @@ export class ToolsView {
       });
 
       if (!res.ok) {
-        outputSlot.appendChild(el('div', { className: 'error-banner', text: res.error }));
+        kpiStrip.appendChild(
+          el('span', {
+            className: 'live-kpi-chip mono is-warn',
+            text: pickUiText(lang, '参数待修正', 'Invalid input'),
+          })
+        );
+        chartSlot.appendChild(
+          el('div', { className: 'error-banner', text: res.error, attrs: { role: 'alert' } })
+        );
         return;
       }
 
       const d = res.data;
+      kpiStrip.appendChild(
+        el('span', {
+          className: `live-kpi-chip mono${d.callCount > 0 ? ' is-warn' : ''}`,
+          text: pickUiText(lang, `追保 ${d.callCount}次`, `Calls ${d.callCount}`),
+        })
+      );
+      kpiStrip.appendChild(
+        el('span', {
+          className: 'live-kpi-chip mono',
+          text: `${pickUiText(lang, '补缴', 'Top-Up')} ${Math.round(d.totalTopUp).toLocaleString()}`,
+        })
+      );
+      kpiStrip.appendChild(
+        el('span', {
+          className: 'live-kpi-chip mono',
+          text: `${pickUiText(lang, '期末权益', 'Equity')} ${Math.round(d.finalEquity).toLocaleString()}`,
+        })
+      );
+
+      chartSlot.appendChild(
+        renderMarginPathSvg({
+          initialMarginTotal: d.initialMarginTotal,
+          maintenanceMarginTotal: d.maintenanceMarginTotal,
+          rows: d.rows,
+          lang,
+        })
+      );
+
       const metrics = el('div', { className: 'metrics-grid' });
       metrics.appendChild(
         this.makeMetric(
@@ -843,19 +1044,7 @@ export class ToolsView {
           Math.round(d.finalEquity).toLocaleString()
         )
       );
-      outputSlot.appendChild(metrics);
-
-      const chartWrap = el('div');
-      chartWrap.style.marginTop = '12px';
-      chartWrap.appendChild(
-        renderMarginPathSvg({
-          initialMarginTotal: d.initialMarginTotal,
-          maintenanceMarginTotal: d.maintenanceMarginTotal,
-          rows: d.rows,
-          lang,
-        })
-      );
-      outputSlot.appendChild(chartWrap);
+      detailsSlot.appendChild(metrics);
 
       const tableWrap = el('div', { className: 'table-scroll' });
       tableWrap.style.marginTop = '12px';
@@ -876,7 +1065,7 @@ export class ToolsView {
 
       const tbody = el('tbody');
       for (const row of d.rows) {
-        const tr = el('tr');
+        const tr = el('tr', { className: row.marginCallTriggered ? 'is-call-row' : '' });
         tr.appendChild(el('td', { className: 'mono', text: `D${row.day}` }));
         tr.appendChild(el('td', { className: 'mono', text: row.price.toFixed(1) }));
         tr.appendChild(el('td', { className: 'mono', text: Math.round(row.dailyPnl).toLocaleString() }));
@@ -898,32 +1087,70 @@ export class ToolsView {
       }
       table.appendChild(tbody);
       tableWrap.appendChild(table);
-      outputSlot.appendChild(tableWrap);
+      detailsSlot.appendChild(tableWrap);
     };
 
-    // Scenario Presets
-    const presetRow = el('div', { className: 'filter-strip' });
-    presetRow.style.marginTop = '10px';
-    presetRow.style.marginBottom = '6px';
-    for (const preset of MARGIN_PRESETS) {
-      const btn = el('button', {
-        className: 'pill-btn',
-        text: pickLangText(lang, `情景: ${preset.zh}`, `Scenario: ${preset.en}`),
-        attrs: { type: 'button' },
-      });
-      btn.addEventListener('click', () => {
-        this.marginState.entryPrice = String(preset.entryPrice);
-        this.marginState.direction = preset.direction;
-        this.marginState.pricesText = preset.pricesText;
-        if (this.activeContainer) {
-          this.render(this.activeContainer);
-        }
-      });
-      presetRow.appendChild(btn);
-    }
-    card.appendChild(presetRow);
-
     const form = el('div', { className: 'form-grid' });
+    const entryCtrl = this.makeNumericField(
+      pickLangText(lang, '开仓价格', 'Entry Price'),
+      this.marginState.entryPrice,
+      (v) => {
+        this.marginState.entryPrice = v;
+        updateOutput();
+      },
+      '10',
+      { min: 3500, max: 4500, step: 10 }
+    );
+    const imCtrl = this.makeNumericField(
+      pickLangText(lang, '单手初始保证金 IM', 'IM / Contract'),
+      this.marginState.imPerContract,
+      (v) => {
+        this.marginState.imPerContract = v;
+        updateOutput();
+      },
+      '5000',
+      { min: 40000, max: 240000, step: 5000 }
+    );
+    const mmCtrl = this.makeNumericField(
+      pickLangText(lang, '单手维持保证金 MM', 'MM / Contract'),
+      this.marginState.mmPerContract,
+      (v) => {
+        this.marginState.mmPerContract = v;
+        updateOutput();
+      },
+      '5000',
+      { min: 20000, max: 200000, step: 5000 }
+    );
+    const posGroup = this.makeSelect(
+      pickLangText(lang, '持仓方向', 'Position'),
+      this.marginState.direction,
+      [
+        { value: 'long', label: pickLangText(lang, '多头 Long', 'Long') },
+        { value: 'short', label: pickLangText(lang, '空头 Short', 'Short') },
+      ],
+      (v) => {
+        this.marginState.direction = v as 'long' | 'short';
+        updateOutput();
+      }
+    );
+    const posSelect = posGroup.querySelector('select') as HTMLSelectElement;
+
+    const pricesGroup = this.makeField(
+      pickLangText(lang, '逐日结算价序列 (逗号分隔)', 'Daily Settlement Prices (comma-separated)'),
+      this.marginState.pricesText,
+      (v) => {
+        this.marginState.pricesText = v;
+        updateOutput();
+      },
+      'text'
+    );
+    pricesGroup.style.gridColumn = '1 / -1';
+    const pricesInput = pricesGroup.querySelector('input') as HTMLInputElement;
+
+    form.appendChild(entryCtrl.group);
+    form.appendChild(posGroup);
+    form.appendChild(imCtrl.group);
+    form.appendChild(mmCtrl.group);
     form.appendChild(
       this.makeField(pickLangText(lang, '合约手数', 'Contracts'), this.marginState.contractCount, (v) => {
         this.marginState.contractCount = v;
@@ -936,53 +1163,40 @@ export class ToolsView {
         updateOutput();
       })
     );
-    form.appendChild(
-      this.makeField(pickLangText(lang, '单手初始保证金 IM', 'IM / Contract'), this.marginState.imPerContract, (v) => {
-        this.marginState.imPerContract = v;
-        updateOutput();
-      })
-    );
-    form.appendChild(
-      this.makeField(pickLangText(lang, '单手维持保证金 MM', 'MM / Contract'), this.marginState.mmPerContract, (v) => {
-        this.marginState.mmPerContract = v;
-        updateOutput();
-      })
-    );
-    form.appendChild(
-      this.makeField(pickLangText(lang, '开仓价格', 'Entry Price'), this.marginState.entryPrice, (v) => {
-        this.marginState.entryPrice = v;
-        updateOutput();
-      })
-    );
-    form.appendChild(
-      this.makeSelect(
-        pickLangText(lang, '持仓方向', 'Position'),
-        this.marginState.direction,
-        [
-          { value: 'long', label: pickLangText(lang, '多头 Long', 'Long') },
-          { value: 'short', label: pickLangText(lang, '空头 Short', 'Short') },
-        ],
-        (v) => {
-          this.marginState.direction = v as 'long' | 'short';
-          updateOutput();
-        }
-      )
-    );
-    const pricesField = this.makeField(
-      pickLangText(lang, '逐日结算价序列 (逗号分隔)', 'Daily Settlement Prices (comma-separated)'),
-      this.marginState.pricesText,
-      (v) => {
-        this.marginState.pricesText = v;
-        updateOutput();
-      },
-      'text'
-    );
-    pricesField.style.gridColumn = '1 / -1';
-    form.appendChild(pricesField);
+    form.appendChild(pricesGroup);
 
-    card.appendChild(form);
+    // Scenario Presets — update inputs in place without blowing away scroll/DOM
+    const presetRow = el('div', { className: 'filter-strip sandbox-presets' });
+    for (const preset of MARGIN_PRESETS) {
+      const btn = el('button', {
+        className: 'pill-btn',
+        text: pickLangText(lang, `情景: ${preset.zh}`, `Scenario: ${preset.en}`),
+        attrs: { type: 'button' },
+      });
+      btn.addEventListener('click', () => {
+        this.marginState.entryPrice = String(preset.entryPrice);
+        this.marginState.direction = preset.direction;
+        this.marginState.pricesText = preset.pricesText;
+        entryCtrl.input.value = this.marginState.entryPrice;
+        if (entryCtrl.slider) entryCtrl.slider.value = this.marginState.entryPrice;
+        posSelect.value = preset.direction;
+        pricesInput.value = preset.pricesText;
+        updateOutput();
+      });
+      presetRow.appendChild(btn);
+    }
+
+    const controlsCol = el('div', { className: 'sandbox-live-controls' });
+    controlsCol.appendChild(presetRow);
+    controlsCol.appendChild(form);
+    controlsCol.appendChild(detailsSlot);
+
+    const split = el('div', { className: 'sandbox-live-split' });
+    split.appendChild(dock);
+    split.appendChild(controlsCol);
+    card.appendChild(split);
+
     updateOutput();
-    card.appendChild(outputSlot);
     return card;
   }
 

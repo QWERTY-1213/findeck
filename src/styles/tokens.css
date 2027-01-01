@@ -53,6 +53,14 @@
   --mobile-header-h: calc(49px + env(safe-area-inset-top, 0px));
 }
 
+@media (min-width: 1440px) {
+  :root,
+  :root[data-theme='light'],
+  :root[data-theme='dark'] {
+    --stage-max: 1320px;
+  }
+}
+
 :root[data-theme='dark'] {
   color-scheme: dark;
 

@@ -7,7 +7,10 @@
 
 import { edgeBoundedInflate } from './edgeInflate.ts';
 import { hasUnsafeJsonStructure, MAX_RAW_TEXT_CHARS } from './security.ts';
-import { parseFinDeckPackJson } from './shared/core/documentPack.ts';
+import {
+  parseFinDeckCoursePackV2FromObject,
+  parseFinDeckPackJson,
+} from './shared/core/documentPack.ts';
 import {
   extractTextFromHtml,
   parseDocxBytes,
@@ -176,12 +179,12 @@ export async function validateAndExtractUploadedFile(
   }
 
   if (fmt === 'json') {
-    if (bytes.byteLength > 2 * 1024 * 1024) {
+    if (bytes.byteLength > 1_500_000) {
       return {
         ok: false,
         status: 400,
         code: 'JSON_PACK_TOO_LARGE',
-        error: 'JSON pack file exceeds 2 MB limit.',
+        error: 'JSON pack file exceeds 1.5 MB limit.',
       };
     }
     let decoded: string;
@@ -218,6 +221,18 @@ export async function validateAndExtractUploadedFile(
         };
       }
       packParsed = packRes.pack;
+    } else if (obj.schema === 'findeck-course/v2') {
+      // Reuse already-parsed object (strictly single JSON.parse, pre-bounded to 1.5 MB above)
+      const courseRes = parseFinDeckCoursePackV2FromObject(obj);
+      if (!courseRes.ok) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_FINDECK_PACK',
+          error: courseRes.error,
+        };
+      }
+      packParsed = courseRes.pack;
     }
     const rawText = extractText
       ? (packParsed?.rawText ?? decoded).replace(/\u0000/g, '').slice(0, MAX_RAW_TEXT_CHARS)

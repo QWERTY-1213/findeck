@@ -18,15 +18,25 @@ import {
   splitTextByQuery,
   STANDALONE_STATIC_CSP,
 } from '../../src/core/originalViewer';
-import { filterHubDirectory } from '../../src/core/search';
+import { filterHubDirectory, type HubCourseSearchInput } from '../../src/core/search';
 import {
   BUILTIN_POLICY_GUIDE,
   BUILTIN_POLICY_GUIDE_ID,
 } from '../../src/data/builtinPolicyGuide';
+import { COURSES } from '../../src/data/courses/registry';
 import { FLASHCARDS } from '../../src/data/flashcards';
 import { KNOWLEDGE_POINTS } from '../../src/data/knowledgePoints';
 import { MODULES } from '../../src/data/modules';
 import { QUIZZES } from '../../src/data/quizzes';
+
+const FRM_SEARCH_INPUT: HubCourseSearchInput = {
+  id: 'frm',
+  metaText: `${COURSES[0].titleZh} ${COURSES[0].titleEn} ${COURSES[0].groupZh} ${COURSES[0].groupEn} ${COURSES[0].searchText}`,
+  modules: MODULES,
+  knowledgePoints: KNOWLEDGE_POINTS,
+  flashcards: FLASHCARDS,
+  quizzes: QUIZZES,
+};
 
 const nodeInflate: InflateFn = async (
   compressed: Uint8Array,
@@ -93,36 +103,27 @@ function buildSingleEntryZip(entryName: string, payload: Uint8Array, deflate: bo
 describe('v3.1 Homepage Directory Search, Original-Format Viewer & In-Document Search', () => {
   it('filters Hub directory cleanly across both flagship Course KPs/Modules and Policy Clauses/RedLines', () => {
     const empty = filterHubDirectory('', {
-      modules: MODULES,
-      knowledgePoints: KNOWLEDGE_POINTS,
-      flashcards: FLASHCARDS,
-      quizzes: QUIZZES,
+      courses: [FRM_SEARCH_INPUT],
       materials: [BUILTIN_POLICY_GUIDE],
     });
     expect(empty.active).toBe(false);
     expect(empty.totalMatchedDocs).toBe(2);
 
     const bsm = filterHubDirectory('BSM', {
-      modules: MODULES,
-      knowledgePoints: KNOWLEDGE_POINTS,
-      flashcards: FLASHCARDS,
-      quizzes: QUIZZES,
+      courses: [FRM_SEARCH_INPUT],
       materials: [BUILTIN_POLICY_GUIDE],
     });
     expect(bsm.active).toBe(true);
-    expect(bsm.course.matched).toBe(true);
-    expect(bsm.course.kpIds.length).toBeGreaterThanOrEqual(1);
-    expect(bsm.course.snippets.length).toBeGreaterThanOrEqual(1);
+    expect(bsm.courses.frm.matched).toBe(true);
+    expect(bsm.courses.frm.kpIds.length).toBeGreaterThanOrEqual(1);
+    expect(bsm.courses.frm.snippets.length).toBeGreaterThanOrEqual(1);
     expect(bsm.materials[BUILTIN_POLICY_GUIDE_ID].matched).toBe(false);
 
     const defer = filterHubDirectory('缓考', {
-      modules: MODULES,
-      knowledgePoints: KNOWLEDGE_POINTS,
-      flashcards: FLASHCARDS,
-      quizzes: QUIZZES,
+      courses: [FRM_SEARCH_INPUT],
       materials: [BUILTIN_POLICY_GUIDE],
     });
-    expect(defer.course.matched).toBe(false);
+    expect(defer.courses.frm.matched).toBe(false);
     expect(defer.materials[BUILTIN_POLICY_GUIDE_ID].matched).toBe(true);
     expect(defer.materials[BUILTIN_POLICY_GUIDE_ID].matchedClauseIds).toContain('clause-15');
     expect(defer.materials[BUILTIN_POLICY_GUIDE_ID].matchLabels.length).toBeGreaterThanOrEqual(1);
@@ -134,15 +135,12 @@ describe('v3.1 Homepage Directory Search, Original-Format Viewer & In-Document S
       const courseByMeta = filterHubDirectory(
         q,
         {
-          modules: MODULES,
-          knowledgePoints: KNOWLEDGE_POINTS,
-          flashcards: FLASHCARDS,
-          quizzes: QUIZZES,
+          courses: [FRM_SEARCH_INPUT],
           materials: [BUILTIN_POLICY_GUIDE],
         },
         q.startsWith('Actuarial') ? 'en' : 'zh'
       );
-      expect(courseByMeta.course.matched).toBe(true);
+      expect(courseByMeta.courses.frm.matched).toBe(true);
       expect(courseByMeta.totalMatchedDocs).toBe(1);
     }
 
@@ -150,24 +148,18 @@ describe('v3.1 Homepage Directory Search, Original-Format Viewer & In-Document S
     const bsmEn = filterHubDirectory(
       'BSM',
       {
-        modules: MODULES,
-        knowledgePoints: KNOWLEDGE_POINTS,
-        flashcards: FLASHCARDS,
-        quizzes: QUIZZES,
+        courses: [FRM_SEARCH_INPUT],
         materials: [BUILTIN_POLICY_GUIDE],
       },
       'en'
     );
-    expect(bsmEn.course.snippets.length).toBeGreaterThanOrEqual(1);
-    expect(bsmEn.course.snippets.every((s) => !/[闪卡测验]/.test(s.label))).toBe(true);
+    expect(bsmEn.courses.frm.snippets.length).toBeGreaterThanOrEqual(1);
+    expect(bsmEn.courses.frm.snippets.every((s) => !/[闪卡测验]/.test(s.label))).toBe(true);
 
     const deferEn = filterHubDirectory(
       '缓考',
       {
-        modules: MODULES,
-        knowledgePoints: KNOWLEDGE_POINTS,
-        flashcards: FLASHCARDS,
-        quizzes: QUIZZES,
+        courses: [FRM_SEARCH_INPUT],
         materials: [BUILTIN_POLICY_GUIDE],
       },
       'en'

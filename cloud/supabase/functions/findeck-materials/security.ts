@@ -3,6 +3,8 @@
  * shared across Wave 1A-Core and Wave 1A-Inbox (100% Deno & Node 20+ compatible).
  */
 
+import { normalizeCoursePackDataV2 } from './shared/core/documentPack.ts';
+
 export const MAX_FILE_BYTES = 15 * 1024 * 1024;
 export const MAX_ADMIN_MULTIPART_BYTES = MAX_FILE_BYTES + 512 * 1024;
 export const MAX_SUBMISSION_METADATA_BYTES = 192 * 1024;
@@ -710,6 +712,17 @@ export function sanitizeAnalysisPayload(
   if (allowAiEnhanced && src.aiEnhanced === true) sanitized.aiEnhanced = true;
   if (typeof src.extractionWarning === 'string' && src.extractionWarning.trim()) {
     sanitized.extractionWarning = src.extractionWarning.trim().slice(0, 400);
+  }
+
+  if (src.coursePack !== undefined) {
+    const courseRes = normalizeCoursePackDataV2(src.coursePack);
+    if (!courseRes.ok) {
+      return { ok: false, error: courseRes.error };
+    }
+    const candidateWithCourse = { ...sanitized, coursePack: courseRes.course };
+    if (utf8ByteLength(JSON.stringify(candidateWithCourse)) <= MAX_ANALYSIS_BYTES) {
+      sanitized.coursePack = courseRes.course;
+    }
   }
 
   if (utf8ByteLength(JSON.stringify(sanitized)) > MAX_ANALYSIS_BYTES) {

@@ -12,6 +12,9 @@
     "typecheck": "tsc --noEmit",
     "sync:edge-shared": "node scripts/sync-edge-shared.mjs",
     "check:edge-shared": "node scripts/sync-edge-shared.mjs --check",
+    "gen:course-index": "node scripts/gen-course-index.mjs",
+    "check:courses": "node scripts/check-courses.mjs",
+    "validate:pack": "node scripts/validate-course-pack.mjs",
     "check:compliance": "node scripts/check-compliance.mjs",
     "verify:browser": "node scripts/verify-browser.mjs"
   },
