@@ -96,15 +96,18 @@ jobs:
       - name: Run compliance scan
         run: npm run check:compliance
 
-      - name: Build production bundle
+      - name: Install CJK font for Linux headless mobile audit
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
+
+      - name: Build offline bundle & run 13-invariant mobile layout gate (360/390/640/768px)
+        run: npm run build && npm run verify:mobile
+
+      - name: Build production bundle (with public Supabase vars)
         env:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
           VITE_SUPABASE_FUNCTION_NAME: ${{ vars.VITE_SUPABASE_FUNCTION_NAME }}
         run: npm run build
-
-      - name: Run mobile layout regression gate (360px / 390px / 640px / 768px)
-        run: npm run verify:mobile
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3

@@ -406,6 +406,21 @@ export async function runMobileLayoutAuditSuite(cdp, shotDir, { captureAll = tru
 
   // Materials + Passcode status notice banner (reproduces real user phone flow!)
   await switchMobileTab('materials');
+  // Safety guard: never hit a live cloud backend during automated mobile layout stress tests
+  await cdp.evaluate(`
+    const badge = document.querySelector('[data-materials-mode="cloud"]');
+    if (badge) {
+      document.querySelector('[data-action="toggle-cloud-panel"]')?.click();
+      await new Promise((r) => setTimeout(r, 180));
+      const disc = Array.from(document.querySelectorAll('.materials-drawer .btn-danger'))[0];
+      if (disc) {
+        disc.click();
+        await new Promise((r) => setTimeout(r, 260));
+      }
+      document.querySelector('[data-action="dismiss-materials-notice"]')?.click();
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  `);
   await cdp.evaluate(`
     document.querySelector('[data-action="toggle-passcode-panel"]')?.click();
     await new Promise((r) => setTimeout(r, 180));
