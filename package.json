@@ -1,6 +1,6 @@
 {
   "name": "findeck",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "description": "Polymorphic academic document decomposition and interactive knowledge workbench for university courses, policies, and handbooks",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",

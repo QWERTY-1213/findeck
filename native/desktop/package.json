@@ -1,6 +1,6 @@
 {
   "name": "findeck-desktop-shell",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "private": true,
   "description": "Tauri v2 Windows desktop packaging workspace for FinDeck (kept isolated from root web bundle)",
   "scripts": {
