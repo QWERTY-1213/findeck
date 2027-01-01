@@ -242,6 +242,20 @@ class Wave1AInboxSimulator {
           if (!camp || !camp.enabled || (camp.expires_at && Number(camp.expires_at) <= now)) {
             return { data: { ok: false, code: 'CAMPAIGN_CLOSED' }, error: null };
           }
+          const campRequiresCode = camp.require_intake_code !== false;
+          if (
+            typeof params.p_expected_require_intake_code === 'boolean' &&
+            campRequiresCode !== params.p_expected_require_intake_code
+          ) {
+            return { data: { ok: false, code: 'INTAKE_CODE_ROTATED' }, error: null };
+          }
+          if (
+            campRequiresCode &&
+            ((typeof params.p_expected_require_intake_code === 'boolean' && params.p_expected_intake_code_hash == null) ||
+              (params.p_expected_intake_code_hash != null && camp.intake_code_hash !== params.p_expected_intake_code_hash))
+          ) {
+            return { data: { ok: false, code: 'INTAKE_CODE_ROTATED' }, error: null };
+          }
           for (const l of sim.leases.values()) {
             if (l.campaign_id === params.p_campaign_id && l.client_idempotency_key === params.p_idempotency_key && l.status === 'reserved') {
               return {
@@ -697,12 +711,18 @@ class Wave1AInboxSimulator {
           for (const c of sim.campaigns.values()) {
             if (c.slug === params.p_slug) return { data: { ok: false, code: 'SLUG_CONFLICT' }, error: null };
           }
+          const requireCode = params.p_require_intake_code !== false;
+          const codeHash = requireCode ? String(params.p_intake_code_hash ?? '').trim() || null : null;
+          if (requireCode && !codeHash) {
+            return { data: { ok: false, code: 'INTAKE_CODE_REQUIRED' }, error: null };
+          }
           const row = {
             id: String(params.p_id),
             slug: String(params.p_slug),
             title: String(params.p_title),
             description: String(params.p_description ?? ''),
-            intake_code_hash: String(params.p_intake_code_hash),
+            require_intake_code: requireCode,
+            intake_code_hash: codeHash,
             enabled: true,
             dedup_enabled: params.p_dedup_enabled !== false,
             expires_at: params.p_expires_at ?? null,
@@ -724,14 +744,36 @@ class Wave1AInboxSimulator {
           if (sim.writeMode !== 'open') return { data: { ok: false, code: 'WRITES_FROZEN', writeMode: sim.writeMode }, error: null };
           const cur = sim.campaigns.get(String(params.p_campaign_id));
           if (!cur) return { data: { ok: false, code: 'NOT_FOUND' }, error: null };
+          const curRequire = cur.require_intake_code !== false;
+          const nextRequire =
+            typeof params.p_require_intake_code === 'boolean'
+              ? params.p_require_intake_code
+              : curRequire;
+          let nextHash: string | null = null;
+          if (nextRequire) {
+            const supplied = typeof params.p_intake_code_hash === 'string' ? params.p_intake_code_hash.trim() : '';
+            nextHash = supplied || (typeof cur.intake_code_hash === 'string' ? cur.intake_code_hash : null);
+            if (!nextHash) {
+              return { data: { ok: false, code: 'INTAKE_CODE_REQUIRED' }, error: null };
+            }
+          }
           if (params.p_title != null) cur.title = params.p_title;
           if (params.p_description != null) cur.description = params.p_description;
           if (params.p_enabled != null) cur.enabled = params.p_enabled;
           if (params.p_dedup_enabled != null) cur.dedup_enabled = params.p_dedup_enabled;
-          if (params.p_intake_code_hash != null) cur.intake_code_hash = params.p_intake_code_hash;
+          cur.require_intake_code = nextRequire;
+          cur.intake_code_hash = nextHash;
           if (params.p_set_expires_at) cur.expires_at = params.p_expires_at ?? null;
           if (params.p_max_file_bytes != null) cur.max_file_bytes = params.p_max_file_bytes;
-          if (params.p_ip_hourly_limit != null) cur.ip_hourly_limit = params.p_ip_hourly_limit;
+          if (params.p_ip_hourly_limit != null) {
+            cur.ip_hourly_limit = !nextRequire
+              ? Math.min(Number(params.p_ip_hourly_limit), 60)
+              : Number(params.p_ip_hourly_limit);
+          } else if (curRequire && !nextRequire) {
+            cur.ip_hourly_limit = Math.min(Number(cur.ip_hourly_limit ?? 60), 10);
+          } else if (!nextRequire) {
+            cur.ip_hourly_limit = Math.min(Number(cur.ip_hourly_limit ?? 10), 60);
+          }
           if (params.p_quota_bytes != null) cur.quota_bytes = params.p_quota_bytes;
           if (params.p_max_items != null) cur.max_items = params.p_max_items;
           if (params.p_allowed_formats != null) cur.allowed_formats = params.p_allowed_formats;
@@ -832,6 +874,7 @@ class Wave1AInboxSimulator {
           }),
           select: (_cols?: string, opts?: { count?: string; head?: boolean }) => {
             const filters: Array<[string, string, unknown]> = [];
+            let orExpr = '';
             let lim = 100;
             const chain = {
               eq: (c: string, v: unknown) => {
@@ -840,6 +883,10 @@ class Wave1AInboxSimulator {
               },
               lt: (c: string, v: unknown) => {
                 filters.push(['lt', c, v]);
+                return chain;
+              },
+              or: (expr: string) => {
+                orExpr = expr;
                 return chain;
               },
               order: () => chain,
@@ -862,6 +909,13 @@ class Wave1AInboxSimulator {
                 for (const [op, c, v] of filters) {
                   if (op === 'eq') rows = rows.filter((r) => r[c] === v);
                   if (op === 'lt') rows = rows.filter((r) => Number(r[c]) < Number(v));
+                }
+                if (orExpr) {
+                  const m = /^expires_at\.is\.null,expires_at\.gt\.(\d+)$/.exec(orExpr.trim());
+                  if (m) {
+                    const cutoff = Number(m[1]);
+                    rows = rows.filter((r) => r.expires_at == null || Number(r.expires_at) > cutoff);
+                  }
                 }
                 rows.sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0));
                 resolve({ data: rows.slice(0, lim).map((r) => ({ ...r })), error: null });
@@ -945,6 +999,8 @@ describe('Wave 1A-Inbox Quarantine Submission Airlock & Fault-Injection Suite', 
     expect(sql).toContain('idx_submissions_dedup_pending');
     expect(sql).toContain('idx_submissions_idempotency');
     expect(sql).toContain('idx_submissions_erased_gc');
+    expect(sql).toContain('chk_campaigns_intake_code_consistency');
+    expect(sql).toContain('idx_campaigns_open_public');
 
     const inboxRpcs = [
       'findeck_reclaim_expired_submission_lease',
@@ -1679,5 +1735,368 @@ describe('Wave 1A-Inbox Quarantine Submission Airlock & Fault-Injection Suite', 
     const safeMat = ((await safeApprove.json()) as { material: { analysis: { summary: string; aiEnhanced?: boolean } } }).material;
     expect(safeMat.analysis.summary).not.toContain('SPOOFED UNTRUSTED SUMMARY');
     expect(safeMat.analysis.aiEnhanced).toBeUndefined();
+  });
+
+  it('supports passwordless open campaigns end-to-end: GET /campaigns filtering, zero-code submit, TOCTOU mode-flip fencing, mode switching, tighter anti-abuse guardrails, and adapter parity', async () => {
+    const sim = new Wave1AInboxSimulator();
+    let clock = 1_760_200_000_000;
+    const envMap = new Map<string, string>([
+      ['SUPABASE_URL', 'https://demo.supabase.co'],
+      ['SUPABASE_SERVICE_ROLE_KEY', 'service-role-key'],
+      ['FINDECK_ADMIN_SECRET', 'admin-super-secret-1234'],
+      ['FINDECK_PASSCODE_PEPPER', 'dedicated-pepper-16plus-chars'],
+    ]);
+    const handler = createFinDeckHandler({
+      env: { get: (k) => envMap.get(k) },
+      createClient: () => sim.createClient(),
+      nowFn: () => clock,
+      inboxRouteHandler: handleInboxRoutes,
+      inboxEnabled: true,
+    });
+    const adminToken = 'admin-super-secret-1234';
+    const base = 'https://demo.supabase.co/functions/v1/findeck-materials';
+
+    // 1. Create 1 passwordless open box, 1 coded box, and 1 short-lived expiring open box
+    const openCreateRes = await handler(
+      new Request(`${base}/admin/campaigns`, {
+        method: 'POST',
+        headers: { 'x-admin-token': adminToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: 'open-drop-2027',
+          title: 'Open Drop Box',
+          requireIntakeCode: false,
+          maxItems: 50,
+        }),
+      })
+    );
+    expect(openCreateRes.status).toBe(201);
+    const { campaign: openCamp } = (await openCreateRes.json()) as {
+      campaign: { id: string; slug: string; requireIntakeCode: boolean; ipHourlyLimit: number };
+    };
+    expect(openCamp.requireIntakeCode).toBe(false);
+    expect(openCamp.ipHourlyLimit).toBe(10); // tighter default for passwordless open mode
+
+    const codedCreateRes = await handler(
+      new Request(`${base}/admin/campaigns`, {
+        method: 'POST',
+        headers: { 'x-admin-token': adminToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: 'secret-box-2027',
+          title: 'Coded Box',
+          intakeCode: 'M8N7P6Q5R4',
+        }),
+      })
+    );
+    expect(codedCreateRes.status).toBe(201);
+
+    const expCreateRes = await handler(
+      new Request(`${base}/admin/campaigns`, {
+        method: 'POST',
+        headers: { 'x-admin-token': adminToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: 'expiring-open-box',
+          title: 'Expiring Open Box',
+          requireIntakeCode: false,
+          expiresAt: clock + 1000,
+        }),
+      })
+    );
+    expect(expCreateRes.status).toBe(201);
+
+    // Advance clock past expiring box's deadline
+    clock += 2000;
+
+    // 2. GET /campaigns ONLY returns enabled, non-expired passwordless boxes (never leaks coded or expired boxes)
+    const listRes = await handler(new Request(`${base}/campaigns`));
+    expect(listRes.status).toBe(200);
+    const listed = ((await listRes.json()) as { campaigns: Array<{ slug: string; requireIntakeCode: boolean }> }).campaigns;
+    expect(listed.map((c) => c.slug)).toEqual(['open-drop-2027']);
+    expect(listed[0].requireIntakeCode).toBe(false);
+
+    // 3. Submit to passwordless box with NO x-intake-code header -> 201 Created!
+    const bytes1 = new TextEncoder().encode('# Open Submission\nNo code needed.');
+    const sha1 = await sha256Hex(bytes1);
+    const tok1 = generateReceiptToken();
+    const idem1 = generateIdempotencyKey();
+    const openSubRes = await handler(
+      buildSubmissionMultipart(
+        `${base}/campaigns/open-drop-2027/submissions`,
+        { title: 'Open Note', fileName: 'open.md', format: 'md' },
+        'open.md',
+        bytes1,
+        {
+          'x-forwarded-for': '203.0.113.10',
+          'x-receipt-token': tok1,
+          'x-idempotency-key': idem1,
+          'x-content-sha256': sha1,
+        }
+      )
+    );
+    expect(openSubRes.status).toBe(201);
+    const openSubJson = (await openSubRes.json()) as { submissionId: string; status: string };
+    expect(openSubJson.status).toBe('pending');
+
+    // Coded box still strictly rejects missing x-intake-code with 401 MISSING_INTAKE_CODE
+    const codedNoCode = await handler(
+      buildSubmissionMultipart(
+        `${base}/campaigns/secret-box-2027/submissions`,
+        { title: 'Blocked', fileName: 'b.md', format: 'md' },
+        'b.md',
+        bytes1,
+        {
+          'x-forwarded-for': '203.0.113.10',
+          'x-receipt-token': generateReceiptToken(),
+          'x-idempotency-key': generateIdempotencyKey(),
+          'x-content-sha256': sha1,
+        }
+      )
+    );
+    expect(codedNoCode.status).toBe(401);
+    expect(((await codedNoCode.json()) as { code: string }).code).toBe('MISSING_INTAKE_CODE');
+
+    // 4. PATCH mode transitions: open -> coded without intakeCode rejected 400 INTAKE_CODE_REQUIRED
+    const badSwitch = await handler(
+      new Request(`${base}/admin/campaigns/${openCamp.id}`, {
+        method: 'PATCH',
+        headers: { 'x-admin-token': adminToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requireIntakeCode: true }),
+      })
+    );
+    expect(badSwitch.status).toBe(400);
+    expect(((await badSwitch.json()) as { code: string }).code).toBe('INTAKE_CODE_REQUIRED');
+
+    // open -> coded with strong code succeeds, removes from GET /campaigns, and rejects passwordless submits
+    const goodSwitch = await handler(
+      new Request(`${base}/admin/campaigns/${openCamp.id}`, {
+        method: 'PATCH',
+        headers: { 'x-admin-token': adminToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requireIntakeCode: true, intakeCode: 'V9B8N7M6K5' }),
+      })
+    );
+    expect(goodSwitch.status).toBe(200);
+    const listAfterLock = ((await (await handler(new Request(`${base}/campaigns`))).json()) as { campaigns: unknown[] }).campaigns;
+    expect(listAfterLock).toHaveLength(0);
+
+    // Atomic Rank-2 TOCTOU check: reserve_submission_lease rejects open-started upload after admin enabled code!
+    const client = sim.createClient();
+    const toctouRes = await client.rpc('findeck_reserve_submission_lease', {
+      p_upload_id: 'up_toctou',
+      p_campaign_id: openCamp.id,
+      p_idempotency_key: generateIdempotencyKey(),
+      p_receipt_token_hash: 'r'.repeat(64),
+      p_content_sha256: sha1,
+      p_storage_path: `submissions/${openCamp.id}/up_toctou-${sha1}`,
+      p_size_bytes: bytes1.byteLength,
+      p_global_max_items: 50,
+      p_physical_cap_bytes: 300 * 1024 * 1024,
+      p_now: clock,
+      p_ttl_ms: 300_000,
+      p_format: 'md',
+      p_expected_intake_code_hash: null,
+      p_expected_require_intake_code: false,
+    });
+    expect((toctouRes.data as { ok: boolean; code: string }).ok).toBe(false);
+    expect((toctouRes.data as { code: string }).code).toBe('INTAKE_CODE_ROTATED');
+
+    // coded -> open clears intake_code_hash, tightens ip_hourly_limit (<= 10 when unspecified), and restores box to GET /campaigns
+    const unlockToOpen = await handler(
+      new Request(`${base}/admin/campaigns/${openCamp.id}`, {
+        method: 'PATCH',
+        headers: { 'x-admin-token': adminToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requireIntakeCode: false }),
+      })
+    );
+    expect(unlockToOpen.status).toBe(200);
+    expect(sim.campaigns.get(openCamp.id)?.intake_code_hash).toBeNull();
+
+    // Switching a coded 60/h campaign to open without specifying ipHourlyLimit automatically tightens it to <= 10/h
+    const codedRow = Array.from(sim.campaigns.values()).find((c) => c.slug === 'secret-box-2027')!;
+    expect(codedRow.ip_hourly_limit).toBe(60);
+    const tightenRes = await handler(
+      new Request(`${base}/admin/campaigns/${codedRow.id}`, {
+        method: 'PATCH',
+        headers: { 'x-admin-token': adminToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requireIntakeCode: false }),
+      })
+    );
+    expect(tightenRes.status).toBe(200);
+    expect(((await tightenRes.json()) as { campaign: { ipHourlyLimit: number } }).campaign.ipHourlyLimit).toBe(10);
+
+    // Even explicit ipHourlyLimit=500 on an open campaign is hard-clamped to <= 60!
+    const clampRes = await handler(
+      new Request(`${base}/admin/campaigns/${codedRow.id}`, {
+        method: 'PATCH',
+        headers: { 'x-admin-token': adminToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ipHourlyLimit: 500 }),
+      })
+    );
+    expect(clampRes.status).toBe(200);
+    expect(((await clampRes.json()) as { campaign: { ipHourlyLimit: number } }).campaign.ipHourlyLimit).toBe(60);
+    // Re-lock secret-box-2027 back to coded so subsequent GET /campaigns assertions stay focused on open-drop-2027
+    await handler(
+      new Request(`${base}/admin/campaigns/${codedRow.id}`, {
+        method: 'PATCH',
+        headers: { 'x-admin-token': adminToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requireIntakeCode: true, intakeCode: 'M8N7P6Q5R4' }),
+      })
+    );
+
+    // 5. Anti-abuse: per-IP hourly limit (10) blocks IP A without blocking IP B; idempotent replay still returns 200
+    for (let i = 0; i < 9; i += 1) {
+      const b = new TextEncoder().encode(`# Flood ${i}`);
+      const s = await sha256Hex(b);
+      const r = await handler(
+        buildSubmissionMultipart(
+          `${base}/campaigns/open-drop-2027/submissions`,
+          { title: `Note ${i}`, fileName: `f${i}.md`, format: 'md' },
+          `f${i}.md`,
+          b,
+          {
+            'x-forwarded-for': '203.0.113.10',
+            'x-receipt-token': generateReceiptToken(),
+            'x-idempotency-key': generateIdempotencyKey(),
+            'x-content-sha256': s,
+          }
+        )
+      );
+      expect(r.status).toBe(201);
+    }
+    // 11th upload from same IP hits 429 CLASSROOM_RATE_LIMIT
+    const b11 = new TextEncoder().encode('# Flood 11');
+    const s11 = await sha256Hex(b11);
+    const blockedIpA = await handler(
+      buildSubmissionMultipart(
+        `${base}/campaigns/open-drop-2027/submissions`,
+        { title: 'Blocked 11', fileName: 'f11.md', format: 'md' },
+        'f11.md',
+        b11,
+        {
+          'x-forwarded-for': '203.0.113.10',
+          'x-receipt-token': generateReceiptToken(),
+          'x-idempotency-key': generateIdempotencyKey(),
+          'x-content-sha256': s11,
+        }
+      )
+    );
+    expect(blockedIpA.status).toBe(429);
+    expect(((await blockedIpA.json()) as { code: string }).code).toBe('CLASSROOM_RATE_LIMIT');
+
+    // Idempotent replay from IP A STILL returns 200 (never blocked by hourly cap!)
+    const replayIpA = await handler(
+      buildSubmissionMultipart(
+        `${base}/campaigns/open-drop-2027/submissions`,
+        { title: 'Open Note', fileName: 'open.md', format: 'md' },
+        'open.md',
+        bytes1,
+        {
+          'x-forwarded-for': '203.0.113.10',
+          'x-receipt-token': tok1,
+          'x-idempotency-key': idem1,
+          'x-content-sha256': sha1,
+        }
+      )
+    );
+    expect(replayIpA.status).toBe(200);
+
+    // Different IP B can still upload cleanly
+    const okIpB = await handler(
+      buildSubmissionMultipart(
+        `${base}/campaigns/open-drop-2027/submissions`,
+        { title: 'From IP B', fileName: 'b.md', format: 'md' },
+        'b.md',
+        b11,
+        {
+          'x-forwarded-for': '203.0.113.99',
+          'x-receipt-token': generateReceiptToken(),
+          'x-idempotency-key': generateIdempotencyKey(),
+          'x-content-sha256': s11,
+        }
+      )
+    );
+    expect(okIpB.status).toBe(201);
+
+    // 6. LocalIndexedDBSubmissionsAdapter + SupabaseSubmissionsAdapter parity for open campaigns
+    const localInbox = new LocalIndexedDBSubmissionsAdapter(new MemoryMaterialsAdapter());
+    const localOpen = await localInbox.createCampaign({
+      slug: 'local-open-box',
+      title: 'Local Open Box',
+      requireIntakeCode: false,
+    });
+    expect(localOpen.requireIntakeCode).toBe(false);
+    expect((await localInbox.listOpenCampaigns()).map((c) => c.slug)).toEqual(['local-open-box']);
+    const localReceipt = await localInbox.submitMaterial({
+      campaignSlug: localOpen.slug,
+      receiptToken: generateReceiptToken(),
+      idempotencyKey: generateIdempotencyKey(),
+      contentSha256: sha1,
+      title: 'Local Zero Code',
+      fileName: 'local.md',
+      format: 'md',
+      docType: 'general',
+      moduleTag: 'general',
+      bytes: bytes1,
+    });
+    expect(localReceipt.status).toBe('pending');
+    // Failed local updateCampaign must NOT partially mutate title/other fields
+    await expect(
+      localInbox.updateCampaign(localOpen.id, { title: 'Should Not Persist', requireIntakeCode: true })
+    ).rejects.toThrow('INTAKE_CODE_REQUIRED');
+    expect((await localInbox.listCampaigns()).find((c) => c.id === localOpen.id)?.title).toBe('Local Open Box');
+
+    // Legacy backend omitting `requireIntakeCode` MUST normalize safely to `true` (never falsely open)
+    const legacyCloudInbox = new SupabaseSubmissionsAdapter(
+      { supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: 'anon-pub', functionName: 'findeck-materials' },
+      async () =>
+        new Response(
+          JSON.stringify({
+            campaign: {
+              id: 'cmp_legacy',
+              slug: 'legacy-box',
+              title: 'Legacy Box',
+              description: '',
+              maxFileBytes: 10_485_760,
+              allowedFormats: ['md'],
+              defaultDocType: 'general',
+              dedupEnabled: true,
+              expiresAt: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+    );
+    const legacyCamp = await legacyCloudInbox.getPublicCampaign('legacy-box');
+    expect(legacyCamp?.requireIntakeCode).toBe(true);
+
+    // >50 newer expired open campaigns must NOT push out an older still-active open campaign in GET /campaigns
+    for (let i = 0; i < 55; i += 1) {
+      sim.campaigns.set(`cmp_exp_${i}`, {
+        id: `cmp_exp_${i}`,
+        slug: `expired-open-${i}`,
+        title: `Expired ${i}`,
+        description: '',
+        require_intake_code: false,
+        intake_code_hash: null,
+        enabled: true,
+        dedup_enabled: true,
+        expires_at: clock - 1000,
+        max_file_bytes: 10 * 1024 * 1024,
+        ip_hourly_limit: 10,
+        quota_bytes: 100 * 1024 * 1024,
+        used_bytes: 0,
+        max_items: 30,
+        used_items: 0,
+        allowed_formats: ['md'],
+        default_doc_type: 'general',
+        created_at: clock + 1000 + i,
+        updated_at: clock + 1000 + i,
+      });
+    }
+
+    const cloudInbox = new SupabaseSubmissionsAdapter(
+      { supabaseUrl: 'https://demo.supabase.co', supabaseAnonKey: 'anon-pub', functionName: 'findeck-materials' },
+      (input, init) => handler(new Request(String(input), init))
+    );
+    const cloudOpenList = await cloudInbox.listOpenCampaigns();
+    expect(cloudOpenList.map((c) => c.slug)).toEqual(['open-drop-2027']);
   });
 });

@@ -73,6 +73,11 @@ const RECEIPT_GLOBAL_PER_10M = 600;
 const WRONG_INTAKE_CODE_MAX = 15;
 const WRONG_INTAKE_CODE_WINDOW_MS = 15 * 60 * 1000;
 const CAMPAIGN_ATTEMPT_WINDOW_MS = 60 * 60 * 1000;
+const OPEN_CAMPAIGN_GLOBAL_PER_10M = 40;
+const OPEN_CAMPAIGN_GLOBAL_WINDOW_MS = 10 * 60 * 1000;
+const OPEN_CAMPAIGN_IP_TOTAL_PER_HOUR = 60;
+const OPEN_CAMPAIGN_MAX_IP_HOURLY = 60;
+const CAMPAIGN_LIST_GLOBAL_PER_MIN = 300;
 
 interface DbCampaignRow {
   id: string;
@@ -80,7 +85,8 @@ interface DbCampaignRow {
   workspace_id?: string | null;
   title: string;
   description: string;
-  intake_code_hash: string;
+  intake_code_hash: string | null;
+  require_intake_code?: boolean;
   enabled: boolean;
   dedup_enabled: boolean;
   expires_at: number | null;
@@ -153,6 +159,7 @@ function toPublicCampaign(c: DbCampaignRow) {
     slug: c.slug,
     title: c.title,
     description: c.description,
+    requireIntakeCode: c.require_intake_code !== false,
     maxFileBytes: Number(c.max_file_bytes),
     allowedFormats: Array.isArray(c.allowed_formats) ? c.allowed_formats : ALL_CANONICAL_FORMATS,
     defaultDocType: c.default_doc_type,
@@ -296,7 +303,39 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
       : DEFAULT_INBOX_PHYSICAL_CAP_BYTES;
 
   // =========================================================================
-  // 1. PUBLIC: GET /campaigns/:slug
+  // 1a. PUBLIC: GET /campaigns (list active passwordless open campaigns ONLY)
+  // =========================================================================
+  if (req.method === 'GET' && route === '/campaigns') {
+    const allowedIp = await ctx.consumeAtomicQuota('campaign_list', ip, 60, 60_000, 60_000);
+    const allowedGlobal = allowedIp
+      ? await ctx.consumeAtomicQuota('campaign_list_global', 'global', CAMPAIGN_LIST_GLOBAL_PER_MIN, 60_000, 60_000)
+      : false;
+    if (!allowedIp || !allowedGlobal) {
+      return jsonResponse({ error: 'Too many requests.' }, 429, { 'Retry-After': '60' });
+    }
+    const nowMs = now();
+    const { data, error } = await supabase
+      .from(CAMPAIGNS_TABLE)
+      .select(
+        'id,slug,title,description,enabled,dedup_enabled,require_intake_code,expires_at,max_file_bytes,allowed_formats,default_doc_type'
+      )
+      .eq('enabled', true)
+      .eq('require_intake_code', false)
+      .or(`expires_at.is.null,expires_at.gt.${nowMs}`)
+      .order('created_at', { ascending: false })
+      .limit(20);
+
+    if (error) {
+      return jsonResponse({ error: 'Failed to load open campaigns.' }, 500);
+    }
+    const rows = ((data ?? []) as DbCampaignRow[])
+      .filter((c) => c.enabled && c.require_intake_code === false && (!c.expires_at || Number(c.expires_at) > nowMs))
+      .slice(0, 20);
+    return jsonResponse({ campaigns: rows.map(toPublicCampaign) }, 200);
+  }
+
+  // =========================================================================
+  // 1b. PUBLIC: GET /campaigns/:slug
   // =========================================================================
   const campPublicMatch = /^\/campaigns\/([a-z0-9][a-z0-9-]{3,47})$/.exec(route);
   if (req.method === 'GET' && campPublicMatch) {
@@ -307,7 +346,9 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
     const slug = campPublicMatch[1];
     const { data, error } = await supabase
       .from(CAMPAIGNS_TABLE)
-      .select('id,slug,title,description,enabled,dedup_enabled,expires_at,max_file_bytes,allowed_formats,default_doc_type')
+      .select(
+        'id,slug,title,description,enabled,dedup_enabled,require_intake_code,expires_at,max_file_bytes,allowed_formats,default_doc_type'
+      )
       .eq('slug', slug)
       .maybeSingle();
 
@@ -448,9 +489,6 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
         400
       );
     }
-    if (!intakeCode) {
-      return jsonResponse({ error: 'Missing x-intake-code header.', code: 'MISSING_INTAKE_CODE' }, 401);
-    }
 
     // Step 1 (Pre-Body): Cheap per-IP gate (strictly below global PBKDF2 cap to block single-IP classroom DoS)
     const cheapIpOk = await ctx.consumeAtomicQuota('submit_precheck_ip', ip, 30, 60_000, 60_000);
@@ -462,7 +500,7 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
       );
     }
 
-    // Step 2 (Pre-Body): Campaign lookup + open check + per-(ip, campaign) lock check BEFORE consuming global PBKDF2 budget!
+    // Step 2 (Pre-Body): Campaign lookup + open check + intake-code/Turnstile check BEFORE consuming global PBKDF2 budget!
     const slug = submitMatch[1];
     const campRes = await supabase
       .from(CAMPAIGNS_TABLE)
@@ -478,47 +516,60 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
       return jsonResponse({ error: 'Submission campaign is closed or expired.', code: 'CAMPAIGN_CLOSED' }, 403);
     }
 
-    // Per-(ip, campaign_id) wrong-code lock gate (15 wrong tries / 15m; valid classroom traffic never trips it!)
-    if (await ctx.isRateLocked(`intake_wrong:${camp.id}`, ip)) {
-      return jsonResponse(
-        { error: 'Too many incorrect intake code attempts for this campaign.', code: 'INTAKE_CODE_LOCKED' },
-        429,
-        { 'Retry-After': '900' }
-      );
+    const requireCode = camp.require_intake_code !== false;
+
+    if (requireCode) {
+      if (!intakeCode) {
+        return jsonResponse({ error: 'Missing x-intake-code header.', code: 'MISSING_INTAKE_CODE' }, 401);
+      }
+
+      // Per-(ip, campaign_id) wrong-code lock gate (15 wrong tries / 15m; valid classroom traffic never trips it!)
+      if (await ctx.isRateLocked(`intake_wrong:${camp.id}`, ip)) {
+        return jsonResponse(
+          { error: 'Too many incorrect intake code attempts for this campaign.', code: 'INTAKE_CODE_LOCKED' },
+          429,
+          { 'Retry-After': '900' }
+        );
+      }
     }
 
     if (!(await verifyTurnstileIfConfigured(ctx, turnstileToken))) {
       return jsonResponse({ error: 'Human verification failed.', code: 'TURNSTILE_FAILED' }, 403);
     }
 
-    // Consume global PBKDF2 CPU budget ONLY right before running actual PBKDF2 verification
-    const pbkdf2Ok = await ctx.consumeAtomicQuota(
-      'submit_pbkdf2_global',
-      'global',
-      GLOBAL_PBKDF2_PER_MINUTE,
-      60_000,
-      60_000
-    );
-    if (!pbkdf2Ok) {
-      return jsonResponse(
-        { error: 'Verification capacity busy; retry shortly.', code: 'RATE_LIMITED' },
-        429,
-        { 'Retry-After': '10' }
+    if (requireCode) {
+      if (!camp.intake_code_hash) {
+        return jsonResponse({ error: 'Campaign intake code is not configured.', code: 'INTAKE_CODE_REQUIRED' }, 500);
+      }
+      // Consume global PBKDF2 CPU budget ONLY right before running actual PBKDF2 verification
+      const pbkdf2Ok = await ctx.consumeAtomicQuota(
+        'submit_pbkdf2_global',
+        'global',
+        GLOBAL_PBKDF2_PER_MINUTE,
+        60_000,
+        60_000
       );
-    }
+      if (!pbkdf2Ok) {
+        return jsonResponse(
+          { error: 'Verification capacity busy; retry shortly.', code: 'RATE_LIMITED' },
+          429,
+          { 'Retry-After': '10' }
+        );
+      }
 
-    const codeValid = await verifyPasscodeHash(intakeCode, camp.intake_code_hash, passcodePepper);
-    if (!codeValid) {
-      await ctx.recordAuthFailure(
-        `intake_wrong:${camp.id}`,
-        ip,
-        WRONG_INTAKE_CODE_MAX,
-        WRONG_INTAKE_CODE_WINDOW_MS,
-        WRONG_INTAKE_CODE_WINDOW_MS
-      );
-      return jsonResponse({ error: 'Invalid intake code.', code: 'INVALID_INTAKE_CODE' }, 401);
+      const codeValid = await verifyPasscodeHash(intakeCode, camp.intake_code_hash, passcodePepper);
+      if (!codeValid) {
+        await ctx.recordAuthFailure(
+          `intake_wrong:${camp.id}`,
+          ip,
+          WRONG_INTAKE_CODE_MAX,
+          WRONG_INTAKE_CODE_WINDOW_MS,
+          WRONG_INTAKE_CODE_WINDOW_MS
+        );
+        return jsonResponse({ error: 'Invalid intake code.', code: 'INVALID_INTAKE_CODE' }, 401);
+      }
+      await ctx.resetAuthAttempts(`intake_wrong:${camp.id}`, ip);
     }
-    await ctx.resetAuthAttempts(`intake_wrong:${camp.id}`, ip);
 
     // Step 3 (Pre-Body): Early idempotency check + in-place atomic reclamation of expired reserved lease
     const receiptHash = await hmacSha256Hex(passcodePepper, receiptToken);
@@ -620,7 +671,7 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
     const classroomOk = await ctx.consumeAtomicQuota(
       `campaign_attempt:${camp.id}`,
       ip,
-      Number(camp.ip_hourly_limit || 60),
+      Number(camp.ip_hourly_limit || (requireCode ? 60 : 10)),
       CAMPAIGN_ATTEMPT_WINDOW_MS,
       CAMPAIGN_ATTEMPT_WINDOW_MS
     );
@@ -631,6 +682,61 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
         429,
         { 'Retry-After': '300' }
       );
+    }
+
+    // Defense-in-depth burst caps for passwordless open campaigns (checked narrowest -> broadest):
+    //   1) Fixed cross-campaign per-IP hourly cap (never inflated by any single campaign's config)
+    //   2) Per-campaign hourly cap (prevents one noisy open box from starving other open boxes or burning bandwidth)
+    //   3) Global 10-minute cap across all open campaigns
+    if (!requireCode) {
+      const openIpTotalOk = await ctx.consumeAtomicQuota(
+        'open_ip_total',
+        ip,
+        OPEN_CAMPAIGN_IP_TOTAL_PER_HOUR,
+        CAMPAIGN_ATTEMPT_WINDOW_MS,
+        CAMPAIGN_ATTEMPT_WINDOW_MS
+      );
+      if (!openIpTotalOk) {
+        await ctx.releaseBodySlot(slot.slotId, slot.holderToken);
+        return jsonResponse(
+          { error: 'Hourly open-submission limit reached for this network.', code: 'CLASSROOM_RATE_LIMIT' },
+          429,
+          { 'Retry-After': '300' }
+        );
+      }
+
+      const perCampaignOpenCap = Math.min(100, Math.max(20, Number(camp.ip_hourly_limit || 10) * 2));
+      const campOpenOk = await ctx.consumeAtomicQuota(
+        `campaign_open_total:${camp.id}`,
+        'campaign',
+        perCampaignOpenCap,
+        CAMPAIGN_ATTEMPT_WINDOW_MS,
+        CAMPAIGN_ATTEMPT_WINDOW_MS
+      );
+      if (!campOpenOk) {
+        await ctx.releaseBodySlot(slot.slotId, slot.holderToken);
+        return jsonResponse(
+          { error: 'Hourly submission capacity reached for this open campaign; retry later.', code: 'RATE_LIMITED' },
+          429,
+          { 'Retry-After': '300' }
+        );
+      }
+
+      const openGlobalOk = await ctx.consumeAtomicQuota(
+        'submit_open_global',
+        'global',
+        OPEN_CAMPAIGN_GLOBAL_PER_10M,
+        OPEN_CAMPAIGN_GLOBAL_WINDOW_MS,
+        OPEN_CAMPAIGN_GLOBAL_WINDOW_MS
+      );
+      if (!openGlobalOk) {
+        await ctx.releaseBodySlot(slot.slotId, slot.holderToken);
+        return jsonResponse(
+          { error: 'Open submission gateway is temporarily busy; retry shortly.', code: 'RATE_LIMITED' },
+          429,
+          { 'Retry-After': '60' }
+        );
+      }
     }
 
     const overallCtrl = new AbortController();
@@ -751,7 +857,8 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
         p_now: now(),
         p_ttl_ms: LEASE_TTL_MS,
         p_format: validated.value.format,
-        p_expected_intake_code_hash: camp.intake_code_hash,
+        p_expected_intake_code_hash: requireCode ? camp.intake_code_hash : null,
+        p_expected_require_intake_code: requireCode,
       });
 
       const resvData = resv.data as {
@@ -1858,6 +1965,7 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
       slug?: string;
       title?: string;
       description?: string;
+      requireIntakeCode?: boolean;
       intakeCode?: string;
       dedupEnabled?: boolean;
       expiresAt?: number | null;
@@ -1883,8 +1991,10 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
     }
     const title = safeStr(input.title, 120);
     if (!title) return jsonResponse({ error: 'Campaign title is required.' }, 400);
+
+    const requireIntakeCode = input.requireIntakeCode !== false;
     const intakeCode = (input.intakeCode ?? '').trim();
-    if (isWeakIntakeCode(intakeCode)) {
+    if (requireIntakeCode && isWeakIntakeCode(intakeCode)) {
       return jsonResponse(
         { error: 'Intake code must be >= 8 non-trivial characters (avoid weak/repeated strings).', code: 'WEAK_INTAKE_CODE' },
         400
@@ -1902,7 +2012,9 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
       1024,
       Math.min(MAX_FILE_BYTES, Math.floor(Number(input.maxFileBytes) || 10 * 1024 * 1024))
     );
-    const ipHourlyLimit = Math.max(1, Math.min(1000, Math.floor(Number(input.ipHourlyLimit) || 60)));
+    const defaultIpHourly = requireIntakeCode ? 60 : 10;
+    const maxIpHourly = requireIntakeCode ? 1000 : OPEN_CAMPAIGN_MAX_IP_HOURLY;
+    const ipHourlyLimit = Math.max(1, Math.min(maxIpHourly, Math.floor(Number(input.ipHourlyLimit) || defaultIpHourly)));
     const quotaBytes = Math.max(maxFileBytes, Math.floor(Number(input.quotaBytes) || 100 * 1024 * 1024));
     const maxItems = Math.max(1, Math.min(500, Math.floor(Number(input.maxItems) || 30)));
     const defaultDocType = ALLOWED_DOC_TYPES.has(String(input.defaultDocType ?? 'general'))
@@ -1911,7 +2023,7 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
 
     const t = now();
     const id = `cmp_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    const codeHash = await hashPasscodeHardened(intakeCode, passcodePepper);
+    const codeHash = requireIntakeCode ? await hashPasscodeHardened(intakeCode, passcodePepper) : null;
 
     // Transactional write-fenced campaign create RPC (zero TOCTOU)
     const createRes = await supabase.rpc('findeck_create_campaign_guarded', {
@@ -1929,14 +2041,23 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
       p_allowed_formats: allowedFormats,
       p_default_doc_type: defaultDocType,
       p_now: t,
+      p_require_intake_code: requireIntakeCode,
     });
     const createData = createRes.data as { ok?: boolean; code?: string; campaign?: DbCampaignRow } | null;
 
     if (createRes.error || !createData?.ok || !createData.campaign) {
       const code = createData?.code ?? 'CREATE_FAILED';
       return jsonResponse(
-        { error: code === 'WRITES_FROZEN' ? 'Writes are temporarily paused.' : 'Failed to create campaign (slug may already exist).', code },
-        code === 'WRITES_FROZEN' ? 503 : 409
+        {
+          error:
+            code === 'WRITES_FROZEN'
+              ? 'Writes are temporarily paused.'
+              : code === 'INTAKE_CODE_REQUIRED'
+                ? 'Intake code is required when code protection is enabled.'
+                : 'Failed to create campaign (slug may already exist).',
+          code,
+        },
+        code === 'WRITES_FROZEN' ? 503 : code === 'INTAKE_CODE_REQUIRED' ? 400 : 409
       );
     }
     return jsonResponse({ campaign: toAdminCampaign(createData.campaign) }, 201);
@@ -1954,6 +2075,7 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
       description?: string;
       enabled?: boolean;
       dedupEnabled?: boolean;
+      requireIntakeCode?: boolean;
       intakeCode?: string;
       expiresAt?: number | null;
       maxFileBytes?: number;
@@ -1970,7 +2092,7 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
     }
 
     let nextCodeHash: string | null = null;
-    if (typeof patch.intakeCode === 'string' && patch.intakeCode.trim()) {
+    if (patch.requireIntakeCode !== false && typeof patch.intakeCode === 'string' && patch.intakeCode.trim()) {
       if (passcodePepper.length < MIN_PEPPER_LEN) {
         return jsonResponse({ error: 'FINDECK_PASSCODE_PEPPER (>= 16 chars) is required.' }, 500);
       }
@@ -2000,21 +2122,36 @@ export async function handleInboxRoutes(ctx: HandlerRequestContext): Promise<Res
           : null,
       p_ip_hourly_limit:
         typeof patch.ipHourlyLimit === 'number'
-          ? Math.max(1, Math.min(1000, Math.floor(patch.ipHourlyLimit)))
+          ? Math.max(
+              1,
+              Math.min(
+                patch.requireIntakeCode === false ? OPEN_CAMPAIGN_MAX_IP_HOURLY : 1000,
+                Math.floor(patch.ipHourlyLimit)
+              )
+            )
           : null,
       p_quota_bytes: typeof patch.quotaBytes === 'number' && patch.quotaBytes > 0 ? Math.floor(patch.quotaBytes) : null,
       p_max_items: typeof patch.maxItems === 'number' && patch.maxItems > 0 ? Math.min(500, Math.floor(patch.maxItems)) : null,
       p_allowed_formats: cleanedFormats && cleanedFormats.length > 0 ? cleanedFormats : null,
       p_default_doc_type: patch.defaultDocType && ALLOWED_DOC_TYPES.has(patch.defaultDocType) ? patch.defaultDocType : null,
       p_now: now(),
+      p_require_intake_code: typeof patch.requireIntakeCode === 'boolean' ? patch.requireIntakeCode : null,
     });
     const patchData = patchRes.data as { ok?: boolean; code?: string; campaign?: DbCampaignRow } | null;
 
     if (patchRes.error || !patchData?.ok || !patchData.campaign) {
       const code = patchData?.code ?? 'PATCH_FAILED';
       return jsonResponse(
-        { error: code === 'WRITES_FROZEN' ? 'Writes are temporarily paused.' : 'Campaign not found or update failed.', code },
-        code === 'WRITES_FROZEN' ? 503 : 404
+        {
+          error:
+            code === 'WRITES_FROZEN'
+              ? 'Writes are temporarily paused.'
+              : code === 'INTAKE_CODE_REQUIRED'
+                ? 'A strong intake code (>= 8 chars) is required when enabling code protection.'
+                : 'Campaign not found or update failed.',
+          code,
+        },
+        code === 'WRITES_FROZEN' ? 503 : code === 'INTAKE_CODE_REQUIRED' ? 400 : 404
       );
     }
     return jsonResponse({ campaign: toAdminCampaign(patchData.campaign) }, 200);

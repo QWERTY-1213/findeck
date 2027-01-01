@@ -1,0 +1,12 @@
+{
+  "appId": "io.github.qwerty1213.findeck",
+  "appName": "FinDeck",
+  "webDir": "../../dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#f7f3ea"
+  }
+}

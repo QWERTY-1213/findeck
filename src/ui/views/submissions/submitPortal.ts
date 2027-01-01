@@ -7,6 +7,81 @@ import type { LangMode } from '../../../data/types';
 import { el, formatBytes, localizeErrorMessage, pickLangText, pickUiText } from '../../dom';
 import type { SubmissionsPanelHost } from './types';
 
+function formatIsoDateShort(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function renderOpenCampaignsIntoHost(
+  ctx: SubmissionsPanelHost,
+  host: HTMLElement,
+  lang: LangMode
+): void {
+  host.textContent = '';
+  if (ctx.openCampaigns.length > 0) {
+    host.hidden = false;
+    const openBox = el('div', { className: 'submissions-open-box' });
+    openBox.appendChild(
+      el('div', {
+        className: 'field-label',
+        text: pickUiText(
+          lang,
+          '开放中的免口令投稿箱（点选即可直接传文件）',
+          'Open Passwordless Submission Boxes (Click to Submit Without Code)'
+        ),
+      })
+    );
+    const pillList = el('div', { className: 'submissions-open-list' });
+    const activeSlug = ctx.campaignSlug.trim().toLowerCase();
+    for (const camp of ctx.openCampaigns) {
+      const isSelected = activeSlug === camp.slug;
+      const btn = el('button', {
+        className: `btn btn-sm submissions-open-pill${isSelected ? ' btn-primary' : ''}`,
+        text: camp.title,
+        attrs: {
+          type: 'button',
+          'data-open-campaign-slug': camp.slug,
+          'aria-pressed': isSelected ? 'true' : 'false',
+        },
+      });
+      btn.addEventListener('click', () => {
+        ctx.selectOpenCampaign(camp);
+      });
+      pillList.appendChild(btn);
+    }
+    openBox.appendChild(pillList);
+    host.appendChild(openBox);
+  } else if (ctx.openCampaignsError) {
+    host.hidden = false;
+    const errRow = el('div', { className: 'submissions-inline-row' });
+    errRow.appendChild(
+      el('span', {
+        className: 'submissions-meta-line',
+        text: pickUiText(
+          lang,
+          `公开投稿箱列表加载失败（${ctx.openCampaignsError}），仍可手动输入标识。`,
+          `Could not load open boxes (${ctx.openCampaignsError}); you can still enter a slug manually.`
+        ),
+      })
+    );
+    const retryOpenBtn = el('button', {
+      className: 'btn btn-sm',
+      text: pickUiText(lang, '重试', 'Retry'),
+      attrs: { type: 'button' },
+    });
+    retryOpenBtn.addEventListener('click', () => {
+      void ctx.refreshOpenCampaigns(Boolean(ctx.campaignSlug.trim()));
+    });
+    errRow.appendChild(retryOpenBtn);
+    host.appendChild(errRow);
+  } else {
+    host.hidden = true;
+  }
+}
+
 export function renderSubmitPortal(ctx: SubmissionsPanelHost, container: HTMLElement, lang: LangMode): void {
     const seg = el('div', { className: 'segmented submissions-seg' });
     const uploadTabBtn = el('button', {
@@ -36,8 +111,24 @@ export function renderSubmitPortal(ctx: SubmissionsPanelHost, container: HTMLEle
       return;
     }
 
-    // Campaign loader row
-    const campRow = el('div', { className: 'submissions-grid-2' });
+    // Dedicated in-place host for open campaigns so async list updates never steal input focus
+    const openHost = el('div', { attrs: { 'data-open-campaigns-host': 'true' } });
+    ctx.openBoxHostEl = openHost;
+    renderOpenCampaignsIntoHost(ctx, openHost, lang);
+    container.appendChild(openHost);
+
+    const resolveMatchedCampaign = (rawSlug: string) => {
+      const norm = rawSlug.trim().toLowerCase();
+      if (!norm) return null;
+      if (ctx.loadedCampaign && ctx.loadedCampaign.slug === norm) return ctx.loadedCampaign;
+      return ctx.openCampaigns.find((c) => c.slug === norm) ?? null;
+    };
+
+    const initialMatched = resolveMatchedCampaign(ctx.campaignSlug);
+    const initialPasswordless = Boolean(initialMatched && initialMatched.requireIntakeCode === false);
+
+    // Campaign loader row (dynamically hides/shows Intake Code input & banner in-place without losing slug input focus)
+    const campRow = el('div', { className: initialPasswordless ? 'submissions-grid-1' : 'submissions-grid-2' });
     const slugGroup = el('div', { className: 'field-group' });
     slugGroup.appendChild(el('label', { className: 'field-label', text: pickUiText(lang, '投稿箱标识 (Slug)', 'Campaign Slug') }));
     const slugInline = el('div', { className: 'submissions-inline-row' });
@@ -45,15 +136,12 @@ export function renderSubmitPortal(ctx: SubmissionsPanelHost, container: HTMLEle
       className: 'field-input',
       attrs: { type: 'text', value: ctx.campaignSlug, placeholder: 'e.g. course-a7x3k9m2' },
     }) as HTMLInputElement;
-    slugInput.addEventListener('input', () => {
-      ctx.campaignSlug = slugInput.value;
-    });
     const loadCampBtn = el('button', {
       className: 'btn btn-sm',
-      text: pickUiText(lang, '加载活动', 'Load'),
+      text: ctx.loadingCampaign ? pickUiText(lang, '加载中...', 'Loading...') : pickUiText(lang, '加载活动', 'Load'),
       attrs: { type: 'button' },
-    });
-    loadCampBtn.disabled = ctx.busy;
+    }) as HTMLButtonElement;
+    loadCampBtn.disabled = ctx.busy || ctx.loadingCampaign;
     loadCampBtn.addEventListener('click', () => void ctx.loadPublicCampaign());
     slugInline.appendChild(slugInput);
     slugInline.appendChild(loadCampBtn);
@@ -61,32 +149,71 @@ export function renderSubmitPortal(ctx: SubmissionsPanelHost, container: HTMLEle
     campRow.appendChild(slugGroup);
 
     const codeGroup = el('div', { className: 'field-group' });
-    codeGroup.appendChild(el('label', { className: 'field-label', text: pickUiText(lang, '活动投稿码 (>= 8 位)', 'Intake Code (>= 8 chars)') }));
+    codeGroup.hidden = initialPasswordless;
+    const codeLabel = el('label', {
+      className: 'field-label',
+      text: initialMatched
+        ? pickUiText(lang, '活动投稿码 (>= 8 位)', 'Intake Code (>= 8 chars)')
+        : pickUiText(
+            lang,
+            '活动投稿码（免口令箱先点「加载活动」可免填）',
+            'Intake Code (click Load first to skip for open boxes)'
+          ),
+    });
     const codeInput = el('input', {
       className: 'field-input',
-      attrs: { type: 'password', value: ctx.intakeCode, placeholder: pickUiText(lang, '向老师或管理员获取投稿码', 'Enter campaign intake code') },
+      attrs: {
+        type: 'password',
+        value: ctx.intakeCode,
+        placeholder: pickUiText(lang, '向老师或管理员获取投稿码', 'Enter campaign intake code'),
+      },
     }) as HTMLInputElement;
-    codeInput.addEventListener('input', () => {
-      ctx.intakeCode = codeInput.value;
-    });
+    codeGroup.appendChild(codeLabel);
     codeGroup.appendChild(codeInput);
     campRow.appendChild(codeGroup);
     container.appendChild(campRow);
 
-    if (ctx.loadedCampaign) {
-      const info = el('div', { className: 'callout-note submissions-camp-banner' });
-      info.appendChild(el('strong', { text: ctx.loadedCampaign.title }));
-      if (ctx.loadedCampaign.description) {
-        info.appendChild(el('div', { text: ctx.loadedCampaign.description }));
+    const bannerHost = el('div', { className: 'callout-note submissions-camp-banner' });
+    const renderBannerContent = (camp: typeof initialMatched): void => {
+      bannerHost.textContent = '';
+      if (!camp) {
+        bannerHost.hidden = true;
+        return;
       }
-      info.appendChild(
-        el('div', {
-          className: 'submissions-meta-line',
-          text: `${pickUiText(lang, '单文件上限', 'Max size')}: ${formatBytes(ctx.loadedCampaign.maxFileBytes)} · ${pickUiText(lang, '允许格式', 'Formats')}: ${ctx.loadedCampaign.allowedFormats.join(', ')}`,
+      const isOpen = camp.requireIntakeCode === false;
+      bannerHost.hidden = false;
+      const headLine = el('div', { className: 'submissions-camp-header' });
+      headLine.appendChild(el('strong', { text: camp.title }));
+      headLine.appendChild(
+        el('span', {
+          className: `submissions-mode-badge ${isOpen ? 'submissions-mode-open' : 'submissions-mode-code'}`,
+          text: isOpen
+            ? pickUiText(lang, '免口令直传', 'Open · No Code')
+            : pickUiText(lang, '需投稿码', 'Code Required'),
         })
       );
-      container.appendChild(info);
-    }
+      bannerHost.appendChild(headLine);
+      if (camp.description) {
+        bannerHost.appendChild(el('div', { text: camp.description }));
+      }
+      const metaParts = [
+        `${pickUiText(lang, '单文件上限', 'Max size')}: ${formatBytes(camp.maxFileBytes)}`,
+        `${pickUiText(lang, '允许格式', 'Formats')}: ${camp.allowedFormats.join(', ')}`,
+      ];
+      if (camp.expiresAt) {
+        metaParts.push(
+          `${pickUiText(lang, '截止日期', 'Expires')}: ${formatIsoDateShort(camp.expiresAt)}`
+        );
+      }
+      bannerHost.appendChild(
+        el('div', {
+          className: 'submissions-meta-line',
+          text: metaParts.join(' · '),
+        })
+      );
+    };
+    renderBannerContent(initialMatched);
+    container.appendChild(bannerHost);
 
     // File input + zero-traffic client precheck
     const fileGroup = el('div', { className: 'field-group' });
@@ -233,8 +360,50 @@ export function renderSubmitPortal(ctx: SubmissionsPanelHost, container: HTMLEle
       className: 'btn btn-primary',
       text: ctx.busy ? pickUiText(lang, '正在加密投递...', 'Submitting...') : pickUiText(lang, '安全单向投递', 'Submit Quarantined File'),
       attrs: { type: 'button', 'data-action': 'submit-quarantine-file' },
+    }) as HTMLButtonElement;
+    const syncCampaignUiAndSubmitState = (): void => {
+      const curSlug = ctx.campaignSlug.trim().toLowerCase();
+      const curMatched = resolveMatchedCampaign(curSlug);
+      const isOpen = Boolean(curMatched && curMatched.requireIntakeCode === false);
+      const requiresCode = curMatched ? curMatched.requireIntakeCode !== false : true;
+
+      campRow.className = isOpen ? 'submissions-grid-1' : 'submissions-grid-2';
+      codeGroup.hidden = isOpen;
+      codeLabel.textContent = curMatched
+        ? pickUiText(lang, '活动投稿码 (>= 8 位)', 'Intake Code (>= 8 chars)')
+        : pickUiText(
+            lang,
+            '活动投稿码（免口令箱先点「加载活动」可免填）',
+            'Intake Code (click Load first to skip for open boxes)'
+          );
+      renderBannerContent(curMatched);
+
+      loadCampBtn.disabled = ctx.busy || ctx.loadingCampaign;
+      submitBtn.disabled =
+        ctx.busy ||
+        ctx.loadingCampaign ||
+        !ctx.draftFile ||
+        !curSlug ||
+        (requiresCode && ctx.intakeCode.trim().length < 8);
+    };
+    slugInput.addEventListener('input', () => {
+      const wasLoading = ctx.loadingCampaign;
+      ctx.invalidatePublicCampaignLoad();
+      if (wasLoading) {
+        loadCampBtn.textContent = pickUiText(lang, '加载活动', 'Load');
+      }
+      ctx.campaignSlug = slugInput.value;
+      const norm = slugInput.value.trim().toLowerCase();
+      if (ctx.loadedCampaign && ctx.loadedCampaign.slug !== norm) {
+        ctx.loadedCampaign = ctx.openCampaigns.find((c) => c.slug === norm) ?? null;
+      }
+      syncCampaignUiAndSubmitState();
     });
-    submitBtn.disabled = ctx.busy || !ctx.draftFile || !ctx.campaignSlug.trim() || ctx.intakeCode.trim().length < 8;
+    codeInput.addEventListener('input', () => {
+      ctx.intakeCode = codeInput.value;
+      syncCampaignUiAndSubmitState();
+    });
+    syncCampaignUiAndSubmitState();
     submitBtn.addEventListener('click', () => void ctx.handleSubmit());
     submitActions.appendChild(submitBtn);
     container.appendChild(submitActions);
@@ -279,11 +448,12 @@ export function renderSubmitPortal(ctx: SubmissionsPanelHost, container: HTMLEle
 
 export async function handleSubmit(ctx: SubmissionsPanelHost): Promise<void> {
     if (!ctx.draftFile) return;
+    const submittedSlug = ctx.campaignSlug.trim().toLowerCase();
     ctx.busy = true;
     ctx.notice = null;
     ctx.render();
     try {
-      const targetSlug = ctx.campaignSlug.trim().toLowerCase();
+      const targetSlug = submittedSlug;
       const keys = rotateKeysOnFileChange(
         ctx.keyBundle,
         ctx.draftFile.fileName,
@@ -298,9 +468,13 @@ export async function handleSubmit(ctx: SubmissionsPanelHost): Promise<void> {
         submitterNote: ctx.submitterNote,
       });
       const repo = ctx.store.getSubmissionsRepo();
+      const activeCamp =
+        ctx.loadedCampaign && ctx.loadedCampaign.slug === targetSlug
+          ? ctx.loadedCampaign
+          : ctx.openCampaigns.find((c) => c.slug === targetSlug) ?? null;
       const res = await repo.submitMaterial({
         campaignSlug: targetSlug,
-        intakeCode: ctx.intakeCode.trim(),
+        intakeCode: activeCamp && activeCamp.requireIntakeCode === false ? undefined : ctx.intakeCode.trim(),
         receiptToken: keys.receiptToken,
         idempotencyKey: keys.idempotencyKey,
         contentSha256: ctx.draftFile.sha256,
@@ -322,12 +496,12 @@ export async function handleSubmit(ctx: SubmissionsPanelHost): Promise<void> {
       ctx.lookupSubId = res.submissionId;
       ctx.lookupToken = keys.receiptToken;
       ctx.lookupIdemKey = keys.idempotencyKey;
-      ctx.lookupSlug = ctx.campaignSlug.trim().toLowerCase();
+      ctx.lookupSlug = targetSlug;
 
       if (ctx.rememberOnPersonalDevice) {
         ctx.saveReceiptOptIn({
           submissionId: res.submissionId,
-          campaignSlug: ctx.campaignSlug.trim().toLowerCase(),
+          campaignSlug: targetSlug,
           receiptToken: keys.receiptToken,
           idempotencyKey: keys.idempotencyKey,
           fileName: res.fileName,
@@ -344,6 +518,20 @@ export async function handleSubmit(ctx: SubmissionsPanelHost): Promise<void> {
           : pickUiText(ctx.store.getLang(), '已安全投递至隔离审核区，等待站长核验。', 'Submitted to quarantine review inbox.'),
       };
     } catch (err) {
+      let errCode = '';
+      if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: string }).code === 'string') {
+        errCode = (err as { code: string }).code.toUpperCase();
+      } else if (err instanceof Error) {
+        const m = /^([A-Z0-9_]+)(?::|$)/.exec(err.message.trim());
+        if (m) errCode = m[1];
+      }
+      if (errCode === 'MISSING_INTAKE_CODE' || errCode === 'INTAKE_CODE_ROTATED') {
+        ctx.invalidatePublicCampaignLoad();
+        if (ctx.loadedCampaign?.slug === submittedSlug) {
+          ctx.loadedCampaign = null;
+        }
+        ctx.openCampaigns = ctx.openCampaigns.filter((c) => c.slug !== submittedSlug);
+      }
       ctx.notice = { kind: 'error', text: ctx.formatError(err) };
     } finally {
       ctx.busy = false;

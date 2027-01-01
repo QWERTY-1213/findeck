@@ -113,6 +113,10 @@ export function toZeroCopyBlobPart(bytes: Uint8Array): BlobPart {
   return copy.buffer;
 }
 
+interface FinDeckAndroidBridgeLike {
+  saveBase64File?: (base64: string, mimeType: string, fileName: string) => boolean;
+}
+
 export function triggerBlobPartsDownload(
   parts: readonly BlobPart[],
   mimeType: string,
@@ -120,6 +124,55 @@ export function triggerBlobPartsDownload(
   revokeDelayMs = 15_000
 ): void {
   const blob = new Blob(parts as BlobPart[], { type: mimeType });
+
+  // Inside Capacitor Android WebView, standard `<a download href="blob:...">` is ignored;
+  // route through our zero-permission MediaStore.Downloads bridge when present.
+  const androidBridge =
+    typeof window !== 'undefined'
+      ? ((window as unknown as { FinDeckAndroidBridge?: FinDeckAndroidBridgeLike })
+          .FinDeckAndroidBridge ?? null)
+      : null;
+  if (androidBridge && typeof androidBridge.saveBase64File === 'function' && typeof FileReader !== 'undefined') {
+    const notifyExportError = (reason: string) => {
+      try {
+        if (typeof window.alert === 'function') {
+          window.alert(reason);
+        }
+      } catch {
+        // ignore restricted WebView alert error
+      }
+    };
+    const MAX_NATIVE_EXPORT_BYTES = 20 * 1024 * 1024;
+    if (blob.size > MAX_NATIVE_EXPORT_BYTES) {
+      notifyExportError(`Export failed: ${fileName} exceeds the 20 MB Android export limit.`);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => {
+      notifyExportError(`Export failed: could not encode ${fileName} for saving.`);
+    };
+    reader.onloadend = () => {
+      if (reader.error) return;
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      const base64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : '';
+      if (!base64) {
+        notifyExportError(`Export failed: ${fileName} was empty.`);
+        return;
+      }
+      try {
+        const saved = androidBridge.saveBase64File?.(base64, mimeType, fileName);
+        if (saved === false) {
+          notifyExportError(`Export failed: could not write ${fileName} to device storage.`);
+        }
+      } catch {
+        notifyExportError(`Export failed: Android storage bridge rejected ${fileName}.`);
+      }
+    };
+    reader.readAsDataURL(blob);
+    return;
+  }
+
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

@@ -57,21 +57,33 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
       attrs: { type: 'button', 'data-action': 'copy-course-prompt' },
     });
     copyPromptBtn.addEventListener('click', async () => {
-      const res = await copyCoursePackPromptToClipboard(lang);
-      ctx.statusNotice = {
-        kind: res.ok ? 'info' : 'error',
-        text: res.ok
-          ? pickLangText(
-              lang,
-              '已复制「网页原始笔记 → FinDeck 结构化课程包」AI 提示词！把网页复制的笔记贴进去发给任意 AI，拿到 JSON 后直接点下方「粘贴课程包 JSON」即可导入。',
-              'Copied the AI Course Pack prompt! Paste your notes into any AI, then paste the returned JSON below.'
-            )
-          : pickLangText(
-              lang,
-              '当前浏览器限制剪贴板写入，请参考 docs/COURSE-PACK-PROMPT-TEMPLATE.md 或下载示范课程包。',
-              'Clipboard write blocked by browser; download the sample course pack or check docs.'
-            ),
-      };
+      try {
+        const res = await copyCoursePackPromptToClipboard(lang);
+        ctx.statusNotice = {
+          kind: res.ok ? 'info' : 'error',
+          text: res.ok
+            ? pickLangText(
+                lang,
+                '已复制「网页原始笔记 → FinDeck 结构化课程包」AI 提示词！把网页复制的笔记贴进去发给任意 AI，拿到 JSON 后直接点下方「粘贴课程包 JSON」即可导入。',
+                'Copied the AI Course Pack prompt! Paste your notes into any AI, then paste the returned JSON below.'
+              )
+            : pickLangText(
+                lang,
+                '当前浏览器限制剪贴板写入，请参考 docs/COURSE-PACK-PROMPT-TEMPLATE.md 或下载示范课程包。',
+                'Clipboard write blocked by browser; download the sample course pack or check docs.'
+              ),
+        };
+      } catch (err) {
+        ctx.statusNotice = {
+          kind: 'error',
+          text: localizeErrorMessage(
+            lang,
+            err,
+            '加载提示词模板模块失败，请重试或刷新页面。',
+            'Failed to load prompt template module. Please retry or refresh.'
+          ),
+        };
+      }
       ctx.rerender();
     });
     topActions.appendChild(copyPromptBtn);
@@ -82,7 +94,18 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
       attrs: { type: 'button', 'data-action': 'download-sample-course-pack' },
     });
     dlCourseSampleBtn.addEventListener('click', () => {
-      void downloadSampleCoursePackFile();
+      void downloadSampleCoursePackFile().catch((err) => {
+        ctx.statusNotice = {
+          kind: 'error',
+          text: localizeErrorMessage(
+            lang,
+            err,
+            '加载示范课程包模块失败，请重试或刷新页面。',
+            'Failed to load sample course pack module. Please retry or refresh.'
+          ),
+        };
+        ctx.rerender();
+      });
     });
     topActions.appendChild(dlCourseSampleBtn);
 
@@ -91,7 +114,20 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
       text: pickLangText(lang, '示范规章包', 'Sample Policy'),
       attrs: { type: 'button' },
     });
-    dlSampleBtn.addEventListener('click', () => { void downloadSamplePackFile(lang); });
+    dlSampleBtn.addEventListener('click', () => {
+      void downloadSamplePackFile(lang).catch((err) => {
+        ctx.statusNotice = {
+          kind: 'error',
+          text: localizeErrorMessage(
+            lang,
+            err,
+            '加载示范规章包模块失败，请重试或刷新页面。',
+            'Failed to load sample policy pack module. Please retry or refresh.'
+          ),
+        };
+        ctx.rerender();
+      });
+    });
     topActions.appendChild(dlSampleBtn);
     topRow.appendChild(topActions);
     card.appendChild(topRow);
@@ -472,21 +508,33 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
         attrs: { type: 'button', 'data-action': 'copy-prompt-with-source' },
       });
       copyWithSrcBtn.addEventListener('click', async () => {
-        const res = await copyCoursePackPromptToClipboard(lang, d.parsed.rawText);
-        ctx.statusNotice = {
-          kind: res.ok ? 'info' : 'error',
-          text: res.ok
-            ? pickLangText(
-                lang,
-                '已把「AI 转课提示词 + 当前文档原文」一起复制到剪贴板！直接 Ctrl+V 发给任意 AI，把返回的 JSON 贴进上方「粘贴课程包 JSON」即可变身完整交互课程。',
-                'Copied AI prompt + document text! Paste to any AI, then paste the resulting JSON into the Paste JSON box above.'
-              )
-            : pickLangText(
-                lang,
-                '当前浏览器限制剪贴板写入，请手动复制提示词。',
-                'Clipboard blocked by browser.'
-              ),
-        };
+        try {
+          const res = await copyCoursePackPromptToClipboard(lang, d.parsed.rawText);
+          ctx.statusNotice = {
+            kind: res.ok ? 'info' : 'error',
+            text: res.ok
+              ? pickLangText(
+                  lang,
+                  '已把「AI 转课提示词 + 当前文档原文」一起复制到剪贴板！直接 Ctrl+V 发给任意 AI，把返回的 JSON 贴进上方「粘贴课程包 JSON」即可变身完整交互课程。',
+                  'Copied AI prompt + document text! Paste to any AI, then paste the resulting JSON into the Paste JSON box above.'
+                )
+              : pickLangText(
+                  lang,
+                  '当前浏览器限制剪贴板写入，请手动复制提示词。',
+                  'Clipboard blocked by browser.'
+                ),
+          };
+        } catch (err) {
+          ctx.statusNotice = {
+            kind: 'error',
+            text: localizeErrorMessage(
+              lang,
+              err,
+              '加载提示词模板模块失败，请重试或刷新页面。',
+              'Failed to load prompt template module. Please retry or refresh.'
+            ),
+          };
+        }
         ctx.rerender();
       });
       guardActs.appendChild(copyWithSrcBtn);
@@ -621,21 +669,36 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
     }
     dtSelect.addEventListener('change', async () => {
       const nextType = dtSelect.value as DocumentType;
-      d.docType = nextType;
       if (nextType === 'policy' && !d.analysis.policy) {
-        const { extractPolicyAnalysis } = await import('../../../core/documentPack');
-        d.analysis = {
-          ...d.analysis,
-          docType: 'policy',
-          policy: extractPolicyAnalysis({
-            title: d.title,
-            text: d.parsed.rawText,
-            frontmatter: d.frontmatter,
-            outline: d.analysis.outline,
-            lang,
-          }),
-        };
+        try {
+          const { extractPolicyAnalysis } = await import('../../../core/documentPack');
+          if (ctx.draft !== d) return;
+          d.docType = nextType;
+          d.analysis = {
+            ...d.analysis,
+            docType: 'policy',
+            policy: extractPolicyAnalysis({
+              title: d.title,
+              text: d.parsed.rawText,
+              frontmatter: d.frontmatter,
+              outline: d.analysis.outline,
+              lang,
+            }),
+          };
+        } catch (err) {
+          if (ctx.draft !== d) return;
+          ctx.statusNotice = {
+            kind: 'error',
+            text: localizeErrorMessage(
+              lang,
+              err,
+              '加载规章解析模块失败，请重试或刷新页面。',
+              'Failed to load policy analysis module. Please retry or refresh.'
+            ),
+          };
+        }
       } else {
+        d.docType = nextType;
         d.analysis = { ...d.analysis, docType: nextType };
       }
       ctx.rerender();
@@ -670,29 +733,49 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
     }
     secSelect.addEventListener('change', async () => {
       const nextSec = secSelect.value as CatalogSectionId;
-      d.catalogSection = nextSec;
       // Reconcile docType automatically for raw uploads when user switches university section
       if (!d.isAgentPack) {
         const recommendedType = getDefaultDocTypeForSection(nextSec);
         if (d.docType !== recommendedType) {
-          d.docType = recommendedType;
           if (recommendedType === 'policy' && !d.analysis.policy) {
-            const { extractPolicyAnalysis } = await import('../../../core/documentPack');
-            d.analysis = {
-              ...d.analysis,
-              docType: 'policy',
-              policy: extractPolicyAnalysis({
-                title: d.title,
-                text: d.parsed.rawText,
-                frontmatter: d.frontmatter,
-                outline: d.analysis.outline,
-                lang,
-              }),
-            };
+            try {
+              const { extractPolicyAnalysis } = await import('../../../core/documentPack');
+              if (ctx.draft !== d) return;
+              d.catalogSection = nextSec;
+              d.docType = recommendedType;
+              d.analysis = {
+                ...d.analysis,
+                docType: 'policy',
+                policy: extractPolicyAnalysis({
+                  title: d.title,
+                  text: d.parsed.rawText,
+                  frontmatter: d.frontmatter,
+                  outline: d.analysis.outline,
+                  lang,
+                }),
+              };
+            } catch (err) {
+              if (ctx.draft !== d) return;
+              ctx.statusNotice = {
+                kind: 'error',
+                text: localizeErrorMessage(
+                  lang,
+                  err,
+                  '加载规章解析模块失败，请重试或刷新页面。',
+                  'Failed to load policy analysis module. Please retry or refresh.'
+                ),
+              };
+            }
           } else {
+            d.catalogSection = nextSec;
+            d.docType = recommendedType;
             d.analysis = { ...d.analysis, docType: recommendedType };
           }
+        } else {
+          d.catalogSection = nextSec;
         }
+      } else {
+        d.catalogSection = nextSec;
       }
       ctx.rerender();
     });

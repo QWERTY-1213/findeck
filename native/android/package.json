@@ -1,0 +1,17 @@
+{
+  "name": "findeck-android-shell",
+  "version": "3.2.0",
+  "private": true,
+  "description": "Capacitor Android packaging workspace for FinDeck (kept isolated so root web build stays zero-dependency)",
+  "scripts": {
+    "prepare:android": "node scripts/prepare-android.mjs",
+    "sync": "npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.6.11",
+    "@capacitor/core": "7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.6.11"
+  }
+}

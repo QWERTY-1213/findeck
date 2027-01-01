@@ -66,7 +66,7 @@ export async function computeBytesSha256Hex(bytes: Uint8Array): Promise<string> 
 }
 
 interface StoredLocalCampaign extends IntakeCampaignAdmin {
-  intakeCodeHash: string;
+  intakeCodeHash: string | null;
 }
 
 interface StoredLocalSubmission extends SubmissionRecordAdmin {
@@ -102,6 +102,7 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
       slug: c.slug,
       title: c.title,
       description: c.description,
+      requireIntakeCode: c.requireIntakeCode !== false,
       maxFileBytes: c.maxFileBytes,
       allowedFormats: [...c.allowedFormats],
       defaultDocType: c.defaultDocType,
@@ -112,7 +113,11 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
 
   private toAdminCamp(c: StoredLocalCampaign): IntakeCampaignAdmin {
     const { intakeCodeHash: _h, ...rest } = c;
-    return { ...rest, allowedFormats: [...rest.allowedFormats] };
+    return {
+      ...rest,
+      requireIntakeCode: c.requireIntakeCode !== false,
+      allowedFormats: [...rest.allowedFormats],
+    };
   }
 
   private toAdminSub(s: StoredLocalSubmission): SubmissionRecordAdmin {
@@ -126,6 +131,15 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
       if (c.slug === target) return c;
     }
     return null;
+  }
+
+  async listOpenCampaigns(): Promise<IntakeCampaignPublic[]> {
+    const now = Date.now();
+    return Array.from(this.campaigns.values())
+      .filter((c) => c.enabled && c.requireIntakeCode === false && (c.expiresAt === null || c.expiresAt > now))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 20)
+      .map((c) => this.toPublicCamp(c));
   }
 
   async getPublicCampaign(slug: string): Promise<IntakeCampaignPublic | null> {
@@ -147,9 +161,15 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
     if (!HEX64_RE.test(token) || !UUID_RE.test(idem) || !HEX64_RE.test(sha)) {
       throw new Error('INVALID_SUBMISSION_HEADERS');
     }
-    const codeHash = await hashLocalSecret(`code:${camp.id}`, input.intakeCode);
-    if (codeHash !== camp.intakeCodeHash) {
-      throw new Error('INVALID_INTAKE_CODE');
+    if (camp.requireIntakeCode !== false) {
+      const code = (input.intakeCode ?? '').trim();
+      if (!code) {
+        throw new Error('MISSING_INTAKE_CODE');
+      }
+      const codeHash = await hashLocalSecret(`code:${camp.id}`, code);
+      if (!camp.intakeCodeHash || codeHash !== camp.intakeCodeHash) {
+        throw new Error('INVALID_INTAKE_CODE');
+      }
     }
 
     const receiptHash = await hashLocalSecret('receipt', token);
@@ -359,7 +379,9 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
     if (this.findCampaignBySlug(slug)) {
       throw new Error('SLUG_ALREADY_EXISTS');
     }
-    if (isWeakIntakeCode(input.intakeCode)) {
+    const requireIntakeCode = input.requireIntakeCode !== false;
+    const rawCode = (input.intakeCode ?? '').trim();
+    if (requireIntakeCode && isWeakIntakeCode(rawCode)) {
       throw new Error('WEAK_INTAKE_CODE');
     }
     const now = Date.now();
@@ -369,12 +391,16 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
       slug,
       title: input.title.trim().slice(0, 120) || slug,
       description: (input.description ?? '').trim().slice(0, 400),
-      intakeCodeHash: await hashLocalSecret(`code:${id}`, input.intakeCode),
+      requireIntakeCode,
+      intakeCodeHash: requireIntakeCode ? await hashLocalSecret(`code:${id}`, rawCode) : null,
       enabled: true,
       dedupEnabled: input.dedupEnabled !== false,
       expiresAt: input.expiresAt ?? null,
       maxFileBytes: Math.min(15 * 1024 * 1024, Math.max(1024, input.maxFileBytes ?? 10 * 1024 * 1024)),
-      ipHourlyLimit: input.ipHourlyLimit ?? 60,
+      ipHourlyLimit: Math.max(
+        1,
+        Math.min(requireIntakeCode ? 1000 : 60, Math.floor(input.ipHourlyLimit ?? (requireIntakeCode ? 60 : 10)))
+      ),
       quotaBytes: input.quotaBytes ?? 100 * 1024 * 1024,
       usedBytes: 0,
       maxItems: input.maxItems ?? 30,
@@ -389,22 +415,49 @@ export class LocalIndexedDBSubmissionsAdapter implements SubmissionsRepository {
   }
 
   async updateCampaign(id: string, patch: UpdateCampaignPatch): Promise<IntakeCampaignAdmin> {
+    // Pre-hash asynchronously BEFORE reading & mutating `camp` so the Map read-validate-write section is 100% synchronous (zero async interleaving!)
+    const trimmedPatchCode = typeof patch.intakeCode === 'string' ? patch.intakeCode.trim() : '';
+    let preHashedCode: string | null = null;
+    if (trimmedPatchCode && patch.requireIntakeCode !== false) {
+      if (isWeakIntakeCode(trimmedPatchCode)) throw new Error('WEAK_INTAKE_CODE');
+      preHashedCode = await hashLocalSecret(`code:${id}`, trimmedPatchCode);
+    }
+
     const camp = this.campaigns.get(id);
     if (!camp) throw new Error('CAMPAIGN_NOT_FOUND');
+
+    const curRequire = camp.requireIntakeCode !== false;
+    const nextRequire = patch.requireIntakeCode !== undefined ? patch.requireIntakeCode : curRequire;
+    let nextCodeHash: string | null = null;
+    if (nextRequire) {
+      if (preHashedCode) {
+        nextCodeHash = preHashedCode;
+      } else if (camp.intakeCodeHash) {
+        nextCodeHash = camp.intakeCodeHash;
+      } else {
+        throw new Error('INTAKE_CODE_REQUIRED');
+      }
+    }
+
     if (patch.title !== undefined && patch.title.trim()) camp.title = patch.title.trim().slice(0, 120);
     if (patch.description !== undefined) camp.description = patch.description.trim().slice(0, 400);
     if (patch.enabled !== undefined) camp.enabled = patch.enabled;
     if (patch.dedupEnabled !== undefined) camp.dedupEnabled = patch.dedupEnabled;
     if (patch.expiresAt !== undefined) camp.expiresAt = patch.expiresAt;
     if (patch.maxFileBytes !== undefined) camp.maxFileBytes = patch.maxFileBytes;
+    if (patch.ipHourlyLimit !== undefined) {
+      camp.ipHourlyLimit = Math.max(1, Math.min(nextRequire ? 1000 : 60, Math.floor(patch.ipHourlyLimit)));
+    } else if (curRequire && !nextRequire) {
+      camp.ipHourlyLimit = Math.min(camp.ipHourlyLimit, 10);
+    } else if (!nextRequire) {
+      camp.ipHourlyLimit = Math.min(camp.ipHourlyLimit, 60);
+    }
     if (patch.quotaBytes !== undefined) camp.quotaBytes = patch.quotaBytes;
     if (patch.maxItems !== undefined) camp.maxItems = patch.maxItems;
     if (patch.allowedFormats?.length) camp.allowedFormats = [...patch.allowedFormats];
     if (patch.defaultDocType) camp.defaultDocType = patch.defaultDocType;
-    if (patch.intakeCode?.trim()) {
-      if (isWeakIntakeCode(patch.intakeCode)) throw new Error('WEAK_INTAKE_CODE');
-      camp.intakeCodeHash = await hashLocalSecret(`code:${camp.id}`, patch.intakeCode);
-    }
+    camp.requireIntakeCode = nextRequire;
+    camp.intakeCodeHash = nextCodeHash;
     camp.updatedAt = Date.now();
     return this.toAdminCamp(camp);
   }
@@ -696,6 +749,28 @@ export class SupabaseSubmissionsAdapter implements SubmissionsRepository {
     throw err;
   }
 
+  private normalizeCampaign<T extends IntakeCampaignPublic>(c: T): T {
+    return {
+      ...c,
+      requireIntakeCode: c.requireIntakeCode !== false,
+    };
+  }
+
+  async listOpenCampaigns(): Promise<IntakeCampaignPublic[]> {
+    const res = await this.request(`${this.baseEndpoint}/campaigns`, {
+      method: 'GET',
+      headers: this.headers(),
+    });
+    if (res.status === 404) return [];
+    if (!res.ok) await this.throwResponseError(res);
+    const data = (await res.json()) as { campaigns?: IntakeCampaignPublic[] };
+    return Array.isArray(data.campaigns)
+      ? data.campaigns
+          .map((c) => this.normalizeCampaign(c))
+          .filter((c) => c.requireIntakeCode === false)
+      : [];
+  }
+
   async getPublicCampaign(slug: string): Promise<IntakeCampaignPublic | null> {
     const res = await this.request(`${this.baseEndpoint}/campaigns/${encodeURIComponent(slug.toLowerCase())}`, {
       method: 'GET',
@@ -703,8 +778,8 @@ export class SupabaseSubmissionsAdapter implements SubmissionsRepository {
     });
     if (res.status === 404) return null;
     if (!res.ok) await this.throwResponseError(res);
-    const data = (await res.json()) as { campaign: IntakeCampaignPublic };
-    return data.campaign;
+    const data = (await res.json()) as { campaign?: IntakeCampaignPublic | null };
+    return data.campaign ? this.normalizeCampaign(data.campaign) : null;
   }
 
   async submitMaterial(input: SubmissionUploadInput): Promise<SubmissionReceiptResponse> {
@@ -729,11 +804,14 @@ export class SupabaseSubmissionsAdapter implements SubmissionsRepository {
     );
 
     const extra: Record<string, string> = {
-      'x-intake-code': input.intakeCode.trim(),
       'x-receipt-token': input.receiptToken.trim().toLowerCase(),
       'x-idempotency-key': input.idempotencyKey.trim().toLowerCase(),
       'x-content-sha256': input.contentSha256.trim().toLowerCase(),
     };
+    const trimmedCode = (input.intakeCode ?? '').trim();
+    if (trimmedCode) {
+      extra['x-intake-code'] = trimmedCode;
+    }
     if (input.turnstileToken?.trim()) {
       extra['x-turnstile-token'] = input.turnstileToken.trim();
     }
@@ -814,7 +892,7 @@ export class SupabaseSubmissionsAdapter implements SubmissionsRepository {
     });
     if (!res.ok) await this.throwResponseError(res);
     const data = (await res.json()) as { campaigns: IntakeCampaignAdmin[] };
-    return data.campaigns ?? [];
+    return (data.campaigns ?? []).map((c) => this.normalizeCampaign(c));
   }
 
   async createCampaign(input: CreateCampaignInput, adminToken?: string): Promise<IntakeCampaignAdmin> {
@@ -828,7 +906,7 @@ export class SupabaseSubmissionsAdapter implements SubmissionsRepository {
     });
     if (!res.ok) await this.throwResponseError(res);
     const data = (await res.json()) as { campaign: IntakeCampaignAdmin };
-    return data.campaign;
+    return this.normalizeCampaign(data.campaign);
   }
 
   async updateCampaign(
@@ -846,7 +924,7 @@ export class SupabaseSubmissionsAdapter implements SubmissionsRepository {
     });
     if (!res.ok) await this.throwResponseError(res);
     const data = (await res.json()) as { campaign: IntakeCampaignAdmin };
-    return data.campaign;
+    return this.normalizeCampaign(data.campaign);
   }
 
   async deleteCampaign(id: string, adminToken?: string): Promise<void> {

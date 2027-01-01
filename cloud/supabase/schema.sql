@@ -1174,7 +1174,8 @@ create table if not exists public.findeck_intake_campaigns (
   workspace_id uuid,
   title text not null,
   description text not null default '',
-  intake_code_hash text not null,
+  intake_code_hash text,
+  require_intake_code boolean not null default true,
   enabled boolean not null default true,
   dedup_enabled boolean not null default true,
   expires_at bigint,
@@ -1187,8 +1188,34 @@ create table if not exists public.findeck_intake_campaigns (
   allowed_formats text[] not null default array['md','pdf','docx','pptx','doc','ppt','html','txt','json'],
   default_doc_type text not null default 'general' check (default_doc_type in ('course', 'policy', 'general')),
   created_at bigint not null,
-  updated_at bigint not null
+  updated_at bigint not null,
+  constraint chk_campaigns_intake_code_consistency check (
+    not require_intake_code or (intake_code_hash is not null and length(trim(intake_code_hash)) > 0)
+  )
 );
+
+-- Idempotent upgrade path for existing deployments adopting passwordless open campaigns
+alter table public.findeck_intake_campaigns
+  add column if not exists require_intake_code boolean not null default true;
+alter table public.findeck_intake_campaigns
+  alter column intake_code_hash drop not null;
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conrelid = 'public.findeck_intake_campaigns'::regclass
+      and conname = 'chk_campaigns_intake_code_consistency'
+  ) then
+    alter table public.findeck_intake_campaigns
+      add constraint chk_campaigns_intake_code_consistency check (
+        not require_intake_code or (intake_code_hash is not null and length(trim(intake_code_hash)) > 0)
+      );
+  end if;
+end $$;
+create index if not exists idx_campaigns_open_public
+  on public.findeck_intake_campaigns (created_at desc)
+  where enabled = true and require_intake_code = false;
 
 -- Link upload_staging_leases.campaign_id -> findeck_intake_campaigns(id) with ON DELETE RESTRICT
 do $$
@@ -1658,8 +1685,9 @@ begin
 end;
 $$;
 
--- Drop legacy 11-argument overload cleanly before defining 13-argument policy-bound version
+-- Drop legacy 11-argument and 13-argument overloads cleanly before defining 14-argument policy-bound version
 drop function if exists public.findeck_reserve_submission_lease(text, text, text, text, text, text, integer, integer, bigint, bigint, bigint);
+drop function if exists public.findeck_reserve_submission_lease(text, text, text, text, text, text, integer, integer, bigint, bigint, bigint, text, text);
 
 -- Reserve dual-ledger + early idempotency lease for POST /campaigns/:slug/submissions (0 -> 1 -> 2 -> 3 -> 6)
 create or replace function public.findeck_reserve_submission_lease(
@@ -1675,7 +1703,8 @@ create or replace function public.findeck_reserve_submission_lease(
   p_now bigint,
   p_ttl_ms bigint default 300000,
   p_format text default null,
-  p_expected_intake_code_hash text default null
+  p_expected_intake_code_hash text default null,
+  p_expected_require_intake_code boolean default null
 ) returns jsonb
 language plpgsql
 security definer
@@ -1743,8 +1772,16 @@ begin
     return jsonb_build_object('ok', false, 'code', 'CAMPAIGN_CLOSED');
   end if;
 
-  -- Atomically revalidate campaign policy & intake-code version under Rank 2 lock
-  if p_expected_intake_code_hash is not null and v_camp.intake_code_hash <> p_expected_intake_code_hash then
+  -- Atomically revalidate campaign policy & intake-code mode/version under Rank 2 lock
+  if p_expected_require_intake_code is not null
+     and v_camp.require_intake_code is distinct from p_expected_require_intake_code then
+    return jsonb_build_object('ok', false, 'code', 'INTAKE_CODE_ROTATED');
+  end if;
+  if v_camp.require_intake_code
+     and (
+       (p_expected_require_intake_code is not null and p_expected_intake_code_hash is null)
+       or (p_expected_intake_code_hash is not null and v_camp.intake_code_hash is distinct from p_expected_intake_code_hash)
+     ) then
     return jsonb_build_object('ok', false, 'code', 'INTAKE_CODE_ROTATED');
   end if;
   if p_size_bytes > v_camp.max_file_bytes then
@@ -3234,6 +3271,8 @@ end;
 $$;
 
 -- Transactional write-fenced campaign CRUD RPCs (Rank 0 -> Rank 2; zero TOCTOU bypass of write_mode)
+drop function if exists public.findeck_create_campaign_guarded(text, text, text, text, text, boolean, bigint, integer, integer, bigint, integer, text[], text, bigint);
+
 create or replace function public.findeck_create_campaign_guarded(
   p_id text,
   p_slug text,
@@ -3248,7 +3287,8 @@ create or replace function public.findeck_create_campaign_guarded(
   p_max_items integer,
   p_allowed_formats text[],
   p_default_doc_type text,
-  p_now bigint
+  p_now bigint,
+  p_require_intake_code boolean default true
 ) returns jsonb
 language plpgsql
 security definer
@@ -3256,6 +3296,8 @@ set search_path = public
 as $$
 declare
   v_mode text;
+  v_require_code boolean;
+  v_code_hash text;
   v_row public.findeck_intake_campaigns%rowtype;
 begin
   select text_val into v_mode from public.system_flags where key = 'write_mode' for share;
@@ -3263,14 +3305,25 @@ begin
     return jsonb_build_object('ok', false, 'code', 'WRITES_FROZEN', 'writeMode', v_mode);
   end if;
 
+  v_require_code := coalesce(p_require_intake_code, true);
+  v_code_hash := case when v_require_code then nullif(trim(coalesce(p_intake_code_hash, '')), '') else null end;
+  if v_require_code and v_code_hash is null then
+    return jsonb_build_object('ok', false, 'code', 'INTAKE_CODE_REQUIRED');
+  end if;
+
   insert into public.findeck_intake_campaigns (
-    id, slug, title, description, intake_code_hash, enabled, dedup_enabled,
+    id, slug, title, description, intake_code_hash, require_intake_code, enabled, dedup_enabled,
     expires_at, max_file_bytes, ip_hourly_limit, quota_bytes, used_bytes,
     max_items, used_items, allowed_formats, default_doc_type, created_at, updated_at
   )
   values (
-    p_id, p_slug, p_title, p_description, p_intake_code_hash, true, p_dedup_enabled,
-    p_expires_at, p_max_file_bytes, p_ip_hourly_limit, p_quota_bytes, 0,
+    p_id, p_slug, p_title, p_description, v_code_hash, v_require_code, true, p_dedup_enabled,
+    p_expires_at, p_max_file_bytes,
+    case
+      when v_require_code then greatest(1, least(coalesce(p_ip_hourly_limit, 60), 1000))
+      else greatest(1, least(coalesce(p_ip_hourly_limit, 10), 60))
+    end,
+    p_quota_bytes, 0,
     p_max_items, 0, p_allowed_formats, p_default_doc_type, p_now, p_now
   )
   returning * into v_row;
@@ -3281,6 +3334,8 @@ exception
     return jsonb_build_object('ok', false, 'code', 'SLUG_CONFLICT');
 end;
 $$;
+
+drop function if exists public.findeck_patch_campaign_guarded(text, text, text, boolean, boolean, text, boolean, bigint, integer, integer, bigint, integer, text[], text, bigint);
 
 create or replace function public.findeck_patch_campaign_guarded(
   p_campaign_id text,
@@ -3297,7 +3352,8 @@ create or replace function public.findeck_patch_campaign_guarded(
   p_max_items integer,
   p_allowed_formats text[],
   p_default_doc_type text,
-  p_now bigint
+  p_now bigint,
+  p_require_intake_code boolean default null
 ) returns jsonb
 language plpgsql
 security definer
@@ -3305,6 +3361,8 @@ set search_path = public
 as $$
 declare
   v_mode text;
+  v_next_require boolean;
+  v_next_code_hash text;
   v_row public.findeck_intake_campaigns%rowtype;
 begin
   select text_val into v_mode from public.system_flags where key = 'write_mode' for share;
@@ -3317,15 +3375,32 @@ begin
     return jsonb_build_object('ok', false, 'code', 'NOT_FOUND');
   end if;
 
+  v_next_require := coalesce(p_require_intake_code, v_row.require_intake_code);
+  if v_next_require then
+    v_next_code_hash := coalesce(nullif(trim(coalesce(p_intake_code_hash, '')), ''), v_row.intake_code_hash);
+    if v_next_code_hash is null then
+      return jsonb_build_object('ok', false, 'code', 'INTAKE_CODE_REQUIRED');
+    end if;
+  else
+    v_next_code_hash := null;
+  end if;
+
   update public.findeck_intake_campaigns
   set title = coalesce(p_title, title),
       description = coalesce(p_description, description),
       enabled = coalesce(p_enabled, enabled),
       dedup_enabled = coalesce(p_dedup_enabled, dedup_enabled),
-      intake_code_hash = coalesce(p_intake_code_hash, intake_code_hash),
+      require_intake_code = v_next_require,
+      intake_code_hash = v_next_code_hash,
       expires_at = case when p_set_expires_at then p_expires_at else expires_at end,
       max_file_bytes = coalesce(p_max_file_bytes, max_file_bytes),
-      ip_hourly_limit = coalesce(p_ip_hourly_limit, ip_hourly_limit),
+      ip_hourly_limit = case
+        when not v_next_require and p_ip_hourly_limit is not null then least(p_ip_hourly_limit, 60)
+        when p_ip_hourly_limit is not null then p_ip_hourly_limit
+        when v_row.require_intake_code and not v_next_require then least(ip_hourly_limit, 10)
+        when not v_next_require then least(ip_hourly_limit, 60)
+        else ip_hourly_limit
+      end,
       quota_bytes = coalesce(p_quota_bytes, quota_bytes),
       max_items = coalesce(p_max_items, max_items),
       allowed_formats = coalesce(p_allowed_formats, allowed_formats),
@@ -3438,7 +3513,7 @@ grant select, insert, update, delete on table public.findeck_submissions to serv
 revoke execute on function public.findeck_claim_delete_queue(bigint, integer, text, text, text) from public, anon, authenticated;
 revoke execute on function public.findeck_confirm_delete_queue(bigint, bigint, text, bigint) from public, anon, authenticated;
 revoke execute on function public.findeck_reclaim_expired_submission_lease(text, text, bigint) from public, anon, authenticated;
-revoke execute on function public.findeck_reserve_submission_lease(text, text, text, text, text, text, integer, integer, bigint, bigint, bigint, text, text) from public, anon, authenticated;
+revoke execute on function public.findeck_reserve_submission_lease(text, text, text, text, text, text, integer, integer, bigint, bigint, bigint, text, text, boolean) from public, anon, authenticated;
 revoke execute on function public.findeck_abort_submission_lease(text, boolean, bigint) from public, anon, authenticated;
 revoke execute on function public.findeck_commit_submission(text, text, text, text, text, text, text, text, text, text, integer, text, text, text, text, text, text, text, jsonb, text, bigint, bigint) from public, anon, authenticated;
 revoke execute on function public.findeck_withdraw_submission_outbox(text, text, bigint) from public, anon, authenticated;
@@ -3449,14 +3524,14 @@ revoke execute on function public.findeck_resolve_or_reject_submission(text, tex
 revoke execute on function public.findeck_erase_submission_privacy(text, boolean, bigint) from public, anon, authenticated;
 revoke execute on function public.findeck_sweep_maintenance(bigint, integer) from public, anon, authenticated;
 revoke execute on function public.findeck_recalibrate_physical_counter(bigint, bigint) from public, anon, authenticated;
-revoke execute on function public.findeck_create_campaign_guarded(text, text, text, text, text, boolean, bigint, integer, integer, bigint, integer, text[], text, bigint) from public, anon, authenticated;
-revoke execute on function public.findeck_patch_campaign_guarded(text, text, text, boolean, boolean, text, boolean, bigint, integer, integer, bigint, integer, text[], text, bigint) from public, anon, authenticated;
+revoke execute on function public.findeck_create_campaign_guarded(text, text, text, text, text, boolean, bigint, integer, integer, bigint, integer, text[], text, bigint, boolean) from public, anon, authenticated;
+revoke execute on function public.findeck_patch_campaign_guarded(text, text, text, boolean, boolean, text, boolean, bigint, integer, integer, bigint, integer, text[], text, bigint, boolean) from public, anon, authenticated;
 revoke execute on function public.findeck_delete_campaign_guarded(text) from public, anon, authenticated;
 
 grant execute on function public.findeck_claim_delete_queue(bigint, integer, text, text, text) to service_role;
 grant execute on function public.findeck_confirm_delete_queue(bigint, bigint, text, bigint) to service_role;
 grant execute on function public.findeck_reclaim_expired_submission_lease(text, text, bigint) to service_role;
-grant execute on function public.findeck_reserve_submission_lease(text, text, text, text, text, text, integer, integer, bigint, bigint, bigint, text, text) to service_role;
+grant execute on function public.findeck_reserve_submission_lease(text, text, text, text, text, text, integer, integer, bigint, bigint, bigint, text, text, boolean) to service_role;
 grant execute on function public.findeck_abort_submission_lease(text, boolean, bigint) to service_role;
 grant execute on function public.findeck_commit_submission(text, text, text, text, text, text, text, text, text, text, integer, text, text, text, text, text, text, text, jsonb, text, bigint, bigint) to service_role;
 grant execute on function public.findeck_withdraw_submission_outbox(text, text, bigint) to service_role;
@@ -3467,6 +3542,6 @@ grant execute on function public.findeck_resolve_or_reject_submission(text, text
 grant execute on function public.findeck_erase_submission_privacy(text, boolean, bigint) to service_role;
 grant execute on function public.findeck_sweep_maintenance(bigint, integer) to service_role;
 grant execute on function public.findeck_recalibrate_physical_counter(bigint, bigint) to service_role;
-grant execute on function public.findeck_create_campaign_guarded(text, text, text, text, text, boolean, bigint, integer, integer, bigint, integer, text[], text, bigint) to service_role;
-grant execute on function public.findeck_patch_campaign_guarded(text, text, text, boolean, boolean, text, boolean, bigint, integer, integer, bigint, integer, text[], text, bigint) to service_role;
+grant execute on function public.findeck_create_campaign_guarded(text, text, text, text, text, boolean, bigint, integer, integer, bigint, integer, text[], text, bigint, boolean) to service_role;
+grant execute on function public.findeck_patch_campaign_guarded(text, text, text, boolean, boolean, text, boolean, bigint, integer, integer, bigint, integer, text[], text, bigint, boolean) to service_role;
 grant execute on function public.findeck_delete_campaign_guarded(text) to service_role;

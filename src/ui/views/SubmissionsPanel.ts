@@ -31,6 +31,7 @@ import {
 } from './submissions/adminInbox';
 import {
   handleSubmit as runSubmit,
+  renderOpenCampaignsIntoHost,
   renderSubmitPortal,
 } from './submissions/submitPortal';
 import {
@@ -52,6 +53,13 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
   campaignSlug = '';
   intakeCode = '';
   loadedCampaign: IntakeCampaignPublic | null = null;
+  openCampaigns: IntakeCampaignPublic[] = [];
+  openCampaignsLoaded = false;
+  openCampaignsError: string | null = null;
+  openCampaignsSeq = 0;
+  publicCampaignSeq = 0;
+  loadingCampaign = false;
+  openBoxHostEl: HTMLElement | null = null;
   draftFile: SubmitDraftFile | null = null;
   keyBundle: SubmissionKeyBundle | null = null;
   titleInput = '';
@@ -93,12 +101,15 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
   loadingMoreAdmin = false;
   previouslyFocusedEl: HTMLElement | null = null;
 
-  // New campaign form state
+  // New campaign form state (UI defaults to Passwordless Open Mode with strict per-IP guardrails)
   newCampSlug = generateRandomCampaignSlug('inbox');
   newCampTitle = '';
   newCampDesc = '';
+  newCampRequireCode = false;
   newCampCode = generateStrongIntakeCode(10);
   newCampMaxMb = 10;
+  newCampExpireDays = 7;
+  newCampIpHourlyLimit = 10;
 
   busy = false;
   notice: { kind: 'info' | 'error'; text: string } | null = null;
@@ -132,7 +143,12 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
   openSubmit(initialSlug?: string): void {
     this.cancelBatchDownload(true);
     this.adminListSeq += 1;
+    this.openCampaignsSeq += 1;
+    this.publicCampaignSeq += 1;
+    this.loadingCampaign = false;
     this.loadingMoreAdmin = false;
+    this.busy = false;
+    this.openCampaignsError = null;
     if (!this.mode && document.activeElement instanceof HTMLElement) {
       this.previouslyFocusedEl = document.activeElement;
     }
@@ -140,11 +156,16 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
     this.submitSubTab = 'upload';
     this.notice = null;
     if (initialSlug) {
-      this.campaignSlug = initialSlug.trim().toLowerCase();
-      this.lookupSlug = this.campaignSlug;
+      const normalized = initialSlug.trim().toLowerCase();
+      if (this.campaignSlug.trim().toLowerCase() !== normalized) {
+        this.loadedCampaign = null;
+      }
+      this.campaignSlug = normalized;
+      this.lookupSlug = normalized;
     }
     this.mountOverlay();
     this.render();
+    void this.refreshOpenCampaigns(Boolean(initialSlug));
     if (this.campaignSlug) {
       void this.loadPublicCampaign();
     }
@@ -153,7 +174,11 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
   openAdminInbox(): void {
     this.cancelBatchDownload(true);
     this.adminListSeq += 1;
+    this.openCampaignsSeq += 1;
+    this.publicCampaignSeq += 1;
+    this.loadingCampaign = false;
     this.loadingMoreAdmin = false;
+    this.busy = false;
     if (!this.store.isAdminVerified() || !this.store.isInboxEnabled()) {
       this.openSubmit();
       return;
@@ -172,9 +197,17 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
   close(): void {
     this.cancelBatchDownload(true);
     this.adminListSeq += 1;
+    this.openCampaignsSeq += 1;
+    this.publicCampaignSeq += 1;
+    this.loadingCampaign = false;
+    this.openBoxHostEl = null;
     this.mode = null;
     // Clear sensitive disposable credentials & file buffer on close to protect shared classroom PCs
     this.intakeCode = '';
+    this.loadedCampaign = null;
+    this.openCampaigns = [];
+    this.openCampaignsLoaded = false;
+    this.openCampaignsError = null;
     this.draftFile = null;
     this.keyBundle = null;
     this.lastReceipt = null;
@@ -271,15 +304,89 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
     }
   }
 
+  invalidatePublicCampaignLoad(): void {
+    this.publicCampaignSeq += 1;
+    this.loadingCampaign = false;
+  }
+
+  renderOpenCampaignsSection(): void {
+    if (this.openBoxHostEl && this.openBoxHostEl.isConnected && this.mode === 'submit') {
+      renderOpenCampaignsIntoHost(this, this.openBoxHostEl, this.store.getLang());
+    }
+  }
+
+  selectOpenCampaign(camp: IntakeCampaignPublic): void {
+    this.publicCampaignSeq += 1;
+    this.loadingCampaign = false;
+    this.campaignSlug = camp.slug;
+    this.lookupSlug = camp.slug;
+    this.loadedCampaign = camp;
+    this.docType = camp.defaultDocType;
+    this.intakeCode = '';
+    this.notice = null;
+    this.render();
+  }
+
+  async refreshOpenCampaigns(hasInitialSlug = false): Promise<void> {
+    const seq = ++this.openCampaignsSeq;
+    const slugAtStart = this.campaignSlug.trim().toLowerCase();
+    this.openCampaignsError = null;
+    try {
+      const list = await this.store.getSubmissionsRepo().listOpenCampaigns();
+      if (seq !== this.openCampaignsSeq || this.mode !== 'submit') return;
+      this.openCampaigns = list;
+      this.openCampaignsLoaded = true;
+      this.openCampaignsError = null;
+
+      // Never tear down DOM focus if user is actively typing in a modal input/textarea
+      const activeEl = document.activeElement;
+      const userEditingModal =
+        Boolean(this.overlayEl && activeEl && this.overlayEl.contains(activeEl)) &&
+        (activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement);
+
+      let autoSelected = false;
+      const curSlug = this.campaignSlug.trim().toLowerCase();
+      if (!hasInitialSlug && !curSlug && !slugAtStart && !userEditingModal && list.length > 0) {
+        const first = list[0];
+        this.campaignSlug = first.slug;
+        this.lookupSlug = first.slug;
+        this.loadedCampaign = first;
+        this.docType = first.defaultDocType;
+        autoSelected = true;
+      } else if (curSlug && !this.loadedCampaign && !userEditingModal) {
+        const hit = list.find((c) => c.slug === curSlug);
+        if (hit) {
+          this.loadedCampaign = hit;
+          this.docType = hit.defaultDocType;
+          autoSelected = true;
+        }
+      }
+      if (this.mode === 'submit') {
+        if (autoSelected) {
+          this.render();
+        } else {
+          this.renderOpenCampaignsSection();
+        }
+      }
+    } catch (err) {
+      if (seq !== this.openCampaignsSeq || this.mode !== 'submit') return;
+      this.openCampaignsLoaded = true;
+      this.openCampaignsError = this.formatError(err);
+      this.renderOpenCampaignsSection();
+    }
+  }
+
   async loadPublicCampaign(): Promise<void> {
     const slug = this.campaignSlug.trim().toLowerCase();
     if (!slug) return;
-    this.busy = true;
+    const seq = ++this.publicCampaignSeq;
+    this.loadingCampaign = true;
     this.notice = null;
     this.render();
     try {
       const repo = this.store.getSubmissionsRepo();
       const camp = await repo.getPublicCampaign(slug);
+      if (seq !== this.publicCampaignSeq || this.mode !== 'submit') return;
       this.loadedCampaign = camp;
       if (camp) {
         this.docType = camp.defaultDocType;
@@ -294,10 +401,15 @@ export class SubmissionsPanel implements SubmissionsPanelHost {
         };
       }
     } catch (err) {
+      if (seq !== this.publicCampaignSeq || this.mode !== 'submit') return;
       this.notice = { kind: 'error', text: this.formatError(err) };
     } finally {
-      this.busy = false;
-      this.render();
+      if (seq === this.publicCampaignSeq) {
+        this.loadingCampaign = false;
+        if (this.mode === 'submit') {
+          this.render();
+        }
+      }
     }
   }
 

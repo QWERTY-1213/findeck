@@ -1,0 +1,407 @@
+name: Build & Release FinDeck Apps (Android APK + Windows EXE)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish/update a GitHub Release (requires permanent Android keystore secrets)'
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: 'Optional release tag (e.g. v3.2.0; leave blank to use v<package.json version>)'
+        required: false
+        default: ''
+        type: string
+      allow_ephemeral_signing:
+        description: 'Allow ephemeral Android keystore for artifact-only testing when permanent secrets are not yet set (cannot publish Release)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-apps-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-web:
+    name: Build & Verify Web Bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Resolve app version and release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const pkgVer = String(pkg.version || "3.2.0").replace(/^v/i, "");
+            let tag = "";
+            if (process.env.REF_TYPE === "tag" && process.env.REF_NAME) {
+              tag = process.env.REF_NAME.trim();
+            } else if ((process.env.INPUT_TAG || "").trim()) {
+              tag = process.env.INPUT_TAG.trim();
+            } else {
+              tag = `v${pkgVer}`;
+            }
+            const verMatch = /(\d+\.\d+\.\d+)/.exec(tag);
+            const version = verMatch ? verMatch[1] : pkgVer;
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nrelease_tag=${tag}\n`);
+            console.log(`Resolved version=${version}, release_tag=${tag}`);
+          '
+
+      - name: Verify public Supabase variables are safe and well-formed
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          node -e '
+            const rawUrl = (process.env.VITE_SUPABASE_URL || "").trim();
+            const key = (process.env.VITE_SUPABASE_ANON_KEY || "").trim();
+            if (rawUrl) {
+              let u;
+              try { u = new URL(rawUrl); } catch {
+                console.error("FATAL: VITE_SUPABASE_URL is not a valid URL.");
+                process.exit(1);
+              }
+              if (u.protocol !== "https:" || u.username || u.password) {
+                console.error("FATAL: VITE_SUPABASE_URL must use HTTPS without embedded credentials.");
+                process.exit(1);
+              }
+            }
+            if (!key) process.exit(0);
+            if (!/^[\x21-\x7e]+$/.test(key) || /^sb_secret_/i.test(key)) {
+              console.error("FATAL: Invalid VITE_SUPABASE_ANON_KEY.");
+              process.exit(1);
+            }
+            const parts = key.split(".");
+            if (parts.length === 3) {
+              const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+              if (payload && typeof payload.role === "string" && payload.role.trim().toLowerCase() === "service_role") {
+                console.error("FATAL: VITE_SUPABASE_ANON_KEY must NOT be a service_role JWT.");
+                process.exit(1);
+              }
+            }
+          '
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Run quality & compliance gates
+        run: |
+          npm run check:edge-shared
+          npm run check:courses
+          npm run i18n:check
+          npm run typecheck
+          npm test
+          npm run check:compliance
+
+      - name: Build production web bundle
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_FUNCTION_NAME: ${{ vars.VITE_SUPABASE_FUNCTION_NAME }}
+        run: npm run build
+
+      - name: Upload built dist bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: findeck-dist
+          path: dist
+          retention-days: 3
+
+  build-android:
+    name: Build Android APK (Capacitor)
+    needs: build-web
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      signing_mode: ${{ steps.sign.outputs.signing_mode }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download web dist bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: findeck-dist
+          path: dist
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Capacitor shell dependencies
+        working-directory: native/android
+        run: npm install --no-audit --no-fund
+
+      - name: Generate and patch Capacitor Android project
+        working-directory: native/android
+        env:
+          FINDECK_APP_VERSION: ${{ needs.build-web.outputs.version }}
+        run: |
+          npx cap add android
+          node scripts/prepare-android.mjs
+          npx cap sync android
+
+      - name: Configure APK signing keystore (fail-closed on partial secrets or unconfigured v* tags)
+        id: sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REF_TYPE: ${{ github.ref_type }}
+          ALLOW_EPHEMERAL: ${{ inputs.allow_ephemeral_signing }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/findeck-release.keystore"
+          SET_COUNT=0
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] && SET_COUNT=$((SET_COUNT + 1))
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && SET_COUNT=$((SET_COUNT + 1))
+          [ -n "$ANDROID_KEY_ALIAS" ] && SET_COUNT=$((SET_COUNT + 1))
+          [ -n "$ANDROID_KEY_PASSWORD" ] && SET_COUNT=$((SET_COUNT + 1))
+
+          if [ "$SET_COUNT" -eq 4 ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            echo "signing_mode=permanent" >> "$GITHUB_OUTPUT"
+            {
+              echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH"
+              echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+              echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+              echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Using permanent repository release keystore."
+          elif [ "$SET_COUNT" -gt 0 ]; then
+            echo "::error::Partial Android signing secrets configured ($SET_COUNT/4). Configure all 4 secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) to prevent incompatible APK signatures."
+            exit 1
+          elif [ "$REF_TYPE" = "tag" ] || [ "$ALLOW_EPHEMERAL" != "true" ]; then
+            echo "::error::Permanent Android keystore secrets are required for tagged/production releases (see native/android/README.md). For a first-time test build, use manual workflow_dispatch with allow_ephemeral_signing=true."
+            exit 1
+          else
+            EPHEMERAL_PASS="findeck-ephemeral-keystore-pass"
+            keytool -genkeypair -v -storetype PKCS12 \
+              -keystore "$KEYSTORE_PATH" \
+              -alias findeck \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass "$EPHEMERAL_PASS" -keypass "$EPHEMERAL_PASS" \
+              -dname "CN=FinDeck, OU=StudentWorkbench, O=FinDeck, L=Guangzhou, ST=GD, C=CN"
+            echo "signing_mode=ephemeral" >> "$GITHUB_OUTPUT"
+            {
+              echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH"
+              echo "ANDROID_KEYSTORE_PASSWORD=$EPHEMERAL_PASS"
+              echo "ANDROID_KEY_ALIAS=findeck"
+              echo "ANDROID_KEY_PASSWORD=$EPHEMERAL_PASS"
+            } >> "$GITHUB_ENV"
+            echo "::warning::Signed with an ephemeral keystore (manual test mode). Future releases signed with another key will require uninstalling first; configure permanent secrets per native/android/README.md before formal classmate rollout."
+          fi
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Assemble signed Release APK
+        working-directory: native/android/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Stage and strictly verify FinDeck-Android.apk signature
+        run: |
+          APK_SRC="native/android/android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Expected signed release APK not found at $APK_SRC. Available outputs:"
+            ls -la native/android/android/app/build/outputs/apk/release || true
+            exit 1
+          fi
+          mkdir -p out-android
+          cp "$APK_SRC" out-android/FinDeck-Android.apk
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under ANDROID_HOME=$ANDROID_HOME; refusing to release unverified APK."
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs out-android/FinDeck-Android.apk
+          ls -lh out-android/FinDeck-Android.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: findeck-android-apk
+          path: out-android/FinDeck-Android.apk
+          retention-days: 30
+
+  build-windows:
+    name: Build Windows Desktop EXE (Tauri v2)
+    needs: build-web
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download web dist bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: findeck-dist
+          path: dist
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/desktop/src-tauri
+
+      - name: Sync version into Tauri desktop manifests
+        env:
+          FINDECK_APP_VERSION: ${{ needs.build-web.outputs.version }}
+        run: node native/desktop/scripts/sync-version.mjs
+
+      - name: Install Tauri CLI
+        working-directory: native/desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build Windows NSIS installer and standalone executable
+        working-directory: native/desktop
+        run: npx tauri build --bundles nsis
+
+      - name: Stage and verify FinDeck Windows executables
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out-windows | Out-Null
+          $setup = Get-ChildItem -Path native/desktop/src-tauri/target/release/bundle/nsis -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw "NSIS setup executable not found under bundle/nsis" }
+          Copy-Item $setup.FullName -Destination out-windows/FinDeck-Windows-Setup.exe
+          $portable = "native/desktop/src-tauri/target/release/findeck.exe"
+          if (-not (Test-Path $portable)) { throw "Standalone findeck.exe not found" }
+          Copy-Item $portable -Destination out-windows/FinDeck-Windows-Portable.exe
+          foreach ($f in @("out-windows/FinDeck-Windows-Setup.exe", "out-windows/FinDeck-Windows-Portable.exe")) {
+            $item = Get-Item $f
+            if ($item.Length -lt 100000) { throw "Unexpectedly small binary: $f ($($item.Length) bytes)" }
+            $hdr = [System.IO.File]::ReadAllBytes($item.FullName)[0..1]
+            if ($hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) { throw "Invalid PE executable header (missing MZ) for $f" }
+          }
+          Get-ChildItem out-windows | Format-Table Name, Length
+
+      - name: Upload Windows EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: findeck-windows-exe
+          path: out-windows/*.exe
+          retention-days: 30
+
+  publish-release:
+    name: Package Checksums & Publish GitHub Release
+    needs: [build-web, build-android, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-stage
+
+      - name: Assemble release assets and SHA-256 checksums
+        run: |
+          mkdir -p release-assets
+          cp release-stage/findeck-android-apk/FinDeck-Android.apk release-assets/
+          cp release-stage/findeck-windows-exe/FinDeck-Windows-Setup.exe release-assets/
+          cp release-stage/findeck-windows-exe/FinDeck-Windows-Portable.exe release-assets/
+          (cd release-assets && sha256sum FinDeck-Android.apk FinDeck-Windows-Setup.exe FinDeck-Windows-Portable.exe > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Upload combined release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: findeck-release-bundle-${{ needs.build-web.outputs.release_tag }}
+          path: release-assets/*
+          retention-days: 30
+
+      - name: Publish GitHub Release (permanent Android signing required)
+        if: (github.ref_type == 'tag' || inputs.publish_release == true)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build-web.outputs.release_tag }}
+          SIGNING_MODE: ${{ needs.build-android.outputs.signing_mode }}
+        run: |
+          if [ "$SIGNING_MODE" != "permanent" ]; then
+            echo "::error::Refusing to publish a public GitHub Release with an ephemeral Android keystore (signing_mode=$SIGNING_MODE). Download the test APK from workflow artifacts instead, or configure the 4 permanent ANDROID_KEYSTORE_* secrets per native/android/README.md before publishing."
+            exit 1
+          fi
+          cat > release-notes.md <<'EOF'
+          ## FinDeck 客户端安装包（免应用商店直装）
+
+          | 平台 | 推荐方式 | 文件 / 入口 |
+          | :--- | :--- | :--- |
+          | **Android** | 直接安装 `.apk`（微信/QQ 内先点右上角用系统浏览器打开；安装时允许来源即可） | `FinDeck-Android.apk` |
+          | **Windows** | 推荐双击安装包（免管理员权限，自动检查 WebView2）；绿色版需 Win10/11 已自带 WebView2；首次若弹蓝框点「更多信息 → 仍要运行」 | `FinDeck-Windows-Setup.exe` / `FinDeck-Windows-Portable.exe` |
+          | **iOS / iPad** | 复制网址到系统自带 Safari 打开 → 点底部「分享」→「添加到主屏幕」（免个人自签 7 天重签，已访问页面支持离线回看） | https://qwerty-1213.github.io/findeck/ |
+          EOF
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            TAG_TYPE=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object.type')
+            TAG_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')
+            if [ "$TAG_TYPE" = "tag" ]; then
+              TAG_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha')
+            fi
+            if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+              echo "::error::Refusing to overwrite existing release $RELEASE_TAG (points to $TAG_SHA) with binaries built from $GITHUB_SHA. Bump version or dispatch from that tag."
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "FinDeck $RELEASE_TAG" --notes-file release-notes.md --latest
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "FinDeck $RELEASE_TAG" \
+              --notes-file release-notes.md \
+              --latest
+          fi

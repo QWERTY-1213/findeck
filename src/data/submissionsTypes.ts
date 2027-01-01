@@ -39,6 +39,7 @@ export interface IntakeCampaignPublic {
   slug: string;
   title: string;
   description: string;
+  requireIntakeCode: boolean;
   maxFileBytes: number;
   allowedFormats: MaterialFormat[];
   defaultDocType: DocumentType;
@@ -61,7 +62,8 @@ export interface CreateCampaignInput {
   slug: string;
   title: string;
   description?: string;
-  intakeCode: string;
+  requireIntakeCode?: boolean;
+  intakeCode?: string;
   dedupEnabled?: boolean;
   expiresAt?: number | null;
   maxFileBytes?: number;
@@ -77,6 +79,7 @@ export interface UpdateCampaignPatch {
   description?: string;
   enabled?: boolean;
   dedupEnabled?: boolean;
+  requireIntakeCode?: boolean;
   intakeCode?: string;
   expiresAt?: number | null;
   maxFileBytes?: number;
@@ -89,7 +92,7 @@ export interface UpdateCampaignPatch {
 
 export interface SubmissionUploadInput {
   campaignSlug: string;
-  intakeCode: string;
+  intakeCode?: string;
   receiptToken: string;
   idempotencyKey: string;
   contentSha256: string;
@@ -217,6 +220,7 @@ export interface SweepResult {
 
 export interface SubmissionsRepository {
   readonly mode: 'cloud' | 'local';
+  listOpenCampaigns(): Promise<IntakeCampaignPublic[]>;
   getPublicCampaign(slug: string): Promise<IntakeCampaignPublic | null>;
   submitMaterial(input: SubmissionUploadInput): Promise<SubmissionReceiptResponse>;
   recoverByIdempotency(

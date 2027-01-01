@@ -3,6 +3,7 @@ import './styles/layout.css';
 import './styles/shell-hub.css';
 
 import { WebLocalStorageAdapter } from './adapters/storage';
+import { isRunningInNativeAppShell, pwaInstallPromptBus } from './ui/appInstallRuntime';
 import { FinDeckApp } from './ui/App';
 import { AppStore } from './ui/store';
 
@@ -11,13 +12,25 @@ function bootstrap(): void {
   if (!root) {
     throw new Error('Root container #app not found in index.html');
   }
+  pwaInstallPromptBus.bindWindowEvents();
   const store = new AppStore(new WebLocalStorageAdapter());
   const app = new FinDeckApp(root, store);
   app.mount();
 
+  const runningInNativeShell = isRunningInNativeAppShell();
+  if (runningInNativeShell && 'serviceWorker' in navigator) {
+    // Native Capacitor/Tauri shells bundle assets locally; unregister any stale SW so APK/EXE updates take effect immediately.
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => undefined);
+    return;
+  }
+
   // Register zero-dependency static Service Worker strictly after load + idle
   // so precaching never competes with cold FCP/LCP/TBT or Lighthouse network quiet.
   if (
+    !runningInNativeShell &&
     'serviceWorker' in navigator &&
     (window.location.protocol === 'https:' ||
       window.location.hostname === '127.0.0.1' ||

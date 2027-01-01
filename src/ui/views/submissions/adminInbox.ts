@@ -35,13 +35,28 @@ export async function handleBatchZipDownload(ctx: SubmissionsPanelHost, targets:
       ctx.render();
       return;
     }
+    let zipMod: typeof import('../../../core/zipBuilder');
+    try {
+      zipMod = await import('../../../core/zipBuilder');
+    } catch {
+      ctx.notice = {
+        kind: 'error',
+        text: pickUiText(
+          lang,
+          'ZIP 打包模块加载失败（可能网络中断或站点刚更新），请刷新页面后重试。',
+          'Failed to load ZIP builder module (network error or new deployment). Refresh and retry.'
+        ),
+      };
+      ctx.render();
+      return;
+    }
     const {
       buildBatchZipFileName,
       buildSubmissionsBatchZip,
       estimateBatchZipOverheadBytes,
       MAX_ZIP_BATCH_ENTRIES,
       MAX_ZIP_BATCH_TOTAL_BYTES,
-    } = await import('../../../core/zipBuilder');
+    } = zipMod;
 
     if (downloadable.length > MAX_ZIP_BATCH_ENTRIES - 1) {
       ctx.notice = {
@@ -924,6 +939,35 @@ export function renderAdminSubmissionCard(ctx: SubmissionsPanelHost, sub: Submis
 export function renderAdminCampaigns(ctx: SubmissionsPanelHost, container: HTMLElement, lang: LangMode): void {
     const createCard = el('div', { className: 'card submissions-item-card' });
     createCard.appendChild(el('h4', { className: 'kp-title', text: pickUiText(lang, '新建投稿箱活动', 'Create Intake Campaign') }));
+
+    // Passwordless open mode vs intake-code mode toggle
+    const modeLabel = el('label', { className: 'submissions-checkbox-row' });
+    const modeCb = el('input', {
+      attrs: { type: 'checkbox', 'data-input': 'new-camp-passwordless' },
+    }) as HTMLInputElement;
+    modeCb.checked = !ctx.newCampRequireCode;
+    modeCb.addEventListener('change', () => {
+      const nextRequireCode = !modeCb.checked;
+      ctx.newCampRequireCode = nextRequireCode;
+      if (!nextRequireCode && ctx.newCampIpHourlyLimit === 60) {
+        ctx.newCampIpHourlyLimit = 10;
+      } else if (nextRequireCode && ctx.newCampIpHourlyLimit === 10) {
+        ctx.newCampIpHourlyLimit = 60;
+      }
+      ctx.render();
+    });
+    modeLabel.appendChild(modeCb);
+    modeLabel.appendChild(
+      el('span', {
+        text: pickUiText(
+          lang,
+          '免口令公开投稿（对方点开即传，无需输入投稿码；文件仍进私有隔离审核箱）',
+          'Open Passwordless Mode (submitters upload without a code; files stay quarantined until reviewed)'
+        ),
+      })
+    );
+    createCard.appendChild(modeLabel);
+
     const g = el('div', { className: 'submissions-grid-2' });
 
     const slugIn = el('input', {
@@ -935,18 +979,8 @@ export function renderAdminCampaigns(ctx: SubmissionsPanelHost, container: HTMLE
     });
     const titleIn = el('input', {
       className: 'field-input',
-      attrs: { type: 'text', value: ctx.newCampTitle, placeholder: pickUiText(lang, '活动标题（如：期中复习资料征集）', 'Campaign title') },
+      attrs: { type: 'text', value: ctx.newCampTitle, placeholder: pickUiText(lang, '活动标题（如：学习资料投递箱）', 'Campaign title') },
     }) as HTMLInputElement;
-    titleIn.addEventListener('input', () => {
-      ctx.newCampTitle = titleIn.value;
-    });
-    const codeIn = el('input', {
-      className: 'field-input',
-      attrs: { type: 'text', value: ctx.newCampCode, placeholder: 'Intake code (>= 8 random chars)' },
-    }) as HTMLInputElement;
-    codeIn.addEventListener('input', () => {
-      ctx.newCampCode = codeIn.value;
-    });
     const descIn = el('input', {
       className: 'field-input',
       attrs: { type: 'text', value: ctx.newCampDesc, placeholder: pickUiText(lang, '活动说明（可选）', 'Description (optional)') },
@@ -957,49 +991,135 @@ export function renderAdminCampaigns(ctx: SubmissionsPanelHost, container: HTMLE
 
     g.appendChild(slugIn);
     g.appendChild(titleIn);
-    g.appendChild(codeIn);
+    if (ctx.newCampRequireCode) {
+      const codeIn = el('input', {
+        className: 'field-input',
+        attrs: { type: 'text', value: ctx.newCampCode, placeholder: 'Intake code (>= 8 random chars)' },
+      }) as HTMLInputElement;
+      codeIn.addEventListener('input', () => {
+        ctx.newCampCode = codeIn.value;
+      });
+      g.appendChild(codeIn);
+    }
     g.appendChild(descIn);
+
+    // Guardrails row: expiry preset + per-IP hourly cap
+    const expireSel = el('select', { className: 'field-input' }) as HTMLSelectElement;
+    const expireOptions: Array<[number, string, string]> = [
+      [0, '有效期：不限期（可随时手动关闭）', 'Expiry: No expiry (manual close)'],
+      [1, '有效期：24 小时后自动关闭', 'Expiry: Auto-close in 24h'],
+      [7, '有效期：7 天后自动关闭', 'Expiry: Auto-close in 7 days'],
+      [30, '有效期：30 天后自动关闭', 'Expiry: Auto-close in 30 days'],
+    ];
+    for (const [days, zhLabel, enLabel] of expireOptions) {
+      const opt = el('option', {
+        text: pickUiText(lang, zhLabel, enLabel),
+        attrs: { value: String(days) },
+      }) as HTMLOptionElement;
+      if (ctx.newCampExpireDays === days) opt.selected = true;
+      expireSel.appendChild(opt);
+    }
+    expireSel.addEventListener('change', () => {
+      ctx.newCampExpireDays = Number(expireSel.value) || 0;
+    });
+    g.appendChild(expireSel);
+
+    const ipLimitSel = el('select', { className: 'field-input' }) as HTMLSelectElement;
+    const ipOptions: Array<[number, string, string]> = [
+      [5, '防刷限流：单 IP 每小时 5 份', 'Rate limit: 5 / IP / hour'],
+      [10, '防刷限流：单 IP 每小时 10 份（免口令推荐）', 'Rate limit: 10 / IP / hour (open default)'],
+      [30, '防刷限流：单 IP 每小时 30 份', 'Rate limit: 30 / IP / hour'],
+      [60, '防刷限流：单 IP 每小时 60 份（教室共享 Wi-Fi）', 'Rate limit: 60 / IP / hour (shared Wi-Fi)'],
+    ];
+    for (const [lim, zhLabel, enLabel] of ipOptions) {
+      const opt = el('option', {
+        text: pickUiText(lang, zhLabel, enLabel),
+        attrs: { value: String(lim) },
+      }) as HTMLOptionElement;
+      if (ctx.newCampIpHourlyLimit === lim) opt.selected = true;
+      ipLimitSel.appendChild(opt);
+    }
+    ipLimitSel.addEventListener('change', () => {
+      ctx.newCampIpHourlyLimit = Math.max(1, Math.min(1000, Number(ipLimitSel.value) || 10));
+    });
+    g.appendChild(ipLimitSel);
+
     createCard.appendChild(g);
+
+    if (!ctx.newCampRequireCode) {
+      createCard.appendChild(
+        el('div', {
+          className: 'submissions-meta-line',
+          text: pickUiText(
+            lang,
+            '安全护栏：公开隔离桶写入（未审不公开）+ 同文件 SHA-256 去重 + 全局突发限流 + 单箱 30 份 / 100 MB 上限，可随时一键关闭。',
+            'Guardrails: private quarantine bucket (hidden until reviewed) + SHA-256 dedup + global burst cap + 30 items / 100 MB quota.'
+          ),
+        })
+      );
+    }
 
     const createActions = el('div', { className: 'kp-actions' });
     const regenBtn = el('button', {
       className: 'btn btn-sm',
-      text: pickUiText(lang, '重随 Slug/投稿码', 'Regenerate Code'),
+      text: ctx.newCampRequireCode
+        ? pickUiText(lang, '重随 Slug/投稿码', 'Regenerate Code')
+        : pickUiText(lang, '重随标识 (Slug)', 'Regenerate Slug'),
       attrs: { type: 'button' },
     });
     regenBtn.addEventListener('click', () => {
       ctx.newCampSlug = generateRandomCampaignSlug('inbox');
-      ctx.newCampCode = generateStrongIntakeCode(10);
+      if (ctx.newCampRequireCode) {
+        ctx.newCampCode = generateStrongIntakeCode(10);
+      }
       ctx.render();
     });
     const createBtn = el('button', {
       className: 'btn btn-primary btn-sm',
       text: pickUiText(lang, '创建投稿箱', 'Create Campaign'),
       attrs: { type: 'button' },
-    });
+    }) as HTMLButtonElement;
     createBtn.disabled = ctx.busy || !ctx.newCampTitle.trim();
+    titleIn.addEventListener('input', () => {
+      ctx.newCampTitle = titleIn.value;
+      createBtn.disabled = ctx.busy || !ctx.newCampTitle.trim();
+    });
     createBtn.addEventListener('click', async () => {
       ctx.busy = true;
       ctx.notice = null;
       ctx.render();
       try {
+        const requireCode = ctx.newCampRequireCode;
+        const expiresAt =
+          ctx.newCampExpireDays > 0
+            ? Date.now() + ctx.newCampExpireDays * 24 * 60 * 60 * 1000
+            : null;
         const created = await ctx.store.getSubmissionsRepo().createCampaign(
           {
             slug: ctx.newCampSlug.trim().toLowerCase(),
             title: ctx.newCampTitle.trim(),
             description: ctx.newCampDesc.trim(),
-            intakeCode: ctx.newCampCode.trim(),
+            requireIntakeCode: requireCode,
+            intakeCode: requireCode ? ctx.newCampCode.trim() : undefined,
+            expiresAt,
             maxFileBytes: ctx.newCampMaxMb * 1024 * 1024,
+            ipHourlyLimit: ctx.newCampIpHourlyLimit,
           },
           ctx.store.getAdminToken()
         );
         ctx.notice = {
           kind: 'info',
-          text: pickUiText(
-            lang,
-            `投稿箱已创建！直达链接参数：?submit=${created.slug}，投稿码：${ctx.newCampCode.trim()}`,
-            `Campaign created! Direct link param: ?submit=${created.slug}, intake code: ${ctx.newCampCode.trim()}`
-          ),
+          text: requireCode
+            ? pickUiText(
+                lang,
+                `投稿箱已创建！直达链接参数：?submit=${created.slug}，投稿码：${ctx.newCampCode.trim()}`,
+                `Campaign created! Direct link param: ?submit=${created.slug}, intake code: ${ctx.newCampCode.trim()}`
+              )
+            : pickUiText(
+                lang,
+                `免口令投稿箱已创建！直达链接参数：?submit=${created.slug}（对方点「投稿」也会自动显示该箱，无需输口令）`,
+                `Open passwordless campaign created! Direct link: ?submit=${created.slug} (also listed automatically in the Submit portal)`
+              ),
         };
         ctx.newCampSlug = generateRandomCampaignSlug('inbox');
         ctx.newCampCode = generateStrongIntakeCode(10);
@@ -1020,11 +1140,22 @@ export function renderAdminCampaigns(ctx: SubmissionsPanelHost, container: HTMLE
     for (const c of ctx.adminCampaigns) {
       const card = el('div', { className: 'card submissions-item-card' });
       const top = el('div', { className: 'control-row' });
-      top.appendChild(el('strong', { text: `${c.title} (?submit=${c.slug})` }));
+      const titleWrap = el('div', { className: 'submissions-camp-header' });
+      titleWrap.appendChild(el('strong', { text: `${c.title} (?submit=${c.slug})` }));
+      const isCodeRequired = c.requireIntakeCode !== false;
+      titleWrap.appendChild(
+        el('span', {
+          className: `submissions-mode-badge ${isCodeRequired ? 'submissions-mode-code' : 'submissions-mode-open'}`,
+          text: isCodeRequired
+            ? pickUiText(lang, '需投稿码', 'CODE')
+            : pickUiText(lang, '免口令公开', 'NO CODE'),
+        })
+      );
+      top.appendChild(titleWrap);
       top.appendChild(
         el('span', {
           className: 'meta-pill',
-          text: `${c.enabled ? 'OPEN' : 'CLOSED'} · ${c.usedItems}/${c.maxItems} · ${formatBytes(c.usedBytes)}/${formatBytes(c.quotaBytes)}`,
+          text: `${c.enabled ? 'OPEN' : 'CLOSED'} · ${c.usedItems}/${c.maxItems} · ${formatBytes(c.usedBytes)}/${formatBytes(c.quotaBytes)} · ${c.ipHourlyLimit}/h`,
         })
       );
       card.appendChild(top);
@@ -1048,16 +1179,82 @@ export function renderAdminCampaigns(ctx: SubmissionsPanelHost, container: HTMLE
         };
         ctx.render();
       });
+      const switchModeBtn = el('button', {
+        className: 'btn btn-sm',
+        text: isCodeRequired
+          ? pickUiText(lang, '改为免口令', 'Make Passwordless')
+          : pickUiText(lang, '改为需口令', 'Require Code'),
+        attrs: { type: 'button' },
+      });
+      switchModeBtn.disabled = ctx.busy;
+      switchModeBtn.addEventListener('click', async () => {
+        ctx.busy = true;
+        ctx.notice = null;
+        ctx.render();
+        try {
+          if (isCodeRequired) {
+            const tightenedLimit = Math.min(c.ipHourlyLimit, 10);
+            await ctx.store
+              .getSubmissionsRepo()
+              .updateCampaign(
+                c.id,
+                { requireIntakeCode: false, ipHourlyLimit: tightenedLimit },
+                ctx.store.getAdminToken()
+              );
+            ctx.notice = {
+              kind: 'info',
+              text: pickUiText(
+                lang,
+                `已将「${c.title}」切换为免口令公开投稿模式（单 IP 限流已自动收紧至 ${tightenedLimit}/h），对方点开即可直接传文件。`,
+                `Switched "${c.title}" to open passwordless mode (per-IP rate tightened to ${tightenedLimit}/h).`
+              ),
+            };
+          } else {
+            const freshCode = generateStrongIntakeCode(10);
+            await ctx.store
+              .getSubmissionsRepo()
+              .updateCampaign(
+                c.id,
+                { requireIntakeCode: true, intakeCode: freshCode },
+                ctx.store.getAdminToken()
+              );
+            ctx.notice = {
+              kind: 'info',
+              text: pickUiText(
+                lang,
+                `已将「${c.title}」切换为需口令模式，新投稿码（仅显示一次）：${freshCode}`,
+                `Switched "${c.title}" to code-protected mode. New intake code (shown once): ${freshCode}`
+              ),
+            };
+          }
+          await ctx.refreshAdminData();
+        } catch (err) {
+          ctx.notice = { kind: 'error', text: ctx.formatError(err) };
+          ctx.busy = false;
+          ctx.render();
+        }
+      });
       const toggleBtn = el('button', {
         className: 'btn btn-sm',
         text: c.enabled ? pickUiText(lang, '关闭收稿', 'Close') : pickUiText(lang, '重新开启', 'Reopen'),
         attrs: { type: 'button' },
       });
+      toggleBtn.disabled = ctx.busy;
       toggleBtn.addEventListener('click', async () => {
-        await ctx.store.getSubmissionsRepo().updateCampaign(c.id, { enabled: !c.enabled }, ctx.store.getAdminToken());
-        await ctx.refreshAdminData();
+        ctx.busy = true;
+        ctx.notice = null;
+        ctx.render();
+        try {
+          await ctx.store.getSubmissionsRepo().updateCampaign(c.id, { enabled: !c.enabled }, ctx.store.getAdminToken());
+          await ctx.refreshAdminData();
+        } catch (err) {
+          ctx.notice = { kind: 'error', text: ctx.formatError(err) };
+          ctx.busy = false;
+          ctx.render();
+        }
       });
       acts.appendChild(copyLink);
+      acts.appendChild(switchModeBtn);
       acts.appendChild(toggleBtn);
       card.appendChild(acts);
       container.appendChild(card);

@@ -20,17 +20,29 @@ import {
 import { getSandboxById, getSandboxCountForCourse } from '../data/sandboxes';
 import type { CatalogSectionId } from '../data/materialsTypes';
 import type { LangMode } from '../data/types';
+import { isRunningInNativeAppShell } from './appInstallRuntime';
 import {
   clearEl,
   createChevronSvg,
   el,
   pickLangText,
   pickUiText,
+  svgEl,
   triggerBlobDownload,
 } from './dom';
+import {
+  computeScopeCachePrefix,
+  decideAutoChunkRecovery,
+  extractErrorMessage,
+  isDeployChunkError,
+  parseRecoveryLedger,
+  requireModuleExport,
+  serializeRecoveryLedger,
+} from './chunkRecovery';
 import type { AppStore, WorkspaceTab } from './store';
 import type { FlashcardsView } from './views/FlashcardsView';
 import { HubView } from './views/HubView';
+import type { InstallAppModal } from './views/InstallAppModal';
 import type { MaterialsView } from './views/MaterialsView';
 import type { NotesView } from './views/NotesView';
 import type { QuizView } from './views/QuizView';
@@ -72,6 +84,7 @@ export class FinDeckApp {
   private toolsView: ToolsView | null = null;
   private materialsView: MaterialsView | null = null;
   private submissionsPanel: SubmissionsPanel | null = null;
+  private installAppModal: InstallAppModal | null = null;
   private searchMod: typeof import('../core/search') | null = null;
   private renderMasteryRingFn: typeof import('./svgCharts').renderMasteryRingSvg | null = null;
 
@@ -108,13 +121,15 @@ export class FinDeckApp {
   private prefetchTab(tab: WorkspaceTab): void {
     if (tab === 'hub' || this.prefetchedTabs.has(tab)) return;
     this.prefetchedTabs.add(tab);
-    if (tab === 'notes') void import('./views/NotesView');
-    else if (tab === 'cards') void import('./views/FlashcardsView');
-    else if (tab === 'quiz') void import('./views/QuizView');
-    else if (tab === 'tools') void import('./views/ToolsView');
-    else if (tab === 'materials') {
-      void import('./views/MaterialsView').catch(() => undefined);
-    }
+    let req: Promise<unknown> | null = null;
+    if (tab === 'notes') req = import('./views/NotesView');
+    else if (tab === 'cards') req = import('./views/FlashcardsView');
+    else if (tab === 'quiz') req = import('./views/QuizView');
+    else if (tab === 'tools') req = import('./views/ToolsView');
+    else if (tab === 'materials') req = import('./views/MaterialsView');
+    void req?.catch(() => {
+      this.prefetchedTabs.delete(tab);
+    });
   }
 
   private async ensureViewForTab(
@@ -137,36 +152,61 @@ export class FinDeckApp {
     if (tab === 'notes') {
       if (!this.notesView) {
         const m = await import('./views/NotesView');
-        this.notesView = new m.NotesView(this.store);
+        const NotesViewCtor = requireModuleExport<typeof import('./views/NotesView').NotesView>(
+          m,
+          'NotesView'
+        );
+        this.notesView = new NotesViewCtor(this.store);
       }
       return this.notesView;
     }
     if (tab === 'cards') {
       if (!this.cardsView) {
         const m = await import('./views/FlashcardsView');
-        this.cardsView = new m.FlashcardsView(this.store);
+        const FlashcardsViewCtor = requireModuleExport<
+          typeof import('./views/FlashcardsView').FlashcardsView
+        >(m, 'FlashcardsView');
+        this.cardsView = new FlashcardsViewCtor(this.store);
       }
       return this.cardsView;
     }
     if (tab === 'quiz') {
       if (!this.quizView) {
         const m = await import('./views/QuizView');
-        this.quizView = new m.QuizView(this.store);
+        const QuizViewCtor = requireModuleExport<typeof import('./views/QuizView').QuizView>(
+          m,
+          'QuizView'
+        );
+        this.quizView = new QuizViewCtor(this.store);
       }
       return this.quizView;
     }
     if (tab === 'tools') {
       if (!this.toolsView) {
         const m = await import('./views/ToolsView');
-        this.toolsView = new m.ToolsView(this.store);
+        const ToolsViewCtor = requireModuleExport<typeof import('./views/ToolsView').ToolsView>(
+          m,
+          'ToolsView'
+        );
+        this.toolsView = new ToolsViewCtor(this.store);
       }
       return this.toolsView;
     }
     if (!this.materialsView) {
       const m = await import('./views/MaterialsView');
-      this.materialsView = new m.MaterialsView(this.store);
+      const MaterialsViewCtor = requireModuleExport<
+        typeof import('./views/MaterialsView').MaterialsView
+      >(m, 'MaterialsView');
+      this.materialsView = new MaterialsViewCtor(this.store);
     }
     return this.materialsView;
+  }
+
+  private restoreStageIfShowingChunkBanner(): void {
+    if (this.stageEl.querySelector('[data-chunk-error], [data-view-loading]')) {
+      this.lastStageKey = '';
+      this.render();
+    }
   }
 
   private async openSubmissionsModal(req: { mode: 'submit' | 'admin-inbox'; slug?: string }): Promise<void> {
@@ -178,8 +218,12 @@ export class FinDeckApp {
       ]);
       if (seq !== this.modalLoadSeq) return;
       if (!this.submissionsPanel) {
-        this.submissionsPanel = new mod.SubmissionsPanel(this.store);
+        const SubmissionsPanelCtor = requireModuleExport<
+          typeof import('./views/SubmissionsPanel').SubmissionsPanel
+        >(mod, 'SubmissionsPanel');
+        this.submissionsPanel = new SubmissionsPanelCtor(this.store);
       }
+      this.restoreStageIfShowingChunkBanner();
       if (req.mode === 'admin-inbox') {
         this.submissionsPanel.openAdminInbox();
       } else {
@@ -191,27 +235,51 @@ export class FinDeckApp {
     }
   }
 
-  private isDeployChunkError(err: unknown): boolean {
-    const detail = err instanceof Error ? err.message : String(err ?? '');
-    return /dynamically imported module|Failed to fetch|Loading chunk|Importing a module script failed|error loading dynamically imported module/i.test(
-      detail
-    );
-  }
-
-  private computeScopeCachePrefix(scopePathname: string): string {
-    const p = scopePathname || '/';
-    let h = 2166136261;
-    for (let i = 0; i < p.length; i += 1) {
-      h ^= p.charCodeAt(i);
-      h = Math.imul(h, 16777619);
+  private async openInstallModal(triggerEl?: HTMLElement | null): Promise<void> {
+    const seq = ++this.modalLoadSeq;
+    try {
+      const mod = await import('./views/InstallAppModal');
+      if (seq !== this.modalLoadSeq) return;
+      if (!this.installAppModal) {
+        const InstallAppModalCtor = requireModuleExport<
+          typeof import('./views/InstallAppModal').InstallAppModal
+        >(mod, 'InstallAppModal');
+        this.installAppModal = new InstallAppModalCtor(this.store);
+      }
+      this.restoreStageIfShowingChunkBanner();
+      this.installAppModal.open(triggerEl);
+    } catch (err) {
+      if (seq !== this.modalLoadSeq) return;
+      this.renderChunkErrorBanner(err, () => void this.openInstallModal(triggerEl));
     }
-    return `findeck-shell-${(h >>> 0).toString(36)}-`;
   }
 
-  private async purgeShellCachesAndReload(): Promise<void> {
+  private handleNativeBackAction(): boolean {
+    if (this.installAppModal?.isOpen()) {
+      this.installAppModal.close();
+      return true;
+    }
+    if (document.querySelector('.orig-modal-backdrop, [role="dialog"][aria-modal="true"]')) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      return true;
+    }
+    const ui = this.store.getUi();
+    if (ui.activeTab === 'tools' && ui.activeSandboxId) {
+      this.store.openSandbox(null);
+      return true;
+    }
+    if (ui.activeTab !== 'hub') {
+      this.store.jumpToHub();
+      return true;
+    }
+    return false;
+  }
+
+  private async purgeShellCachesAndReload(onReloadBlocked?: () => void): Promise<void> {
     if (this.chunkRecoveryInFlight) return;
     this.chunkRecoveryInFlight = true;
     let timedOut = false;
+    const httpFetchCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
 
     const cleanup = (async () => {
       let reg: ServiceWorkerRegistration | undefined;
@@ -228,12 +296,14 @@ export class FinDeckApp {
       }
       if (timedOut) return;
 
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+
       // Step 1 (fast local ~1ms): purge ONLY this scope's stale shell caches when online,
       // BEFORE network SW update so slow networks cannot prevent stale cache cleanup.
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      if (isOnline) {
         try {
           if ('caches' in window) {
-            const scopedPrefix = this.computeScopeCachePrefix(scopePath);
+            const scopedPrefix = computeScopeCachePrefix(scopePath);
             const keys = await window.caches.keys();
             if (timedOut) return;
             await Promise.all(
@@ -246,41 +316,72 @@ export class FinDeckApp {
           // ignore CacheStorage restrictions in private browsing
         }
       }
-      if (timedOut || !reg) return;
+      if (timedOut) return;
 
       // Step 2 (network, bounded by 2.5s outer race): trigger SW update & promote waiting worker
-      try {
-        const waitActivation = (worker: ServiceWorker) =>
-          new Promise<void>((resolve) => {
-            if (worker.state === 'activated' || worker.state === 'redundant') {
-              resolve();
-              return;
-            }
-            worker.addEventListener('statechange', () => {
-              if (worker.state === 'installed' && reg?.waiting === worker) {
-                worker.postMessage({ type: 'SKIP_WAITING' });
-              }
+      if (reg) {
+        try {
+          const waitActivation = (worker: ServiceWorker) =>
+            new Promise<void>((resolve) => {
               if (worker.state === 'activated' || worker.state === 'redundant') {
                 resolve();
+                return;
               }
+              worker.addEventListener('statechange', () => {
+                if (worker.state === 'installed' && reg?.waiting === worker) {
+                  worker.postMessage({ type: 'SKIP_WAITING' });
+                }
+                if (worker.state === 'activated' || worker.state === 'redundant') {
+                  resolve();
+                }
+              });
             });
-          });
-        if (reg.waiting) {
-          const done = waitActivation(reg.waiting);
-          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-          await done;
+          if (reg.waiting) {
+            const done = waitActivation(reg.waiting);
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            await done;
+          }
+          if (timedOut) return;
+          await reg.update().catch(() => undefined);
+          if (timedOut) return;
+          const nextWorker = reg.waiting ?? reg.installing;
+          if (nextWorker) {
+            const done = waitActivation(nextWorker);
+            if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            await done;
+          }
+        } catch {
+          // ignore restricted WebViews
         }
-        if (timedOut) return;
-        await reg.update().catch(() => undefined);
-        if (timedOut) return;
-        const nextWorker = reg.waiting ?? reg.installing;
-        if (nextWorker) {
-          const done = waitActivation(nextWorker);
-          if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-          await done;
+      }
+      if (timedOut) return;
+
+      // Step 3 (best-effort HTTP disk cache refresh when NO Service Worker is controlling):
+      // Strips query/hash so one-shot params like ?submit=... are never re-sent; when a SW
+      // IS controlling, its Network-First fetch handler already bypasses HTTP cache on reload.
+      const hasSwController =
+        typeof navigator !== 'undefined' &&
+        'serviceWorker' in navigator &&
+        Boolean(navigator.serviceWorker.controller);
+      if (
+        !hasSwController &&
+        isOnline &&
+        (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+      ) {
+        try {
+          const cleanDocUrl = `${window.location.origin}${window.location.pathname}`;
+          const fetchOpts: RequestInit = {
+            cache: 'reload',
+            credentials: 'same-origin',
+          };
+          if (httpFetchCtrl) fetchOpts.signal = httpFetchCtrl.signal;
+          const resp = await fetch(cleanDocUrl, fetchOpts);
+          if (!resp.ok) {
+            // non-2xx ignored; reload proceeds regardless
+          }
+        } catch {
+          // ignore network / abort errors
         }
-      } catch {
-        // ignore restricted WebViews
       }
     })();
 
@@ -290,58 +391,35 @@ export class FinDeckApp {
       new Promise<void>((resolve) => {
         window.setTimeout(() => {
           timedOut = true;
+          httpFetchCtrl?.abort();
           resolve();
         }, 2500);
       }),
     ]);
-    window.setTimeout(() => {
+
+    // If a restricted WebView suppresses window.location.reload(), unlock state and surface
+    // the actionable error banner instead of staying stuck on "refreshing...".
+    const fallbackTimer = window.setTimeout(() => {
       this.chunkRecoveryInFlight = false;
-    }, 4000);
-    window.location.reload();
-  }
-
-  private tryAutoRecoverStaleChunk(err: unknown): boolean {
-    if (!this.isDeployChunkError(err)) return false;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
-    const KEY = 'findeck_chunk_recover_ts';
-    const now = Date.now();
+      onReloadBlocked?.();
+    }, 3500);
     try {
-      const prev = Number(window.sessionStorage.getItem(KEY) || '0');
-      if (Number.isFinite(prev) && prev > 0 && now - prev < 30_000) {
-        return false;
-      }
-      window.sessionStorage.setItem(KEY, String(now));
+      window.location.reload();
     } catch {
-      return false;
+      window.clearTimeout(fallbackTimer);
+      this.chunkRecoveryInFlight = false;
+      onReloadBlocked?.();
     }
-    void this.purgeShellCachesAndReload();
-    return true;
   }
 
-  private renderChunkErrorBanner(err: unknown, onRetry: () => void): void {
-    if (this.tryAutoRecoverStaleChunk(err)) {
-      const lang = this.store.getLang();
-      clearEl(this.stageEl);
-      this.stageEl.appendChild(
-        el('div', {
-          className: 'view-loading-shell',
-          text: pickUiText(
-            lang,
-            '检测到站点已更新，正在刷新至最新版本…',
-            'New version detected, refreshing to latest build…'
-          ),
-          attrs: { 'data-view-loading': 'true', role: 'status', 'aria-live': 'polite' },
-        })
-      );
-      return;
-    }
+  private renderActionableChunkErrorBanner(err: unknown, onRetry: () => void): void {
     const lang = this.store.getLang();
     const banner = el('div', {
       className: 'error-banner chunk-error-banner',
       attrs: { role: 'alert', 'data-chunk-error': 'true' },
     });
-    const detail = err instanceof Error ? err.message : '';
-    const isDeployMismatch = this.isDeployChunkError(err);
+    const detail = extractErrorMessage(err);
+    const isDeployMismatch = isDeployChunkError(err);
     banner.appendChild(
       el('p', {
         text: isDeployMismatch
@@ -368,7 +446,11 @@ export class FinDeckApp {
       attrs: { type: 'button', 'data-action': 'reload-page' },
     });
     reloadBtn.addEventListener('click', () => {
-      void this.purgeShellCachesAndReload();
+      if (this.chunkRecoveryInFlight) return;
+      reloadBtn.disabled = true;
+      void this.purgeShellCachesAndReload(() => {
+        this.renderActionableChunkErrorBanner(err, onRetry);
+      });
     });
     acts.appendChild(retryBtn);
     acts.appendChild(reloadBtn);
@@ -377,19 +459,53 @@ export class FinDeckApp {
     this.stageEl.appendChild(banner);
   }
 
+  private renderChunkErrorBanner(err: unknown, onRetry: () => void): void {
+    const KEY = 'findeck_chunk_recover_ts';
+    const decision = decideAutoChunkRecovery({
+      err,
+      inFlight: this.chunkRecoveryInFlight,
+      isOnline: typeof navigator === 'undefined' || navigator.onLine !== false,
+      nowMs: Date.now(),
+      readLedger: () => parseRecoveryLedger(window.sessionStorage.getItem(KEY)),
+      writeLedger: (ledger) => {
+        window.sessionStorage.setItem(KEY, serializeRecoveryLedger(ledger));
+        return true;
+      },
+    });
+    if (decision === 'recover' || decision === 'already-in-flight') {
+      if (decision === 'recover') {
+        void this.purgeShellCachesAndReload(() => {
+          this.renderActionableChunkErrorBanner(err, onRetry);
+        });
+      }
+      const lang = this.store.getLang();
+      clearEl(this.stageEl);
+      this.stageEl.appendChild(
+        el('div', {
+          className: 'view-loading-shell',
+          text: pickUiText(
+            lang,
+            '检测到站点已更新，正在刷新至最新版本…',
+            'New version detected, refreshing to latest build…'
+          ),
+          attrs: { 'data-view-loading': 'true', role: 'status', 'aria-live': 'polite' },
+        })
+      );
+      return;
+    }
+    this.renderActionableChunkErrorBanner(err, onRetry);
+  }
+
   mount(): void {
     this.buildShell();
     this.bindGlobalShortcuts();
-    window.addEventListener('vite:preloadError', (ev) => {
-      ev.preventDefault();
-      this.renderChunkErrorBanner(
-        new Error('Failed to fetch dynamically imported module'),
-        () => {
-          this.lastStageKey = '';
-          this.render();
-        }
-      );
-    });
+    (window as unknown as { __findeckHandleBack?: () => boolean }).__findeckHandleBack = () =>
+      this.handleNativeBackAction();
+    // Intentionally do NOT call ev.preventDefault() on `vite:preloadError`:
+    // Vite's __vitePreload skips rethrowing when defaultPrevented is true, which makes
+    // `await import(...)` resolve to `undefined` and crash callers with
+    // `Cannot read properties of undefined (reading 'NotesView')`. Letting imports reject
+    // naturally preserves the real deploy/CSS chunk error for per-caller recovery.
     this.store.onSubmissionsDialogRequest((req) => {
       void this.openSubmissionsModal(req);
     });
@@ -446,12 +562,23 @@ export class FinDeckApp {
     }
 
     if (window.location.search.includes('submit=')) {
-      void import('../core/submissionProtocol').then((mod) => {
-        const submitSlug = mod.parseSubmitSlugFromQuery(window.location.search);
-        if (submitSlug) {
-          void this.openSubmissionsModal({ mode: 'submit', slug: submitSlug });
-        }
-      });
+      const openFromQuery = () => {
+        void import('../core/submissionProtocol')
+          .then((mod) => {
+            const parseSubmitSlugFromQuery = requireModuleExport<
+              typeof import('../core/submissionProtocol').parseSubmitSlugFromQuery
+            >(mod, 'parseSubmitSlugFromQuery');
+            this.restoreStageIfShowingChunkBanner();
+            const submitSlug = parseSubmitSlugFromQuery(window.location.search);
+            if (submitSlug) {
+              void this.openSubmissionsModal({ mode: 'submit', slug: submitSlug });
+            }
+          })
+          .catch((err) => {
+            this.renderChunkErrorBanner(err, openFromQuery);
+          });
+      };
+      openFromQuery();
     }
   }
 
@@ -686,6 +813,47 @@ export class FinDeckApp {
     return btn;
   }
 
+  private createInstallAppButton(lang: LangMode, compact = false): HTMLElement {
+    const btn = el('button', {
+      className: compact ? 'btn btn-sm mobile-install-btn' : 'sidebar-install-btn',
+      attrs: {
+        type: 'button',
+        'data-action': 'open-install-modal',
+        title: pickUiText(
+          lang,
+          '安装 FinDeck 应用（Android / iOS / Windows）',
+          'Install FinDeck App (Android / iOS / Windows)'
+        ),
+        'aria-label': pickUiText(lang, '安装 FinDeck 应用', 'Install FinDeck App'),
+      },
+    });
+    const icon = svgEl('svg', {
+      class: 'install-btn-icon',
+      viewBox: '0 0 16 16',
+      width: compact ? 12 : 14,
+      height: compact ? 12 : 14,
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 1.8,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    icon.appendChild(svgEl('path', { d: 'M8 2.5v7.5' }));
+    icon.appendChild(svgEl('polyline', { points: '5 7.2 8 10.2 11 7.2' }));
+    icon.appendChild(svgEl('path', { d: 'M3 12.8h10' }));
+    btn.appendChild(icon);
+    btn.appendChild(
+      el('span', {
+        text: compact ? 'App' : pickUiText(lang, '安装应用', 'Install App'),
+      })
+    );
+    btn.addEventListener('click', () => {
+      void this.openInstallModal(btn);
+    });
+    return btn;
+  }
+
   private getActiveImportPreset(): { section?: CatalogSectionId; group?: string | null } | undefined {
     const ui = this.store.getUi();
     if (ui.hubDomainFilter !== 'all' && ui.hubDomainFilter !== 'private') {
@@ -739,6 +907,10 @@ export class FinDeckApp {
     );
     controls.appendChild(importQuickBtn);
 
+    if (!isRunningInNativeAppShell()) {
+      controls.appendChild(this.createInstallAppButton(lang, false));
+    }
+
     const compactRow = el('div', { className: 'sidebar-compact-controls' });
     compactRow.appendChild(this.createLangSegmented(lang, true));
     compactRow.appendChild(this.createThemeButton(lang, true));
@@ -759,7 +931,16 @@ export class FinDeckApp {
       attrs: { type: 'button', 'data-action': 'hub-download-sample' },
     });
     sampleLink.addEventListener('click', () => {
-      void downloadSamplePack(this.store.getLang());
+      const runSampleDownload = () => {
+        void downloadSamplePack(this.store.getLang())
+          .then(() => {
+            this.restoreStageIfShowingChunkBanner();
+          })
+          .catch((err) => {
+            this.renderChunkErrorBanner(err, runSampleDownload);
+          });
+      };
+      runSampleDownload();
     });
     utilRow.appendChild(sampleLink);
     controls.appendChild(utilRow);
@@ -1002,12 +1183,17 @@ export class FinDeckApp {
     if (this.renderMasteryRingFn) {
       ringHost.appendChild(this.renderMasteryRingFn(ringData));
     } else {
-      void import('./svgCharts').then((m) => {
-        this.renderMasteryRingFn = m.renderMasteryRingSvg;
-        if (ringHost.isConnected && ringHost.childElementCount === 0) {
-          ringHost.appendChild(m.renderMasteryRingSvg(ringData));
-        }
-      });
+      void import('./svgCharts')
+        .then((m) => {
+          const renderRing = requireModuleExport<
+            typeof import('./svgCharts').renderMasteryRingSvg
+          >(m, 'renderMasteryRingSvg');
+          this.renderMasteryRingFn = renderRing;
+          if (ringHost.isConnected && ringHost.childElementCount === 0) {
+            ringHost.appendChild(renderRing(ringData));
+          }
+        })
+        .catch(() => undefined);
     }
     masteryCard.appendChild(ringHost);
     const stats = el('div', { className: 'mastery-stats' });
@@ -1366,6 +1552,9 @@ export class FinDeckApp {
     top.appendChild(brandBtn);
 
     const controls = el('div', { className: 'mobile-header-controls' });
+    if (!isRunningInNativeAppShell()) {
+      controls.appendChild(this.createInstallAppButton(lang, true));
+    }
     controls.appendChild(this.createLangSegmented(lang, true));
     controls.appendChild(this.createThemeButton(lang, true));
     top.appendChild(controls);

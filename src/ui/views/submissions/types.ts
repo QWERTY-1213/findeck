@@ -54,6 +54,13 @@ export interface SubmissionsPanelHost {
   campaignSlug: string;
   intakeCode: string;
   loadedCampaign: IntakeCampaignPublic | null;
+  openCampaigns: IntakeCampaignPublic[];
+  openCampaignsLoaded: boolean;
+  openCampaignsError: string | null;
+  openCampaignsSeq: number;
+  publicCampaignSeq: number;
+  loadingCampaign: boolean;
+  openBoxHostEl: HTMLElement | null;
   draftFile: SubmitDraftFile | null;
   keyBundle: SubmissionKeyBundle | null;
   titleInput: string;
@@ -95,8 +102,11 @@ export interface SubmissionsPanelHost {
   newCampSlug: string;
   newCampTitle: string;
   newCampDesc: string;
+  newCampRequireCode: boolean;
   newCampCode: string;
   newCampMaxMb: number;
+  newCampExpireDays: number;
+  newCampIpHourlyLimit: number;
 
   busy: boolean;
   notice: { kind: 'info' | 'error'; text: string } | null;
@@ -105,6 +115,10 @@ export interface SubmissionsPanelHost {
   render(): void;
   formatError(err: unknown): string;
   loadPublicCampaign(): Promise<void>;
+  invalidatePublicCampaignLoad(): void;
+  refreshOpenCampaigns(hasInitialSlug?: boolean): Promise<void>;
+  renderOpenCampaignsSection(): void;
+  selectOpenCampaign(camp: IntakeCampaignPublic): void;
   loadSavedReceipts(): SubmissionReceiptLocal[];
   saveReceiptOptIn(entry: SubmissionReceiptLocal): void;
   clearSavedReceipts(): void;

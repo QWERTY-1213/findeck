@@ -69,6 +69,17 @@ function findeckOfflineSwPlugin(): Plugin {
           }
         }
       }
+      if (fs.existsSync(path.join(outDir, 'manifest.webmanifest'))) {
+        assetFiles.push('./manifest.webmanifest');
+      }
+      const iconsDir = path.join(outDir, 'icons');
+      if (fs.existsSync(iconsDir)) {
+        for (const name of fs.readdirSync(iconsDir).sort()) {
+          if (/\.(?:png|svg|ico|webp)$/i.test(name)) {
+            assetFiles.push(`./icons/${name}`);
+          }
+        }
+      }
       const indexHtmlPath = path.join(outDir, 'index.html');
       const indexHtmlContent = fs.existsSync(indexHtmlPath)
         ? fs.readFileSync(indexHtmlPath, 'utf8')

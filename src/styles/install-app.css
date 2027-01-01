@@ -1,0 +1,320 @@
+/* ==========================================================================
+   FinDeck Multi-Platform Install App Modal (Lazy-loaded on demand)
+   ========================================================================== */
+
+.install-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  background: rgba(10, 12, 16, 0.64);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.install-modal {
+  width: min(560px, 100%);
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--rule-strong);
+  background: var(--card-elevated);
+  color: var(--ink);
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.34);
+  overflow: hidden;
+}
+
+.install-modal-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.install-modal-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.install-modal-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: #9a3f25;
+  color: #fffdf9;
+  font-family: Georgia, var(--font-serif);
+  font-size: 1.12rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.install-modal-heading {
+  min-width: 0;
+}
+
+.install-modal-title {
+  margin: 0;
+  font-size: 1.08rem;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.install-modal-subtitle {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.install-modal-close {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 1.15rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.install-modal-close:hover {
+  background: var(--card-soft);
+  border-color: var(--rule-strong);
+  color: var(--ink);
+}
+
+.install-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 2px;
+}
+
+.install-platform-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.install-tab-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 48px;
+  padding: 7px 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--rule);
+  background: var(--card-soft);
+  color: var(--ink-2);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-align: center;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.install-tab-btn:hover {
+  border-color: var(--rule-strong);
+  color: var(--ink);
+}
+
+.install-tab-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.install-tab-sub {
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--muted);
+  line-height: 1.2;
+}
+
+.install-tab-btn.active .install-tab-sub {
+  color: var(--accent);
+}
+
+.install-callout {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule);
+  background: var(--card-soft);
+  color: var(--ink-2);
+  font-size: 0.8rem;
+  line-height: 1.48;
+}
+
+.install-callout.is-warn {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: var(--warn-ink);
+}
+
+.install-callout.is-ok {
+  background: var(--ok-soft);
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.install-panel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--rule);
+  background: var(--card);
+}
+
+.install-panel-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.install-panel-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.install-panel-desc {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--ink-2);
+  line-height: 1.48;
+}
+
+.install-cta-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.install-cta-link {
+  text-decoration: none;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  text-align: center;
+}
+
+.install-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.install-step-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 0.81rem;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.install-step-num {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.install-note {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--rule);
+  font-size: 0.76rem;
+  line-height: 1.48;
+  color: var(--muted);
+}
+
+.install-modal-footer {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule);
+}
+
+.install-footer-link {
+  font-size: 0.78rem;
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.install-footer-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 639px) {
+  .install-modal-backdrop {
+    padding: 10px;
+  }
+
+  .install-modal {
+    max-height: 92dvh;
+    padding: 14px;
+    gap: 10px;
+  }
+
+  .install-modal-title {
+    font-size: 1rem;
+  }
+
+  .install-panel-card {
+    padding: 12px;
+  }
+
+  .install-modal-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .install-footer-link {
+    text-align: center;
+    padding: 4px 0;
+  }
+}

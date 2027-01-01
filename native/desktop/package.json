@@ -1,0 +1,14 @@
+{
+  "name": "findeck-desktop-shell",
+  "version": "3.2.0",
+  "private": true,
+  "description": "Tauri v2 Windows desktop packaging workspace for FinDeck (kept isolated from root web bundle)",
+  "scripts": {
+    "tauri": "tauri",
+    "sync:version": "node scripts/sync-version.mjs",
+    "build:win": "tauri build --bundles nsis"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

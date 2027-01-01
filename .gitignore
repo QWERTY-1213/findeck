@@ -8,3 +8,8 @@ coverage/
 supabase/.temp/
 cloud/supabase/.temp/
 edge-v*.ts
+native/android/node_modules/
+native/android/android/
+native/desktop/node_modules/
+native/desktop/src-tauri/target/
+native/desktop/src-tauri/gen/

@@ -243,8 +243,14 @@ export function serializeLocalReceiptBook(entries: SubmissionReceiptLocal[]): st
 export function describeSubmissionErrorCode(code: string | undefined, isEn: boolean): string {
   const c = (code ?? '').trim().toUpperCase();
   const map: Record<string, [string, string]> = {
+    MISSING_INTAKE_CODE: ['该投稿箱需要活动投稿码，请填写后再投递。', 'This campaign requires an intake code. Please enter it and retry.'],
     INVALID_INTAKE_CODE: ['投稿码不正确，请核对后重试。', 'Incorrect intake code. Please check and retry.'],
+    INTAKE_CODE_REQUIRED: ['切换为「需口令」模式时必须设置 ≥8 位强投稿码。', 'A strong intake code (>= 8 chars) is required when enabling code protection.'],
+    INTAKE_CODE_ROTATED: ['投稿箱验证策略已更新，请重新加载活动后再提交。', 'Campaign access policy changed while uploading. Reload the campaign and retry.'],
     INTAKE_CODE_LOCKED: ['当前网络在此投稿箱连续输错次数过多，请 15 分钟后再试或联系管理员解锁。', 'Too many wrong intake code attempts. Retry in 15 min or ask admin to unlock.'],
+    CLASSROOM_RATE_LIMIT: ['当前网络本小时投递次数已达上限，请稍后再试。', 'Hourly submission limit reached for this network. Please retry later.'],
+    RATE_LIMITED: ['当前投递通道繁忙，请稍后再试。', 'Submission gateway is temporarily busy. Please retry shortly.'],
+    TURNSTILE_FAILED: ['人机验证未通过，请刷新后重试。', 'Human verification failed. Please refresh and retry.'],
     CAMPAIGN_CLOSED: ['该投稿箱已关闭或过期（已提交的回执仍可查询）。', 'This submission campaign is closed or expired (existing receipts can still be checked).'],
     INBOX_STORAGE_FULL: ['隔离收件箱存储池已达上限，请联系管理员清理审核队列后再交。', 'Quarantine storage pool is full. Ask admin to review/sweep pending items.'],
     INBOX_QUEUE_FULL: ['待审队列已满，请稍后再试。', 'Pending review queue is full. Please try again later.'],
