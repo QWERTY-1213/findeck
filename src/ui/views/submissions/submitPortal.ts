@@ -4,7 +4,7 @@ import {
   sanitizeSubmissionMetadataFields,
 } from '../../../core/submissionProtocol';
 import type { LangMode } from '../../../data/types';
-import { el, formatBytes, pickLangText, pickUiText } from '../../dom';
+import { el, formatBytes, localizeErrorMessage, pickLangText, pickUiText } from '../../dom';
 import type { SubmissionsPanelHost } from './types';
 
 export function renderSubmitPortal(ctx: SubmissionsPanelHost, container: HTMLElement, lang: LangMode): void {
@@ -125,6 +125,7 @@ export function renderSubmitPortal(ctx: SubmissionsPanelHost, container: HTMLEle
           text: parsed.rawText,
           headings: parsed.headings,
           warning: parsed.warning,
+          lang,
         });
         ctx.draftFile = {
           fileName: parsed.cleanFileName,
@@ -156,7 +157,10 @@ export function renderSubmitPortal(ctx: SubmissionsPanelHost, container: HTMLEle
         };
       } catch (err) {
         ctx.draftFile = null;
-        ctx.notice = { kind: 'error', text: err instanceof Error ? err.message : 'Pre-check failed.' };
+        ctx.notice = {
+          kind: 'error',
+          text: localizeErrorMessage(ctx.store.getLang(), err, '文件预检失败。', 'Pre-check failed.'),
+        };
       } finally {
         ctx.busy = false;
         ctx.render();

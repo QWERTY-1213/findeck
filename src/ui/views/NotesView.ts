@@ -567,10 +567,11 @@ export class NotesView {
     // Head
     const head = el('div', { className: 'kp-head' });
     const titleBox = el('div');
+    const anchorText = lang === 'en' ? (kp.anchorEn || kp.anchor) : kp.anchor;
     titleBox.appendChild(
       el('span', {
         className: 'kp-mod-tag',
-        text: `${kp.anchor} · ${pickLangText(lang, kp.modLabelZh, kp.modLabelEn)}`,
+        text: `${anchorText} · ${pickLangText(lang, kp.modLabelZh, kp.modLabelEn)}`,
       })
     );
     const h3 = el('h3', { className: 'kp-title' });
@@ -787,9 +788,11 @@ export class NotesView {
       back.appendChild(el('span', { className: 'logic-figure-step mono', text: '↺' }));
       back.appendChild(
         el('span', {
-          text: hasEnNodes
-            ? pickUiText(lang, `回到「${fig.nodesZh[0]}」螺旋上升`, `Back to "${fig.nodesEn![0]}" (spiral)`)
-            : `回到「${fig.nodesZh[0]}」螺旋上升`,
+          text: pickUiText(
+            lang,
+            `回到「${fig.nodesZh[0]}」螺旋上升`,
+            `Back to "${hasEnNodes ? fig.nodesEn![0] : fig.nodesZh[0]}" (spiral)`
+          ),
         })
       );
       chain.appendChild(back);

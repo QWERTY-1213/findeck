@@ -23,6 +23,7 @@ import {
   isPlainObject,
   type KnowledgeFigure,
   type KnowledgePoint,
+  type LangMode,
   type ModuleId,
   type ModuleMeta,
   type QuizQuestion,
@@ -369,16 +370,21 @@ export function extractPolicyClauses(text: string): PolicyClauseItem[] {
   return clauses;
 }
 
-function findClauseRefInLine(line: string, fallbackClause?: PolicyClauseItem): { ref: string; anchor?: string } {
+function findClauseRefInLine(
+  line: string,
+  fallbackClause?: PolicyClauseItem,
+  isEn = false
+): { ref: string; anchor?: string } {
   const m = /(第\s*[一二三四五六七八九十百零〇\d]+\s*条|(?:Article|Art\.?)\s*\d+)/i.exec(line);
   if (m) {
-    const ref = m[1].replace(/\s+/g, '');
-    return { ref, anchor: buildClauseAnchorId(ref) ?? undefined };
+    const ref = m[1].replace(/\s+/g, ' ').trim();
+    const cleanRef = /^第/.test(ref) ? ref.replace(/\s+/g, '') : ref;
+    return { ref: cleanRef, anchor: buildClauseAnchorId(cleanRef) ?? undefined };
   }
   if (fallbackClause) {
     return { ref: fallbackClause.clauseNo, anchor: fallbackClause.id };
   }
-  return { ref: '正文相关条款' };
+  return { ref: isEn ? 'Related Clause' : '正文相关条款' };
 }
 
 /**
@@ -389,8 +395,10 @@ export function extractPolicyAnalysis(input: {
   text: string;
   frontmatter?: ParsedFrontmatter;
   outline: MaterialHeading[];
+  lang?: LangMode;
 }): PolicyAnalysis {
   const cleanText = input.text.replace(/\r\n?/g, '\n').trim();
+  const isEn = input.lang === 'en';
   const clauses = extractPolicyClauses(cleanText);
   const rawLines = cleanText
     .split('\n')
@@ -401,18 +409,23 @@ export function extractPolicyAnalysis(input: {
   const audienceLine =
     input.frontmatter?.audience ||
     rawLines.find((l) => /(?:适用于|适用对象|面向对象|applies to|eligible students)/i.test(l))?.slice(0, 160) ||
-    '未在正文中自动识别到明确适用对象，发布前请核对原文条款。';
+    (isEn
+      ? 'Target audience not auto-detected in text; verify against original clauses before publishing.'
+      : '未在正文中自动识别到明确适用对象，发布前请核对原文条款。');
   const dateLine =
     input.frontmatter?.effectiveDate ||
     rawLines.find((l) => /(?:20\d{2}\s*年|自.*起施行|生效|修订|effective)/i.test(l))?.slice(0, 80) ||
-    '以正文生效条款及当年最新通知为准';
+    (isEn ? 'Refer to effective clause and latest official notice' : '以正文生效条款及当年最新通知为准');
   const bodyLine =
-    input.frontmatter?.issuingBody || '教务 / 学工 / 相关业务主管部门口径';
+    input.frontmatter?.issuingBody ||
+    (isEn ? 'Registrar / Student Affairs / Issuing Office' : '教务 / 学工 / 相关业务主管部门口径');
 
   const scopeSummary =
     input.frontmatter?.summary ||
     rawLines.find((l) => !/^#/.test(l) && l.length >= 20)?.slice(0, 220) ||
-    `已从《${input.title}》自动提取红线、判定条件、办事流程与条款锚点，可在发布前人工润色。`;
+    (isEn
+      ? `Auto-extracted red lines, decision rules, procedures, and clause anchors from "${input.title}". Review before publishing.`
+      : `已从《${input.title}》自动提取红线、判定条件、办事流程与条款锚点，可在发布前人工润色。`);
 
   // 2. Red Lines (must-not vs must)
   const redLines: PolicyRedLine[] = [];
@@ -430,7 +443,7 @@ export function extractPolicyAnalysis(input: {
     seenRed.add(key);
 
     const linkedClause = clauses.find((c) => c.body.includes(line.slice(0, 18)));
-    const refInfo = findClauseRefInLine(line, linkedClause);
+    const refInfo = findClauseRefInLine(line, linkedClause, isEn);
     const titlePart = line.split(/[。；;：:]/)[0]?.slice(0, 42) || line.slice(0, 42);
     redLines.push({
       id: `rl-${redLines.length + 1}`,
@@ -438,8 +451,12 @@ export function extractPolicyAnalysis(input: {
       title: titlePart,
       detail: line.slice(0, 220),
       consequence: isMustNot
-        ? '触碰红线可能导致资格取消、记 0 分或纪律处分，请务必对照原文。'
-        : '未按时履行该必守动作可能影响受理或资格审核。',
+        ? isEn
+          ? 'Violating this red line may cause disqualification, a zero grade, or disciplinary action. Check the original clause.'
+          : '触碰红线可能导致资格取消、记 0 分或纪律处分，请务必对照原文。'
+        : isEn
+          ? 'Missing this mandatory requirement may affect acceptance or eligibility review.'
+          : '未按时履行该必守动作可能影响受理或资格审核。',
       clauseRef: refInfo.ref,
       clauseAnchor: refInfo.anchor,
     });
@@ -460,23 +477,23 @@ export function extractPolicyAnalysis(input: {
 
     const parts = line.split(/[，,；;]/).map((p) => p.trim()).filter(Boolean);
     const condition = parts.length >= 2 ? parts[0].slice(0, 120) : line.slice(0, 100);
-    const outcome = parts.length >= 2 ? parts.slice(1).join('，').slice(0, 160) : line.slice(0, 160);
+    const outcome = parts.length >= 2 ? parts.slice(1).join(isEn ? ', ' : '，').slice(0, 160) : line.slice(0, 160);
     const ineligible = /(?:取消|不予|不得|记\s*0\s*分|不具备|退学|禁止|否决|ineligible|denied)/i.test(outcome);
     const explicitEligible =
       !ineligible &&
       /(?:可申请|可认定|可参评|具备.*资格|批准|开通|准予|eligible|approved|granted)/i.test(outcome);
 
     const linkedClause = clauses.find((c) => c.body.includes(line.slice(0, 18)));
-    const refInfo = findClauseRefInLine(line, linkedClause);
-    const scenario = /奖学金|评奖|评优|综测/i.test(line)
-      ? '评奖评优'
-      : /缓考|补考|考试|旷考|作弊/i.test(line)
-        ? '考核与缓考'
-        : /转专业|学分|毕业|体测/i.test(line)
-          ? '学分与毕业'
-          : /实验|设备|借用|门禁/i.test(line)
-            ? '实验与事务'
-            : '通用判定';
+    const refInfo = findClauseRefInLine(line, linkedClause, isEn);
+    const scenario = /奖学金|评奖|评优|综测|scholarship|merit|award/i.test(line)
+      ? isEn ? 'Merit & Awards' : '评奖评优'
+      : /缓考|补考|考试|旷考|作弊|exam|deferral|cheat/i.test(line)
+        ? isEn ? 'Exams & Deferral' : '考核与缓考'
+        : /转专业|学分|毕业|体测|transfer|credit|graduat/i.test(line)
+          ? isEn ? 'Credits & Graduation' : '学分与毕业'
+          : /实验|设备|借用|门禁|lab|equipment|safety/i.test(line)
+            ? isEn ? 'Lab & Operations' : '实验与事务'
+            : isEn ? 'General Rule' : '通用判定';
 
     decisionRules.push({
       id: `dr-${decisionRules.length + 1}`,
@@ -496,20 +513,24 @@ export function extractPolicyAnalysis(input: {
   const PROC_RE = /^(?:第?[一二三四五六七八九\d]+[步、.)]|Step\s*\d+)/i;
   for (const line of rawLines) {
     if (line.startsWith('#')) continue;
-    const isStep = PROC_RE.test(line) || /(?:提交|申报|初审|公示|审批|核验|登记|归还|签字|报备)/.test(line);
+    const isStep = PROC_RE.test(line) || /(?:提交|申报|初审|公示|审批|核验|登记|归还|签字|报备|submit|apply|review|approve|verify|register)/i.test(line);
     if (!isStep || line.length < 12) continue;
     const deadlineMatch =
-      /(?:开学[^，。；;]{1,12}|开考前[^，。；;]{0,8}|截止前[^，。；;]{0,10}|公示期[^，。；;]{0,12}|\d+\s*个?工作日内?|\d+\s*天内?|\d{1,2}:\d{2}\s*前)/.exec(
+      /(?:开学[^，。；;]{1,12}|开考前[^，。；;]{0,8}|截止前[^，。；;]{0,10}|公示期[^，。；;]{0,12}|\d+\s*个?工作日内?|\d+\s*天内?|\d{1,2}:\d{2}\s*前|within\s+\d+\s+(?:business\s+)?days?|before\s+[^,.;]{3,24})/i.exec(
         line
       );
-    const actor = /学院|评审组|导师|管理员|教务/.test(line) ? '审核/管理部门' : '学生本人';
+    const actor = /学院|评审组|导师|管理员|教务|college|committee|advisor|admin|registrar/i.test(line)
+      ? isEn ? 'Review Office / Admin' : '审核/管理部门'
+      : isEn ? 'Student' : '学生本人';
     const linkedClause = clauses.find((c) => c.body.includes(line.slice(0, 16)));
-    const refInfo = findClauseRefInLine(line, linkedClause);
+    const refInfo = findClauseRefInLine(line, linkedClause, isEn);
     procedures.push({
       step: procedures.length + 1,
-      title: line.replace(PROC_RE, '').trim().split(/[，。；：:]/)[0]?.slice(0, 36) || `办理步骤 ${procedures.length + 1}`,
+      title:
+        line.replace(PROC_RE, '').trim().split(/[，。；：:]/)[0]?.slice(0, 36) ||
+        (isEn ? `Step ${procedures.length + 1}` : `办理步骤 ${procedures.length + 1}`),
       actor,
-      deadline: deadlineMatch ? deadlineMatch[0] : '按当期通知节点',
+      deadline: deadlineMatch ? deadlineMatch[0] : isEn ? 'Per official notice' : '按当期通知节点',
       action: line.replace(PROC_RE, '').trim().slice(0, 200),
       clauseRef: refInfo.ref,
       clauseAnchor: refInfo.anchor,
@@ -520,19 +541,19 @@ export function extractPolicyAnalysis(input: {
   // 5. Checklist
   const checklist: PolicyChecklistItem[] = [];
   const seenCk = new Set<string>();
-  const DOC_RE = /(?:申请表|登记表|成绩单|证明|病历|复印件|扫描件|佐证|证书|承诺书|回执|审批表|审批件|清单)/;
+  const DOC_RE = /(?:申请表|登记表|成绩单|证明|病历|复印件|扫描件|佐证|证书|承诺书|回执|审批表|审批件|清单|form|transcript|certificate|medical\s+record|receipt|checklist)/i;
   for (const line of rawLines) {
     if (!DOC_RE.test(line)) continue;
     const clean = line.replace(/^[\d.)、\s]+/, '').slice(0, 110);
     const key = clean.slice(0, 24).toLowerCase();
     if (seenCk.has(key)) continue;
     seenCk.add(key);
-    const refInfo = findClauseRefInLine(line);
+    const refInfo = findClauseRefInLine(line, undefined, isEn);
     checklist.push({
       id: `ck-${checklist.length + 1}`,
       label: clean,
       required: !/(?:如有|按需|可选|仅.*需要|optional)/i.test(line),
-      clauseRef: refInfo.ref !== '正文相关条款' ? refInfo.ref : undefined,
+      clauseRef: refInfo.ref !== '正文相关条款' && refInfo.ref !== 'Related Clause' ? refInfo.ref : undefined,
     });
     if (checklist.length >= 8) break;
   }
@@ -541,10 +562,10 @@ export function extractPolicyAnalysis(input: {
   const faqs: PolicyFaqItem[] = [];
   for (let i = 0; i < rawLines.length && faqs.length < 6; i += 1) {
     const line = rawLines[i];
-    if (/^(?:Q\d*|问)[：:.]/i.test(line) || (line.endsWith('？') && line.length <= 80)) {
+    if (/^(?:Q\d*|问)[：:.]/i.test(line) || ((line.endsWith('？') || line.endsWith('?')) && line.length <= 80)) {
       const nextLine = rawLines[i + 1] && !rawLines[i + 1].startsWith('#') ? rawLines[i + 1] : '';
       if (nextLine) {
-        const refInfo = findClauseRefInLine(`${line} ${nextLine}`);
+        const refInfo = findClauseRefInLine(`${line} ${nextLine}`, undefined, isEn);
         faqs.push({
           id: `faq-${faqs.length + 1}`,
           question: line.replace(/^(?:Q\d*|问)[：:.\s]*/i, '').slice(0, 120),
@@ -559,7 +580,9 @@ export function extractPolicyAnalysis(input: {
     for (const rl of redLines.slice(0, 3)) {
       faqs.push({
         id: `faq-${faqs.length + 1}`,
-        question: `关于「${rl.title}」最容易踩什么坑？`,
+        question: isEn
+          ? `What is the main pitfall regarding "${rl.title}"?`
+          : `关于「${rl.title}」最容易踩什么坑？`,
         answer: rl.detail,
         trapWarning: rl.consequence,
         clauseRef: rl.clauseRef,
@@ -1256,6 +1279,7 @@ export function normalizeCoursePackDataV2(
       modLabelZh: safeStr(k.modLabelZh, 60) || `${modMeta.code} · ${modMeta.titleZh}`,
       modLabelEn: safeStr(k.modLabelEn, 80) || `${modMeta.code} · ${modMeta.titleEn}`,
       anchor: safeStr(k.anchor, 60) || `${modMeta.code}-${i + 1}`,
+      ...(safeStr(k.anchorEn, 80) ? { anchorEn: safeStr(k.anchorEn, 80) } : {}),
       titleZh: kpTitleZh,
       titleEn: safeStr(k.titleEn, 160) || kpTitleZh,
       essenceZh,
@@ -1351,6 +1375,7 @@ export function normalizeCoursePackDataV2(
       };
     }
     const formula = safeStr(c.formula, 260) || undefined;
+    const formulaEn = safeStr(c.formulaEn, 260) || undefined;
 
     flashcards.push({
       id,
@@ -1363,6 +1388,7 @@ export function normalizeCoursePackDataV2(
       ...(takeawaysZh && takeawaysZh.length > 0 ? { takeawaysZh } : {}),
       ...(takeawaysEn && takeawaysEn.length > 0 ? { takeawaysEn } : {}),
       ...(formula ? { formula } : {}),
+      ...(formulaEn ? { formulaEn } : {}),
     });
   }
 

@@ -15,7 +15,7 @@ import {
   isCatalogSectionId,
   sanitizeCatalogGroup,
 } from './catalog';
-import type { ModuleId } from '../data/types';
+import type { LangMode, ModuleId } from '../data/types';
 import {
   detectDocumentType,
   extractPolicyAnalysis,
@@ -237,28 +237,37 @@ function buildFlashcardDrafts(
   outline: MaterialHeading[],
   keyPoints: string[],
   pitfalls: string[],
-  glossary: MaterialGlossaryItem[]
+  glossary: MaterialGlossaryItem[],
+  lang: LangMode = 'zh'
 ): MaterialFlashcardDraft[] {
+  const isEn = lang === 'en';
   const drafts: MaterialFlashcardDraft[] = [];
 
   for (const g of glossary.slice(0, 2)) {
     drafts.push({
-      q: `解释术语：${g.termZh}（${g.termEn}）`,
+      q: isEn
+        ? `Define term: ${g.termEn || g.termZh}`
+        : `解释术语：${g.termZh}（${g.termEn}）`,
       a: g.definition,
     });
   }
 
   for (const p of pitfalls.slice(0, 2)) {
     drafts.push({
-      q: `避坑辨析：关于「${p.slice(0, 24)}${p.length > 24 ? '…' : ''}」最容易踩什么坑？`,
+      q: isEn
+        ? `Pitfall check: What is the key trap around "${p.slice(0, 48)}${p.length > 48 ? '…' : ''}"?`
+        : `避坑辨析：关于「${p.slice(0, 24)}${p.length > 24 ? '…' : ''}」最容易踩什么坑？`,
       a: p,
     });
   }
 
   for (let idx = 0; idx < Math.min(2, keyPoints.length); idx += 1) {
-    const headingHint = outline[idx]?.text ?? `核心要点 #${idx + 1}`;
+    const headingHint =
+      outline[idx]?.text ?? (isEn ? `Key Takeaway #${idx + 1}` : `核心要点 #${idx + 1}`);
     drafts.push({
-      q: `请复述「${headingHint}」的核心结论与逻辑：`,
+      q: isEn
+        ? `Summarize the core conclusion and logic of "${headingHint}":`
+        : `请复述「${headingHint}」的核心结论与逻辑：`,
       a: keyPoints[idx],
     });
   }
@@ -408,7 +417,9 @@ export function analyzeMaterialContent(input: {
   warning?: string;
   docTypeHint?: DocumentType;
   pptxMeta?: PptxDeckMeta;
+  lang?: LangMode;
 }): MaterialAnalysis {
+  const isEn = input.lang === 'en';
   const fm =
     input.format === 'md'
       ? parseMarkdownFrontmatter(input.text)
@@ -438,8 +449,12 @@ export function analyzeMaterialContent(input: {
     (summaryParts.length > 0
       ? summaryParts.join(' ').slice(0, 320)
       : input.warning
-        ? '已导入原文件，当前可在线查看或下载原件；建议在此补充人工摘要以便检索与查阅。'
-        : `已收录资料《${input.fileName}》（${input.format.toUpperCase()}），可在原文件视图查阅完整内容。`);
+        ? isEn
+          ? 'Original file imported and ready to view or download; add a short manual summary here for quick search.'
+          : '已导入原文件，当前可在线查看或下载原件；建议在此补充人工摘要以便检索与查阅。'
+        : isEn
+          ? `Saved "${input.fileName}" (${input.format.toUpperCase()}). Open the Original File pane to view full content.`
+          : `已收录资料《${input.fileName}》（${input.format.toUpperCase()}），可在原文件视图查阅完整内容。`);
 
   const scoredKeyPoints = sentences
     .filter((s) => s.length >= 16 && s.length <= 240 && !/^\|.*\|$/.test(s))
@@ -469,7 +484,7 @@ export function analyzeMaterialContent(input: {
   const pitfalls = deduplicateClean(rawPitfalls, 6);
 
   const glossary = extractBilingualGlossary(text);
-  const flashcardDrafts = buildFlashcardDrafts(outline, keyPoints, pitfalls, glossary);
+  const flashcardDrafts = buildFlashcardDrafts(outline, keyPoints, pitfalls, glossary, input.lang);
   const suggestedModule = fm.moduleTag ?? classifyModule(`${input.fileName}\n${text}`);
 
   const docType = detectDocumentType(
@@ -485,6 +500,7 @@ export function analyzeMaterialContent(input: {
           text,
           frontmatter: fm,
           outline,
+          lang: input.lang,
         })
       : undefined;
 

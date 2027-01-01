@@ -21,6 +21,7 @@ import { build } from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LETTERS = ['A', 'B', 'C', 'D'];
+const CJK_RE = /[\p{Script=Han}\u3000-\u303f\ufe30-\ufe4f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]/u;
 
 // 1. Ensure generated index is up to date
 execFileSync(process.execPath, [path.join(root, 'scripts/gen-course-index.mjs'), '--check'], {
@@ -84,6 +85,40 @@ try {
           errors.push(`${meta.id}: ${kp.id} row ${r} zh column count (${kp.rows[r].zh.length}) !== headers (${cols})`);
         }
       }
+      if (meta.bilingual) {
+        const enAnchor = kp.anchorEn ?? kp.anchor;
+        if (!enAnchor || CJK_RE.test(enAnchor)) errors.push(`${meta.id}: ${kp.id} missing CJK-free anchorEn`);
+        if (!kp.titleEn?.trim() || CJK_RE.test(kp.titleEn)) errors.push(`${meta.id}: ${kp.id} bad titleEn`);
+        if (!kp.modLabelEn?.trim() || CJK_RE.test(kp.modLabelEn)) errors.push(`${meta.id}: ${kp.id} bad modLabelEn`);
+        if (!kp.essenceEn?.trim() || CJK_RE.test(kp.essenceEn)) errors.push(`${meta.id}: ${kp.id} bad essenceEn`);
+        if (!kp.pitfallEn?.trim() || CJK_RE.test(kp.pitfallEn)) errors.push(`${meta.id}: ${kp.id} bad pitfallEn`);
+        const enFormula = kp.formulaEn ?? kp.formula;
+        if (enFormula && CJK_RE.test(enFormula)) errors.push(`${meta.id}: ${kp.id} formulaEn contains CJK`);
+        if (!Array.isArray(kp.headersEn) || kp.headersEn.length !== cols || kp.headersEn.some((h) => !h?.trim() || CJK_RE.test(h))) {
+          errors.push(`${meta.id}: ${kp.id} headersEn invalid or contains CJK`);
+        }
+        for (let r = 0; r < kp.rows.length; r += 1) {
+          const enCells = kp.rows[r].en;
+          if (!Array.isArray(enCells) || enCells.length !== cols || enCells.some((cell) => !cell?.trim() || CJK_RE.test(cell))) {
+            errors.push(`${meta.id}: ${kp.id} row ${r} en cells invalid or contain CJK`);
+          }
+        }
+        if (kp.figure) {
+          if (!kp.figure.titleEn?.trim() || CJK_RE.test(kp.figure.titleEn)) {
+            errors.push(`${meta.id}: ${kp.id} figure.titleEn invalid or contains CJK`);
+          }
+          if (
+            !Array.isArray(kp.figure.nodesEn) ||
+            kp.figure.nodesEn.length !== kp.figure.nodesZh.length ||
+            kp.figure.nodesEn.some((n) => !n?.trim() || CJK_RE.test(n))
+          ) {
+            errors.push(`${meta.id}: ${kp.id} figure.nodesEn invalid or contains CJK`);
+          }
+          if (kp.figure.captionZh && (!kp.figure.captionEn?.trim() || CJK_RE.test(kp.figure.captionEn))) {
+            errors.push(`${meta.id}: ${kp.id} figure.captionEn invalid or contains CJK`);
+          }
+        }
+      }
     }
 
     const mediaCount = corpus.knowledgePoints.filter((k) => Boolean(k.diagram || k.figure)).length;
@@ -101,9 +136,26 @@ try {
       const target = kpById.get(c.kpId);
       if (!target) errors.push(`${meta.id}: card ${c.id} references missing kpId ${c.kpId}`);
       else if (target.mod !== c.mod) errors.push(`${meta.id}: card ${c.id} mod mismatch (${c.mod} vs ${target.mod})`);
-      for (const [field, val] of [['qZh', c.qZh], ['aZh', c.aZh], ['aEn', c.aEn]]) {
+      for (const [field, val] of [['qZh', c.qZh], ['aZh', c.aZh], ['qEn', c.qEn], ['aEn', c.aEn]]) {
         if (val && (/<[a-z/]/i.test(val) || val.includes('**'))) {
           errors.push(`${meta.id}: card ${c.id}.${field} contains HTML or markdown bold`);
+        }
+      }
+      if (meta.bilingual) {
+        if (!c.qEn?.trim() || CJK_RE.test(c.qEn)) errors.push(`${meta.id}: card ${c.id} bad qEn`);
+        if (!c.aEn?.trim() || CJK_RE.test(c.aEn)) errors.push(`${meta.id}: card ${c.id} bad aEn`);
+        if ((c.takeawaysZh?.length ?? 0) > 0) {
+          if (
+            !Array.isArray(c.takeawaysEn) ||
+            c.takeawaysEn.length !== c.takeawaysZh.length ||
+            c.takeawaysEn.some((t) => !t?.trim() || CJK_RE.test(t) || /<[a-z/]/i.test(t) || t.includes('**'))
+          ) {
+            errors.push(`${meta.id}: card ${c.id} bad takeawaysEn`);
+          }
+        }
+        const enCardFormula = c.formulaEn ?? c.formula;
+        if (enCardFormula && CJK_RE.test(enCardFormula)) {
+          errors.push(`${meta.id}: card ${c.id} formulaEn contains CJK`);
         }
       }
     }
@@ -133,6 +185,22 @@ try {
         }
         if (meta.id !== 'frm' && !q.trapNotesZh.startsWith('排雷：')) {
           errors.push(`${meta.id}: quiz ${q.id} trapNotesZh must open with 排雷：`);
+        }
+      }
+      if (meta.bilingual) {
+        if (!q.topicEn?.trim() || CJK_RE.test(q.topicEn)) errors.push(`${meta.id}: quiz ${q.id} bad topicEn`);
+        if (!q.qEn?.trim() || CJK_RE.test(q.qEn)) errors.push(`${meta.id}: quiz ${q.id} bad qEn`);
+        if (
+          !Array.isArray(q.optsEn) ||
+          q.optsEn.length !== 4 ||
+          q.optsEn.some((o) => !o?.trim() || CJK_RE.test(o)) ||
+          new Set(q.optsEn.map((o) => o.trim().toLowerCase())).size !== 4
+        ) {
+          errors.push(`${meta.id}: quiz ${q.id} optsEn invalid or contains CJK`);
+        }
+        if (!q.expEn?.trim() || CJK_RE.test(q.expEn)) errors.push(`${meta.id}: quiz ${q.id} bad expEn`);
+        if (!q.trapNotesEn?.trim() || CJK_RE.test(q.trapNotesEn)) {
+          errors.push(`${meta.id}: quiz ${q.id} bad trapNotesEn`);
         }
       }
     }

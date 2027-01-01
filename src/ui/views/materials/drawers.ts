@@ -391,6 +391,7 @@ export function renderInlineEditCard(ctx: MaterialsViewHost,
             title: draft.title,
             text: record.rawText,
             outline: record.analysis.outline,
+            lang,
           });
         }
         const cleanGrp = sanitizeCatalogGroup(draft.catalogGroup);

@@ -5,11 +5,15 @@ import {
   formatLocalizedDomainLabel,
   isChineseDominantMaterial,
   isEquivalentBuiltinPolicyGroup,
+  localizeCatalogGroup,
+  localizeGeneratedBoilerplate,
   matchesCatalogFilter,
 } from '../../src/core/catalog';
+import { extractPolicyAnalysis } from '../../src/core/documentPack';
 import { renderSafeMarkdown } from '../../src/core/markdown';
+import { analyzeMaterialContent } from '../../src/core/materialsAnalyzer';
 import { buildStandaloneOriginalHtml } from '../../src/core/originalHtmlView';
-import { searchCurriculum } from '../../src/core/search';
+import { filterHubDirectory, searchCurriculum } from '../../src/core/search';
 import {
   BUILTIN_POLICY_GUIDE_ID,
   BUILTIN_POLICY_GUIDE_STUB,
@@ -23,6 +27,8 @@ import {
   BUILTIN_POLICY_GUIDE_EN,
   SAMPLE_FINDECK_POLICY_PACK_JSON_EN,
 } from '../../src/data/builtinPolicyGuideEn';
+import { SAMPLE_COURSE_PACK_V2_OBJ } from '../../src/data/coursePackTemplates';
+import { COURSES, loadAllCourseCorpora } from '../../src/data/courses/registry';
 import { FLASHCARDS } from '../../src/data/flashcards';
 import { KNOWLEDGE_POINTS } from '../../src/data/knowledgePoints';
 import type { MaterialRecord } from '../../src/data/materialsTypes';
@@ -31,7 +37,7 @@ import type { StorageAdapter } from '../../src/data/types';
 import { localizeDualMessage, localizeErrorMessage } from '../../src/ui/dom';
 import { AppStore } from '../../src/ui/store';
 
-const CJK_RE = /[\u4e00-\u9fff]/;
+const CJK_RE = /[\p{Script=Han}\u3000-\u303f\ufe30-\ufe4f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]/u;
 
 function makeMemoryStorage(): StorageAdapter {
   const map = new Map<string, string>();
@@ -226,5 +232,269 @@ describe('EN-Mode Localization Parity & Zero-CJK Leak Guardrails', () => {
     expect(fullEn.rawTextLoaded).toBe(true);
     expect(fullEn.title).toBe(BUILTIN_POLICY_GUIDE_EN.title);
     expect(store.getAllCatalogMaterials()[0].rawText).not.toMatch(CJK_RE);
+  });
+
+  it('ships complete CJK-free EN corpora across all 3 built-in courses (FRM, Acct, Marx) and Sample Course Pack', async () => {
+    const corpora = await loadAllCourseCorpora();
+    for (let i = 0; i < COURSES.length; i += 1) {
+      const meta = COURSES[i];
+      const corpus = corpora[i];
+      expect(meta.bilingual, `${meta.id} must be bilingual`).toBe(true);
+      expect(meta.titleEn).not.toMatch(CJK_RE);
+      expect(meta.groupEn).not.toMatch(CJK_RE);
+      for (const m of meta.modules) {
+        expect(m.titleEn).not.toMatch(CJK_RE);
+        expect(m.summaryEn).not.toMatch(CJK_RE);
+      }
+      for (const s of meta.spine) {
+        expect(s.titleEn).not.toMatch(CJK_RE);
+        expect(s.subtitleEn).not.toMatch(CJK_RE);
+      }
+      for (const kp of corpus.knowledgePoints) {
+        expect(kp.anchorEn ?? kp.anchor, `${kp.id} anchorEn`).not.toMatch(CJK_RE);
+        expect(kp.modLabelEn, `${kp.id} modLabelEn`).not.toMatch(CJK_RE);
+        expect(kp.titleEn, `${kp.id} titleEn`).not.toMatch(CJK_RE);
+        expect(kp.essenceEn.trim().length, `${kp.id} essenceEn`).toBeGreaterThan(0);
+        expect(kp.essenceEn, `${kp.id} essenceEn CJK`).not.toMatch(CJK_RE);
+        expect(kp.headersEn.length, `${kp.id} headersEn len`).toBe(kp.headersZh.length);
+        for (const h of kp.headersEn) expect(h, `${kp.id} headerEn`).not.toMatch(CJK_RE);
+        for (const row of kp.rows) {
+          expect(row.en.length, `${kp.id} row.en len`).toBe(row.zh.length);
+          for (const cell of row.en) {
+            expect(cell.trim().length).toBeGreaterThan(0);
+            expect(cell, `${kp.id} row cell`).not.toMatch(CJK_RE);
+          }
+        }
+        expect(kp.formulaEn ?? kp.formula, `${kp.id} formulaEn`).not.toMatch(CJK_RE);
+        expect(kp.pitfallEn.trim().length, `${kp.id} pitfallEn`).toBeGreaterThan(0);
+        expect(kp.pitfallEn, `${kp.id} pitfallEn CJK`).not.toMatch(CJK_RE);
+        if (kp.figure) {
+          expect(kp.figure.titleEn ?? '', `${kp.id} fig.titleEn`).toBeTruthy();
+          expect(kp.figure.titleEn ?? '').not.toMatch(CJK_RE);
+          expect(kp.figure.nodesEn?.length ?? 0, `${kp.id} fig.nodesEn`).toBe(kp.figure.nodesZh.length);
+          for (const n of kp.figure.nodesEn ?? []) expect(n).not.toMatch(CJK_RE);
+          if (kp.figure.captionZh) {
+            expect(kp.figure.captionEn ?? '').toBeTruthy();
+            expect(kp.figure.captionEn ?? '').not.toMatch(CJK_RE);
+          }
+        }
+      }
+      for (const c of corpus.flashcards) {
+        expect(c.qEn.trim().length, `${c.id} qEn`).toBeGreaterThan(0);
+        expect(c.qEn).not.toMatch(CJK_RE);
+        expect(c.aEn.trim().length, `${c.id} aEn`).toBeGreaterThan(0);
+        expect(c.aEn).not.toMatch(CJK_RE);
+        if (c.takeawaysZh?.length) {
+          expect(c.takeawaysEn?.length).toBe(c.takeawaysZh.length);
+          for (const t of c.takeawaysEn ?? []) expect(t).not.toMatch(CJK_RE);
+        }
+        if (c.formula) {
+          expect(c.formulaEn ?? c.formula, `${c.id} formulaEn`).not.toMatch(CJK_RE);
+        }
+      }
+      for (const q of corpus.quizzes) {
+        expect(q.topicEn.trim().length, `${q.id} topicEn`).toBeGreaterThan(0);
+        expect(q.topicEn).not.toMatch(CJK_RE);
+        expect(q.qEn.trim().length, `${q.id} qEn`).toBeGreaterThan(0);
+        expect(q.qEn).not.toMatch(CJK_RE);
+        expect(q.optsEn).toHaveLength(4);
+        for (const o of q.optsEn) {
+          expect(o.trim().length).toBeGreaterThan(0);
+          expect(o).not.toMatch(CJK_RE);
+        }
+        expect(q.expEn.trim().length, `${q.id} expEn`).toBeGreaterThan(0);
+        expect(q.expEn).not.toMatch(CJK_RE);
+        expect(q.trapNotesEn.trim().length, `${q.id} trapNotesEn`).toBeGreaterThan(0);
+        expect(q.trapNotesEn).not.toMatch(CJK_RE);
+      }
+    }
+
+    // Canonical sample course pack is also bilingual and CJK-free across all EN fields
+    expect(SAMPLE_COURSE_PACK_V2_OBJ.bilingual).toBe(true);
+    expect(SAMPLE_COURSE_PACK_V2_OBJ.titleEn).not.toMatch(CJK_RE);
+    expect(SAMPLE_COURSE_PACK_V2_OBJ.groupEn).not.toMatch(CJK_RE);
+    expect(SAMPLE_COURSE_PACK_V2_OBJ.summaryEn ?? '').toBeTruthy();
+    expect(SAMPLE_COURSE_PACK_V2_OBJ.summaryEn ?? '').not.toMatch(CJK_RE);
+    for (const m of SAMPLE_COURSE_PACK_V2_OBJ.modules) {
+      expect(m.titleEn).not.toMatch(CJK_RE);
+      expect(m.summaryEn).not.toMatch(CJK_RE);
+    }
+    for (const s of SAMPLE_COURSE_PACK_V2_OBJ.spine) {
+      expect(s.titleEn).not.toMatch(CJK_RE);
+      expect(s.subtitleEn).not.toMatch(CJK_RE);
+    }
+    for (const kp of SAMPLE_COURSE_PACK_V2_OBJ.knowledgePoints) {
+      expect(kp.modLabelEn).not.toMatch(CJK_RE);
+      expect(kp.titleEn).not.toMatch(CJK_RE);
+      expect(kp.anchorEn ?? kp.anchor).not.toMatch(CJK_RE);
+      expect(kp.essenceEn).not.toMatch(CJK_RE);
+      for (const h of kp.headersEn) expect(h).not.toMatch(CJK_RE);
+      for (const r of kp.rows) for (const cell of r.en) expect(cell).not.toMatch(CJK_RE);
+      expect(kp.formulaEn ?? kp.formula).not.toMatch(CJK_RE);
+      expect(kp.pitfallEn).not.toMatch(CJK_RE);
+      if (kp.figure) {
+        expect(kp.figure.titleEn ?? '').not.toMatch(CJK_RE);
+        for (const n of kp.figure.nodesEn ?? []) expect(n).not.toMatch(CJK_RE);
+        expect(kp.figure.captionEn ?? '').not.toMatch(CJK_RE);
+      }
+    }
+    for (const c of SAMPLE_COURSE_PACK_V2_OBJ.flashcards) {
+      expect(c.qEn).not.toMatch(CJK_RE);
+      expect(c.aEn).not.toMatch(CJK_RE);
+      for (const t of c.takeawaysEn ?? []) expect(t).not.toMatch(CJK_RE);
+      expect(c.formulaEn ?? c.formula ?? '').not.toMatch(CJK_RE);
+    }
+    for (const q of SAMPLE_COURSE_PACK_V2_OBJ.quizzes) {
+      expect(q.topicEn).not.toMatch(CJK_RE);
+      expect(q.qEn).not.toMatch(CJK_RE);
+      for (const o of q.optsEn) expect(o).not.toMatch(CJK_RE);
+      expect(q.expEn).not.toMatch(CJK_RE);
+      expect(q.trapNotesEn).not.toMatch(CJK_RE);
+    }
+  });
+
+  it('localizes catalog groups, cloud HTTP errors, EN analyzer fallbacks, and Hub search snippet prefixes cleanly', () => {
+    expect(localizeCatalogGroup('course', '会计学原理', 'en')).toBe('Principles of Accounting');
+    expect(localizeCatalogGroup('course', '马克思主义基本原理', 'en')).toBe('Basic Principles of Marxism');
+    expect(localizeCatalogGroup('academics', '学籍与评优', 'en')).toBe('Academic Status & Merit');
+
+    // Cloud HTTP error format splits cleanly at Chinese period + " / "
+    expect(
+      localizeDualMessage('en', '云端请求失败（HTTP 502）。 / Cloud request failed (HTTP 502).')
+    ).toBe('Cloud request failed (HTTP 502).');
+
+    // EN-mode local analyzer & policy extractor emit zero CJK defaults
+    const analyzed = analyzeMaterialContent({
+      fileName: 'lab-rules.md',
+      format: 'md',
+      text: '# Safety Policy\nArticle 1 Students must wear goggles before entering the lab.\nIf goggles are missing, entry is denied.',
+      lang: 'en',
+    });
+    expect(analyzed.summary).not.toMatch(CJK_RE);
+    for (const d of analyzed.flashcardDrafts) {
+      expect(d.q).not.toMatch(CJK_RE);
+    }
+    const pol = extractPolicyAnalysis({
+      title: 'Lab Safety',
+      text: 'Article 1 Students must not bring food into the lab.',
+      outline: [],
+      lang: 'en',
+    });
+    expect(pol.scope.audience).not.toMatch(CJK_RE);
+    expect(pol.scope.effectiveDate).not.toMatch(CJK_RE);
+    expect(pol.scope.issuingBody).not.toMatch(CJK_RE);
+    for (const rl of pol.redLines) expect(rl.consequence).not.toMatch(CJK_RE);
+    for (const fq of pol.faqs) expect(fq.question).not.toMatch(CJK_RE);
+
+    // EN-mode Hub search snippet prefixes stay English even when a custom uploaded course has empty *En fields
+    const zhOnlyCourseSearch = filterHubDirectory(
+      '特殊词条',
+      {
+        courses: [
+          {
+            id: 'dyn:test',
+            metaText: '测试课',
+            modules: [{ id: 'm1', code: 'M1', titleZh: '模块一', titleEn: 'M1', summaryZh: '', summaryEn: '' }],
+            knowledgePoints: [],
+            flashcards: [
+              { id: 't-c01', kpId: 'kp-t-m1-1', mod: 'm1', qZh: '特殊词条闪卡问题', qEn: '', aZh: '答案', aEn: '' },
+            ],
+            quizzes: [
+              {
+                id: 't-q01',
+                kpId: 'kp-t-m1-1',
+                mod: 'm1',
+                topicZh: '特殊词条专题',
+                topicEn: '',
+                qZh: '特殊词条题目',
+                qEn: '',
+                optsZh: ['1', '2', '3', '4'],
+                optsEn: ['', '', '', ''],
+                ans: 0,
+                expZh: '解析',
+                expEn: '',
+                trapNotesZh: '排雷',
+                trapNotesEn: '',
+              },
+            ],
+          },
+        ],
+        materials: [],
+      },
+      'en'
+    );
+    expect(zhOnlyCourseSearch.courses['dyn:test'].snippets.some((s) => s.label.startsWith('Card · '))).toBe(true);
+    expect(zhOnlyCourseSearch.courses['dyn:test'].snippets.some((s) => s.label.startsWith('Quiz · '))).toBe(true);
+  });
+
+  it('dynamically localizes persisted FinDeck-generated boilerplate bidirectionally (ZH <-> EN) without touching user prose', () => {
+    const zhAnalyzed = analyzeMaterialContent({
+      fileName: 'campus-policy.md',
+      format: 'md',
+      text: '# Campus Policy\nArticle 1 Students must not share lab badges.\nIf a badge is shared, access is revoked.',
+      lang: 'zh',
+    });
+    const zhPol = extractPolicyAnalysis({
+      title: 'Campus Policy',
+      text: 'Article 1 Students must not share lab badges.\nIf a badge is shared, access is revoked.',
+      outline: [],
+      lang: 'zh',
+    });
+
+    // Persisted ZH-generated defaults localize cleanly to EN at render time
+    expect(localizeGeneratedBoilerplate(zhPol.scope.audience, 'en')).not.toMatch(CJK_RE);
+    expect(localizeGeneratedBoilerplate(zhPol.scope.effectiveDate, 'en')).not.toMatch(CJK_RE);
+    expect(localizeGeneratedBoilerplate(zhPol.scope.issuingBody, 'en')).not.toMatch(CJK_RE);
+    for (const rl of zhPol.redLines) {
+      expect(localizeGeneratedBoilerplate(rl.consequence, 'en')).not.toMatch(CJK_RE);
+      expect(localizeGeneratedBoilerplate(rl.clauseRef, 'en')).not.toMatch(CJK_RE);
+    }
+    for (const dr of zhPol.decisionRules) {
+      expect(localizeGeneratedBoilerplate(dr.scenario, 'en')).not.toMatch(CJK_RE);
+    }
+    for (const fq of zhPol.faqs) {
+      expect(localizeGeneratedBoilerplate(fq.question, 'en')).not.toMatch(CJK_RE);
+    }
+    for (const fc of zhAnalyzed.flashcardDrafts) {
+      expect(localizeGeneratedBoilerplate(fc.q, 'en')).not.toMatch(CJK_RE);
+    }
+
+    // Legacy bilingual glossary flashcard draft extracts English term with zero CJK leak
+    expect(localizeGeneratedBoilerplate('解释术语：资产（Assets）', 'en')).toBe(
+      'Define term: Assets'
+    );
+    expect(localizeGeneratedBoilerplate('解释术语：资产（Assets）', 'en')).not.toMatch(CJK_RE);
+
+    // Reverse round-trip: unmistakably FinDeck-generated long EN sentences flip back to ZH,
+    // while short user-authored English labels ("Student", "Step 1", "Related Clause") stay untouched!
+    const enPol = extractPolicyAnalysis({
+      title: 'Campus Policy',
+      text: 'Article 1 Students must not share lab badges.',
+      outline: [],
+      lang: 'en',
+    });
+    expect(localizeGeneratedBoilerplate(enPol.scope.audience, 'zh')).toContain('未在正文中自动识别');
+    expect(localizeGeneratedBoilerplate(enPol.scope.effectiveDate, 'zh')).toContain('生效条款');
+    expect(localizeGeneratedBoilerplate(enPol.redLines[0].consequence, 'zh')).toContain('触碰红线');
+    expect(localizeGeneratedBoilerplate('Verify this option against the course key points.', 'zh')).toBe(
+      '请对照课程要点核验该选项。'
+    );
+    expect(localizeGeneratedBoilerplate('Student', 'zh')).toBe('Student');
+    expect(localizeGeneratedBoilerplate('Step 1', 'zh')).toBe('Step 1');
+    expect(localizeGeneratedBoilerplate('Related Clause', 'zh')).toBe('Related Clause');
+    expect(localizeGeneratedBoilerplate('Define term: Assets', 'zh')).toBe('Define term: Assets');
+    expect(localizeGeneratedBoilerplate('Custom user authored sentence.', 'en')).toBe(
+      'Custom user authored sentence.'
+    );
+    expect(localizeGeneratedBoilerplate('自定义原文条款内容', 'en')).toBe('自定义原文条款内容');
+
+    // Sample pack m2-1 accurately distinguishes AVC < P < ATC from shutdown point P = min AVC
+    const shutdownKp = SAMPLE_COURSE_PACK_V2_OBJ.knowledgePoints.find(
+      (k) => k.id === 'kp-micro-demo-m2-1'
+    )!;
+    expect(shutdownKp.essenceEn).toContain('AVC < P < ATC');
+    expect(shutdownKp.essenceEn).toContain('P = min AVC');
+    expect(shutdownKp.rows.some((r) => r.en[0].includes('AVC < P < ATC'))).toBe(true);
+    expect(shutdownKp.rows.some((r) => r.en[0].includes('P = min AVC'))).toBe(true);
   });
 });

@@ -29,6 +29,7 @@ export interface KnowledgePoint {
   modLabelZh: string;
   modLabelEn: string;
   anchor: string;
+  anchorEn?: string;
   titleZh: string;
   titleEn: string;
   essenceZh: string;
@@ -70,6 +71,7 @@ export interface Flashcard {
   takeawaysZh?: string[];
   takeawaysEn?: string[];
   formula?: string;
+  formulaEn?: string;
 }
 
 export interface SM2CardState {

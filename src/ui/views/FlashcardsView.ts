@@ -331,8 +331,9 @@ export class FlashcardsView {
         answerBox.appendChild(ul);
       }
 
-      if (card.formula) {
-        answerBox.appendChild(el('pre', { className: 'formula-box', text: card.formula }));
+      const cardFormula = lang === 'en' ? (card.formulaEn || card.formula) : card.formula;
+      if (cardFormula) {
+        answerBox.appendChild(el('pre', { className: 'formula-box', text: cardFormula }));
       }
 
       const cardFooter = el('div', { className: 'kp-actions' });

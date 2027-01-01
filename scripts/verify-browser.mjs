@@ -1012,6 +1012,279 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     `Multi-course & figure-beside-data gate failed: ${JSON.stringify(multiCourseCheck)}`
   );
 
+  // 6c. Full EN-Mode Zero-CJK DOM Regression Gate (runs after cold-entry CSS gate and before Step 7 uploads Chinese test docs)
+  const enZeroCjkGate = await cdp.evaluate(`
+    const CJK_RE = /[\\p{Script=Han}\\u3000-\\u303f\\ufe30-\\ufe4f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65]/u;
+    const isVisibleEl = (el) => {
+      if (!el || el.closest('[hidden], script, style, noscript')) return false;
+      const st = window.getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden';
+    };
+    const isAllowedZhToggle = (el) => {
+      const btn = el.closest('[role="group"][aria-label="Language Mode"] button[data-lang="zh"]');
+      if (!btn) return false;
+      const t = (btn.textContent || '').trim();
+      return t === '中' || t === '中文';
+    };
+    const waitFor = async (predicate, desc, timeoutMs = 3000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      throw new Error('Timed out waiting for: ' + desc);
+    };
+    const clickRequired = (selector, desc) => {
+      const candidates = Array.from(document.querySelectorAll(selector));
+      const el = candidates.find((c) => isVisibleEl(c) && !c.disabled) || candidates[0];
+      if (!el) throw new Error('Missing required control: ' + desc + ' (' + selector + ')');
+      if (el.disabled) throw new Error('Control is disabled: ' + desc + ' (' + selector + ')');
+      el.click();
+      return el;
+    };
+    const collectLeaks = (label) => {
+      const leaks = [];
+      if (CJK_RE.test(document.title)) leaks.push(label + ':title:' + document.title);
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const txt = (node.nodeValue || '').trim();
+        if (!txt || !CJK_RE.test(txt)) continue;
+        const parent = node.parentElement;
+        if (!parent || !isVisibleEl(parent)) continue;
+        if (isAllowedZhToggle(parent)) continue;
+        leaks.push(label + ':text:' + txt.slice(0, 60));
+        if (leaks.length >= 16) break;
+      }
+      for (const el of document.querySelectorAll('[placeholder], [title], [aria-label]')) {
+        if (!isVisibleEl(el) || isAllowedZhToggle(el)) continue;
+        for (const attr of ['placeholder', 'title', 'aria-label']) {
+          const val = el.getAttribute(attr) || '';
+          if (val && CJK_RE.test(val)) {
+            leaks.push(label + ':' + attr + ':' + val.slice(0, 48));
+          }
+        }
+      }
+      return leaks;
+    };
+
+    const allLeaks = [];
+    const stepsCompleted = [];
+
+    clickRequired('[data-action="sidebar-back-hub"]', 'sidebar back to Hub');
+    await waitFor(() => Boolean(document.querySelector('[data-hub-open="builtin-course-acct"]')), 'Hub loaded');
+
+    clickRequired('[role="group"][aria-label="Language Mode"] button[data-lang="en"]', 'EN language toggle');
+    await waitFor(() => document.documentElement.lang === 'en', 'html lang=en');
+
+    // Hub in EN mode (zero CJK + zero 'ZH' source-lang badge on all 3 built-in courses)
+    const zhBadgesOnBuiltin = document.querySelectorAll('[data-source-lang="zh"]').length;
+    allLeaks.push(...collectLeaks('hub'));
+    stepsCompleted.push('hub');
+
+    // Hub EN Search results & snippet verification (verifies concrete hit & EN snippet prefixes with zero CJK)
+    const hubSearchInput = document.querySelector('input[data-search="hub-directory"]');
+    if (!hubSearchInput) throw new Error('Missing Hub search input');
+    hubSearchInput.value = 'Accrual';
+    hubSearchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(
+      () => {
+        const leaf = document.querySelector('[data-tree-kp="kp-acct-m1-2"] .hub-child-text');
+        return Boolean(leaf && /Accrual/i.test(leaf.textContent || ''));
+      },
+      'Hub KP search result rendered for Accrual'
+    );
+    allLeaks.push(...collectLeaks('hub-search-kp'));
+    hubSearchInput.value = 'HWM';
+    hubSearchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(
+      () =>
+        !document.querySelector('[data-tree-kp="kp-acct-m1-2"]') &&
+        Array.from(document.querySelectorAll('.hub-child-leaf .hub-child-text')).some((el) =>
+          /HWM/i.test(el.textContent || '')
+        ),
+      'Hub HWM search hit rendered and previous Accrual hit replaced'
+    );
+    allLeaks.push(...collectLeaks('hub-search-hwm'));
+    hubSearchInput.value = 'zzz_no_such_findeck_term_999';
+    hubSearchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(
+      () => document.querySelectorAll('.hub-child-leaf').length === 0,
+      'Hub zero-match search clears leaf hits'
+    );
+    allLeaks.push(...collectLeaks('hub-search-empty'));
+    hubSearchInput.value = '';
+    hubSearchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(() => Boolean(document.querySelector('[data-hub-open="builtin-course-acct"]')), 'Hub search cleared');
+    stepsCompleted.push('hub-search');
+
+    // Accounting (acct): Notes (All Modules + interactive equation) + Flashcards + Quiz
+    clickRequired('[data-hub-open="builtin-course-acct"]', 'open Acct course');
+    await waitFor(() => Boolean(document.querySelector('[id^="kp-acct-"]')), 'Acct notes loaded');
+    clickRequired('[data-action="notes-toggle-all-desktop"]', 'Acct expand all modules');
+    await waitFor(() => document.querySelectorAll('[id^="kp-acct-"]').length >= 16, 'Acct all 16 KPs visible');
+    const eqBefore = document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '';
+    clickRequired('[data-acct-tx="both-increase"]', 'Acct equation +10 tx');
+    await waitFor(
+      () => (document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '') !== eqBefore,
+      'Acct equation updated'
+    );
+    allLeaks.push(...collectLeaks('acct-notes'));
+    clickRequired('[data-acct-tx="reset"]', 'Acct equation reset');
+    await waitFor(
+      () => (document.querySelector('[data-diagram="accounting-equation"] svg')?.getAttribute('aria-label') || '').includes('Assets 100'),
+      'Acct equation reset to 100'
+    );
+    stepsCompleted.push('acct-notes');
+
+    clickRequired('.workbench-sidebar [data-tab="cards"]', 'Acct cards tab');
+    await waitFor(() => Boolean(document.querySelector('[data-action="flip-card"]')), 'Acct flashcard visible');
+    clickRequired('[data-action="flip-card"]', 'Acct flip card');
+    await waitFor(() => Boolean(document.querySelector('.flashcard-answer')), 'Acct card answer visible');
+    allLeaks.push(...collectLeaks('acct-cards'));
+    stepsCompleted.push('acct-cards');
+
+    clickRequired('.workbench-sidebar [data-tab="quiz"]', 'Acct quiz tab');
+    await waitFor(() => Boolean(document.querySelector('[data-quiz-id="acct-q01"] [data-quiz-option="0"]')), 'Acct quiz visible');
+    clickRequired('[data-quiz-id="acct-q01"] [data-quiz-option="0"]', 'Acct answer q01');
+    await waitFor(() => Boolean(document.querySelector('[data-quiz-id="acct-q01"] .quiz-feedback')), 'Acct quiz feedback visible');
+    allLeaks.push(...collectLeaks('acct-quiz'));
+    stepsCompleted.push('acct-quiz');
+
+    // Marxism (marx): Notes (All Modules + cycle/flow figures) + Flashcards + Quiz
+    clickRequired('[data-course-switch="marx"]', 'switch to Marx course');
+    await waitFor(() => (document.querySelector('.workbench-sidebar')?.innerText || '').includes('Marxism'), 'Marx active');
+    clickRequired('.workbench-sidebar [data-tab="notes"]', 'Marx notes tab');
+    await waitFor(() => Boolean(document.querySelector('[id^="kp-marx-"]')), 'Marx notes visible');
+    clickRequired('[data-action="notes-toggle-all-desktop"]', 'Marx expand all modules');
+    await waitFor(() => document.querySelectorAll('[id^="kp-marx-"]').length >= 16, 'Marx all 16 KPs visible');
+    allLeaks.push(...collectLeaks('marx-notes'));
+    stepsCompleted.push('marx-notes');
+
+    clickRequired('.workbench-sidebar [data-tab="cards"]', 'Marx cards tab');
+    await waitFor(() => Boolean(document.querySelector('[data-action="flip-card"]')), 'Marx flashcard visible');
+    clickRequired('[data-action="flip-card"]', 'Marx flip card');
+    await waitFor(() => Boolean(document.querySelector('.flashcard-answer')), 'Marx card answer visible');
+    allLeaks.push(...collectLeaks('marx-cards'));
+    stepsCompleted.push('marx-cards');
+
+    clickRequired('.workbench-sidebar [data-tab="quiz"]', 'Marx quiz tab');
+    await waitFor(() => Boolean(document.querySelector('[data-quiz-id="marx-q01"] [data-quiz-option="0"]')), 'Marx quiz visible');
+    clickRequired('[data-quiz-id="marx-q01"] [data-quiz-option="0"]', 'Marx answer q01');
+    await waitFor(() => Boolean(document.querySelector('[data-quiz-id="marx-q01"] .quiz-feedback')), 'Marx quiz feedback visible');
+    allLeaks.push(...collectLeaks('marx-quiz'));
+    stepsCompleted.push('marx-quiz');
+
+    // FRM: Notes + Tools
+    clickRequired('[data-course-switch="frm"]', 'switch to FRM course');
+    await waitFor(() => (document.querySelector('.workbench-sidebar')?.innerText || '').includes('Financial Markets'), 'FRM active');
+    clickRequired('.workbench-sidebar [data-tab="notes"]', 'FRM notes tab');
+    await waitFor(() => Boolean(document.querySelector('[id^="kp-m"]')), 'FRM notes visible');
+    clickRequired('[data-action="notes-toggle-all-desktop"]', 'FRM expand all modules');
+    await waitFor(() => document.querySelectorAll('[id^="kp-m"]').length >= 12, 'FRM all 12 KPs visible');
+    allLeaks.push(...collectLeaks('frm-notes'));
+    stepsCompleted.push('frm-notes');
+
+    clickRequired('.workbench-sidebar [data-tab="tools"]', 'FRM tools tab');
+    await waitFor(() => Boolean(document.querySelector('[data-sandbox="bsm"]')), 'FRM tools visible');
+    allLeaks.push(...collectLeaks('frm-tools'));
+    stepsCompleted.push('frm-tools');
+
+    // Policy 6-Panel + Upload Panel + Submissions Dialog in EN mode
+    clickRequired('.workbench-sidebar [data-tab="materials"]', 'Materials tab');
+    await waitFor(() => Boolean(document.querySelector('#policy-scope')), 'Policy 6-panel visible');
+    allLeaks.push(...collectLeaks('materials-policy'));
+    stepsCompleted.push('materials-policy');
+
+    clickRequired('[data-action="toggle-upload-panel"]', 'open Upload panel');
+    await waitFor(() => Boolean(document.querySelector('input[data-input="material-file"]')), 'Upload panel open');
+    allLeaks.push(...collectLeaks('materials-upload'));
+    clickRequired('[data-action="toggle-upload-panel"]', 'close Upload panel');
+    await waitFor(() => !document.querySelector('input[data-input="material-file"]'), 'Upload panel closed');
+    stepsCompleted.push('materials-upload');
+
+    clickRequired('[data-action="open-submit-portal"]', 'open Submissions modal');
+    await waitFor(() => Boolean(document.querySelector('[data-submissions-dialog="true"]')), 'Submissions modal open');
+    allLeaks.push(...collectLeaks('submissions-modal'));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await waitFor(() => !document.querySelector('[data-submissions-dialog="true"]'), 'Submissions modal closed');
+    stepsCompleted.push('submissions-modal');
+
+    return {
+      ok: zhBadgesOnBuiltin === 0 && allLeaks.length === 0 && stepsCompleted.length === 13,
+      zhBadgesOnBuiltin,
+      stepsCompleted,
+      leaks: allLeaks,
+    };
+  `);
+  assert(
+    enZeroCjkGate.ok,
+    `EN-Mode Zero-CJK DOM Regression Gate failed: ${JSON.stringify(enZeroCjkGate)}`
+  );
+
+  // 6d. Mobile EN-Mode Zero-CJK + Zero-Overflow Spot Check (390x844), then cleanly restore Desktop + BI mode
+  await cdp.setViewport(390, 844, true);
+  const mobileEnGate = await cdp.evaluate(`
+    const CJK_RE = /[\\p{Script=Han}\\u3000-\\u303f\\ufe30-\\ufe4f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65]/u;
+    const isVisibleEl = (el) => {
+      if (!el || el.closest('[hidden], script, style, noscript')) return false;
+      const st = window.getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden';
+    };
+    const isAllowedZhToggle = (el) => {
+      const btn = el.closest('[role="group"][aria-label="Language Mode"] button[data-lang="zh"]');
+      if (!btn) return false;
+      const t = (btn.textContent || '').trim();
+      return t === '中' || t === '中文';
+    };
+    const scanMobile = (label) => {
+      const leaks = [];
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const txt = (node.nodeValue || '').trim();
+        if (!txt || !CJK_RE.test(txt)) continue;
+        const parent = node.parentElement;
+        if (!parent || !isVisibleEl(parent) || isAllowedZhToggle(parent)) continue;
+        leaks.push(label + ':' + txt.slice(0, 60));
+      }
+      return leaks;
+    };
+    await new Promise((r) => setTimeout(r, 120));
+    const leaks = [...scanMobile('mobile-en-materials')];
+    const overflow = document.documentElement.scrollWidth > window.innerWidth;
+    return {
+      ok: document.documentElement.lang === 'en' && leaks.length === 0 && !overflow,
+      leaks,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  `);
+  assert(mobileEnGate.ok, `Mobile EN-mode gate failed: ${JSON.stringify(mobileEnGate)}`);
+  await cdp.setViewport(1440, 900, false);
+
+  // Verify ZH and BI toggles work cleanly before proceeding to Step 7+
+  const langRestoreGate = await cdp.evaluate(`
+    const qBtn = (mode) =>
+      document.querySelector('[role="group"][aria-label="Language Mode"] button[data-lang="' + mode + '"]');
+    const zhBtn = qBtn('zh');
+    if (!zhBtn) throw new Error('ZH language switcher button missing');
+    zhBtn.click();
+    await new Promise((r) => setTimeout(r, 100));
+    const zhOk =
+      document.documentElement.lang === 'zh-CN' &&
+      qBtn('zh')?.getAttribute('aria-pressed') === 'true';
+    const biBtn = qBtn('bi');
+    if (!biBtn) throw new Error('BI language switcher button missing');
+    biBtn.click();
+    await new Promise((r) => setTimeout(r, 120));
+    const biOk =
+      document.documentElement.lang === 'zh-CN' &&
+      qBtn('bi')?.getAttribute('aria-pressed') === 'true';
+    return { ok: zhOk && biOk, zhOk, biOk };
+  `);
+  assert(langRestoreGate.ok, `Language restore gate failed: ${JSON.stringify(langRestoreGate)}`);
+
   // 7. Dual-Channel Upload: Agent `.findeck.json` Pack + Raw `.md` Upload
   await cdp.evaluate(switchTabScript('materials'));
   const packUploadCheck = await cdp.evaluate(`
@@ -1059,6 +1332,39 @@ async function runBrowserSuite(cdp, baseUrl, shotDir) {
     };
   `);
   assert(packUploadCheck.ok, `Agent .findeck.json pack upload failed: ${JSON.stringify(packUploadCheck)}`);
+
+  // 7a-2. Verify persisted ZH-uploaded Policy keeps active scenario filter & shows Source: ZH badge when toggled to EN
+  const persistedPolicyLangToggleGate = await cdp.evaluate(`
+    const scenarioBtn = document.querySelector('[data-policy-scenario="门禁"]');
+    if (!scenarioBtn) throw new Error('Expected uploaded policy scenario pill missing');
+    scenarioBtn.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const cardsZh = document.querySelectorAll('[data-decision-id]').length;
+    const enBtn = document.querySelector('[role="group"][aria-label="Language Mode"] button[data-lang="en"]');
+    if (!enBtn) throw new Error('EN toggle missing during persisted policy check');
+    enBtn.click();
+    await new Promise((r) => setTimeout(r, 140));
+    const cardsEn = document.querySelectorAll('[data-decision-id]').length;
+    const scenarioPillStillActive = Boolean(
+      document.querySelector('[data-policy-scenario="门禁"].active')
+    );
+    const hasSourceZhBadge = Boolean(document.querySelector('[data-source-lang="zh"]'));
+    const biBtn = document.querySelector('[role="group"][aria-label="Language Mode"] button[data-lang="bi"]');
+    if (!biBtn) throw new Error('BI toggle missing after persisted policy check');
+    biBtn.click();
+    await new Promise((r) => setTimeout(r, 120));
+    return {
+      ok: cardsZh === 1 && cardsEn === 1 && scenarioPillStillActive && hasSourceZhBadge,
+      cardsZh,
+      cardsEn,
+      scenarioPillStillActive,
+      hasSourceZhBadge,
+    };
+  `);
+  assert(
+    persistedPolicyLangToggleGate.ok,
+    `Persisted ZH policy EN toggle & scenario filter gate failed: ${JSON.stringify(persistedPolicyLangToggleGate)}`
+  );
 
   // Also test raw .md upload
   const mdUploadCheck = await cdp.evaluate(`

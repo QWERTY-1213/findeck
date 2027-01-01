@@ -3,6 +3,7 @@ import '../../styles/materials.css';
 import {
   formatLocalizedDomainLabel,
   isChineseDominantMaterial,
+  localizeGeneratedBoilerplate,
   resolveMaterialCatalog,
 } from '../../core/catalog';
 import {
@@ -1193,7 +1194,9 @@ export class MaterialsView implements MaterialsViewHost {
         text: pickLangText(lang, '核心摘要', 'Executive Summary'),
       })
     );
-    summaryBox.appendChild(document.createTextNode(a.summary));
+    summaryBox.appendChild(
+      document.createTextNode(localizeGeneratedBoilerplate(a.summary, lang))
+    );
     pane.appendChild(summaryBox);
 
     if (a.outline.length > 0) {
@@ -1311,7 +1314,9 @@ export class MaterialsView implements MaterialsViewHost {
           attrs: { type: 'button' },
         });
         btn.appendChild(el('span', { className: 'callout-label', text: flipped ? 'ANSWER' : `CARD #${idx + 1}` }));
-        btn.appendChild(el('span', { text: flipped ? fc.a : fc.q }));
+        btn.appendChild(
+          el('span', { text: flipped ? fc.a : localizeGeneratedBoilerplate(fc.q, lang) })
+        );
         btn.addEventListener('click', () => {
           if (this.flippedDraftCards.has(cardKey)) {
             this.flippedDraftCards.delete(cardKey);

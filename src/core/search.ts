@@ -124,7 +124,7 @@ export function searchCurriculum(
   for (const kp of corpus.knowledgePoints) {
     const rowsText = kp.rows.map((r) => `${r.zh.join(' ')} ${r.en.join(' ')}`).join(' ');
     const score = scoreFields(phrase, tokens, [
-      { text: `${kp.id} ${kp.anchor} ${kp.modLabelZh} ${kp.modLabelEn}`, weight: 6 },
+      { text: `${kp.id} ${kp.anchor} ${kp.anchorEn ?? ''} ${kp.modLabelZh} ${kp.modLabelEn}`, weight: 6 },
       { text: `${kp.titleZh} ${kp.titleEn}`, weight: 10 },
       { text: `${kp.essenceZh} ${kp.essenceEn}`, weight: 5 },
       { text: `${kp.formula} ${kp.formulaEn ?? ''}`, weight: 6 },
@@ -141,7 +141,7 @@ export function searchCurriculum(
     const score = scoreFields(phrase, tokens, [
       { text: `${card.id} ${card.kpId}`, weight: 5 },
       { text: `${card.qZh} ${card.qEn}`, weight: 10 },
-      { text: card.formula ?? '', weight: 6 },
+      { text: `${card.formula ?? ''} ${card.formulaEn ?? ''}`, weight: 6 },
       { text: `${card.aZh} ${card.aEn} ${takeaways}`, weight: 4 },
     ]);
     if (score > 0) {
@@ -342,7 +342,7 @@ function matchHubCourse(
   if (snippets.length < 3 && currHits.flashcards.length > 0) {
     const fc = currHits.flashcards[0].item;
     snippets.push({
-      label: isEn && fc.qEn ? `Card · ${fc.qEn.slice(0, 28)}` : `闪卡 · ${fc.qZh.slice(0, 28)}`,
+      label: isEn ? `Card · ${(fc.qEn || fc.qZh).slice(0, 28)}` : `闪卡 · ${fc.qZh.slice(0, 28)}`,
       targetTab: 'cards',
       mod: fc.mod,
     });
@@ -350,7 +350,7 @@ function matchHubCourse(
   if (snippets.length < 3 && currHits.quizzes.length > 0) {
     const q = currHits.quizzes[0].item;
     snippets.push({
-      label: isEn && q.topicEn ? `Quiz · ${q.topicEn}` : `测验 · ${q.topicZh}`,
+      label: isEn ? `Quiz · ${q.topicEn || q.topicZh}` : `测验 · ${q.topicZh}`,
       targetTab: 'quiz',
       mod: q.mod,
     });

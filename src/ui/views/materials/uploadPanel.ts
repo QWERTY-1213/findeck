@@ -265,6 +265,7 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
           warning: parsed.warning,
           docTypeHint: presetDocHint,
           pptxMeta: parsed.pptxMeta,
+          lang,
         });
         const draftSection =
           fm?.catalogSection ??
@@ -631,6 +632,7 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
             text: d.parsed.rawText,
             frontmatter: d.frontmatter,
             outline: d.analysis.outline,
+            lang,
           }),
         };
       } else {
@@ -684,6 +686,7 @@ export function renderUploadPanel(ctx: MaterialsViewHost, lang: LangMode): HTMLE
                 text: d.parsed.rawText,
                 frontmatter: d.frontmatter,
                 outline: d.analysis.outline,
+                lang,
               }),
             };
           } else {

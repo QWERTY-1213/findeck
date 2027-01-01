@@ -106,7 +106,7 @@ export const COURSES: readonly CourseMeta[] = [
     cardIndex: ACCT_CARD_INDEX,
     quizIds: ACCT_QUIZ_IDS,
     hasTools: false,
-    bilingual: false,
+    bilingual: true,
     searchText:
       '会计学原理 会计学 基础会计 会计恒等式 借贷记账 复式记账 会计分录 财务报表 资产负债表 利润表 期末 Principles of Accounting SM-2 闪卡 记忆卡',
   },
@@ -124,7 +124,7 @@ export const COURSES: readonly CourseMeta[] = [
     cardIndex: MARX_CARD_INDEX,
     quizIds: MARX_QUIZ_IDS,
     hasTools: false,
-    bilingual: false,
+    bilingual: true,
     searchText:
       '马克思主义基本原理 马原 马克思主义 唯物论 辩证法 认识论 唯物史观 剩余价值 资本主义 社会主义 共产主义 2023 Basic Principles of Marxism SM-2 闪卡 记忆卡',
   },

@@ -665,7 +665,7 @@ export class SupabaseMaterialsAdapter implements MaterialsRepository {
     } catch {
       // ignore non-json error body
     }
-    return `云端请求失败 (HTTP ${res.status}) / Cloud request failed (HTTP ${res.status})`;
+    return `云端请求失败（HTTP ${res.status}）。 / Cloud request failed (HTTP ${res.status}).`;
   }
 
   private hydrateRecord(raw: MaterialRecord, rawTextLoaded: boolean): MaterialRecord {

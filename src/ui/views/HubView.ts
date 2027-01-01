@@ -6,6 +6,7 @@ import {
   type HubCatalogFilter,
   type HubSortMode,
   isChineseDominantMaterial,
+  localizeCatalogGroup,
   matchesCatalogFilter,
   resolveMaterialCatalog,
   sortByCatalogMode,
@@ -307,6 +308,7 @@ export class HubView {
     for (let i = 0; i < allMaterials.length; i += 1) {
       const mat = allMaterials[i];
       const placement = resolveMaterialCatalog(mat);
+      const localizedGroup = localizeCatalogGroup(placement.section, placement.group, lang);
       if (isDynamicCourseMaterial(mat)) {
         const dynId = dynamicCourseIdFromMaterial(mat.id);
         const dynMeta = this.store.getCourseMetaById(dynId);
@@ -316,7 +318,7 @@ export class HubView {
           courseId: dynId,
           title: pickUiText(lang, dynMeta.titleZh, dynMeta.titleEn),
           section: placement.section,
-          group: placement.group || (lang === 'en' ? dynMeta.groupEn : dynMeta.groupZh),
+          group: localizedGroup || (lang === 'en' ? dynMeta.groupEn : dynMeta.groupZh),
           visibility: mat.visibility,
           formatLabel: pickUiText(lang, '课程', 'COURSE'),
           updatedAt: mat.updatedAt || mat.createdAt || 0,
@@ -329,7 +331,7 @@ export class HubView {
         id: mat.id,
         title: mat.title,
         section: placement.section,
-        group: placement.group,
+        group: localizedGroup,
         visibility: mat.visibility,
         formatLabel: formatMaterialFormatLabel(mat, lang),
         updatedAt: mat.updatedAt || mat.createdAt || 0,

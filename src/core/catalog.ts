@@ -169,6 +169,26 @@ export function formatCatalogDomainLabel(
   return sec.labelZh;
 }
 
+export function localizeCatalogGroup(
+  section: CatalogSectionId,
+  group: string | undefined,
+  lang: LangMode
+): string | undefined {
+  if (!group) return undefined;
+  if (section === 'course') {
+    const matchedCourse = COURSES.find((c) => isEquivalentBuiltinCourseGroup(group, c.groupZh));
+    if (matchedCourse) {
+      return lang === 'en' ? matchedCourse.groupEn : matchedCourse.groupZh;
+    }
+  } else if (
+    section === 'academics' &&
+    isEquivalentBuiltinPolicyGroup(group, BUILTIN_POLICY_CATALOG.groupZh)
+  ) {
+    return lang === 'en' ? BUILTIN_POLICY_CATALOG.groupEn : BUILTIN_POLICY_CATALOG.groupZh;
+  }
+  return group;
+}
+
 export function formatLocalizedDomainLabel(
   mat: MaterialRecord,
   lang: LangMode
@@ -180,19 +200,7 @@ export function formatLocalizedDomainLabel(
   if (!parsed.section) return raw;
   const secLabel = getCatalogSectionLabel(parsed.section, 'en');
   if (!parsed.group) return secLabel;
-  let localizedGroup = parsed.group;
-  const builtinCourse =
-    parsed.section === 'course'
-      ? COURSES.find((c) => isEquivalentBuiltinCourseGroup(parsed.group, c.groupZh))
-      : undefined;
-  if (builtinCourse) {
-    localizedGroup = builtinCourse.groupEn;
-  } else if (
-    parsed.section === 'academics' &&
-    isEquivalentBuiltinPolicyGroup(parsed.group, BUILTIN_POLICY_CATALOG.groupZh)
-  ) {
-    localizedGroup = BUILTIN_POLICY_CATALOG.groupEn;
-  }
+  const localizedGroup = localizeCatalogGroup(parsed.section, parsed.group, 'en') ?? parsed.group;
   return `${secLabel} · ${localizedGroup}`;
 }
 
@@ -385,20 +393,8 @@ export function buildCatalogTreeOverview(
     const placement = resolveMaterialCatalog(mat);
     sectionTotals.set(placement.section, (sectionTotals.get(placement.section) ?? 0) + 1);
     if (placement.group) {
-      let normalizedGroup = placement.group;
-      if (placement.section === 'course') {
-        const matchedCourse = COURSES.find((c) =>
-          isEquivalentBuiltinCourseGroup(placement.group, c.groupZh)
-        );
-        if (matchedCourse) {
-          normalizedGroup = lang === 'en' ? matchedCourse.groupEn : matchedCourse.groupZh;
-        }
-      } else if (
-        placement.section === 'academics' &&
-        isEquivalentBuiltinPolicyGroup(placement.group, BUILTIN_POLICY_CATALOG.groupZh)
-      ) {
-        normalizedGroup = lang === 'en' ? BUILTIN_POLICY_CATALOG.groupEn : BUILTIN_POLICY_CATALOG.groupZh;
-      }
+      const normalizedGroup =
+        localizeCatalogGroup(placement.section, placement.group, lang) ?? placement.group;
       const grpMap = sectionMap.get(placement.section)!;
       grpMap.set(normalizedGroup, (grpMap.get(normalizedGroup) ?? 0) + 1);
     }
@@ -525,4 +521,141 @@ export function sortByCatalogMode<T extends { title: string; updatedAt: number }
     });
   }
   return copy;
+}
+
+/** Unmistakably FinDeck-generated full sentinel sentences (safe for bidirectional ZH <-> EN). */
+const BIDIRECTIONAL_SENTINEL_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  [
+    '未在正文中自动识别到明确适用对象，发布前请核对原文条款。',
+    'Target audience not auto-detected in text; verify against original clauses before publishing.',
+  ],
+  [
+    '以正文生效条款及当年最新通知为准',
+    'Refer to effective clause and latest official notice',
+  ],
+  [
+    '教务 / 学工 / 相关业务主管部门口径',
+    'Registrar / Student Affairs / Issuing Office',
+  ],
+  ['适用对象见正文条款', 'See original clauses for eligible audience'],
+  ['以最新通知口径为准', 'Subject to the latest official notice'],
+  ['相关管理口径', 'Relevant issuing authority'],
+  [
+    '触碰红线可能导致资格取消、记 0 分或纪律处分，请务必对照原文。',
+    'Violating this red line may cause disqualification, a zero grade, or disciplinary action. Check the original clause.',
+  ],
+  [
+    '未按时履行该必守动作可能影响受理或资格审核。',
+    'Missing this mandatory requirement may affect acceptance or eligibility review.',
+  ],
+  ['请对照课程要点核验该选项。', 'Verify this option against the course key points.'],
+  [
+    '已导入原文件，当前可在线查看或下载原件；建议在此补充人工摘要以便检索与查阅。',
+    'Original file imported and ready to view or download; add a short manual summary here for quick search.',
+  ],
+];
+
+/**
+ * Short FinDeck-generated ZH enum/role defaults localized strictly ZH -> EN in EN mode.
+ * Never reverse-mapped EN -> ZH so user-authored English packs containing common labels
+ * like "Student", "Step 1", or "Related Clause" are never mutated in ZH/BI mode.
+ */
+const SHORT_ZH_TO_EN_DEFAULTS = new Map<string, string>([
+  ['正文相关条款', 'Related Clause'],
+  ['相关条款', 'Related Clause'],
+  ['评奖评优', 'Merit & Awards'],
+  ['考核与缓考', 'Exams & Deferral'],
+  ['学分与毕业', 'Credits & Graduation'],
+  ['实验与事务', 'Lab & Operations'],
+  ['通用判定', 'General Rule'],
+  ['审核/管理部门', 'Review Office / Admin'],
+  ['学生本人', 'Student'],
+  ['经办人', 'Applicant / Handler'],
+  ['按当期通知节点', 'Per official notice'],
+  ['按通知时间', 'Per official notice'],
+  ['正文条款', 'Clause Text'],
+]);
+
+const BOILERPLATE_ZH_TO_EN = new Map<string, string>(SHORT_ZH_TO_EN_DEFAULTS);
+const BOILERPLATE_EN_TO_ZH = new Map<string, string>();
+for (let i = 0; i < BIDIRECTIONAL_SENTINEL_PAIRS.length; i += 1) {
+  const [zh, en] = BIDIRECTIONAL_SENTINEL_PAIRS[i];
+  if (!BOILERPLATE_ZH_TO_EN.has(zh)) BOILERPLATE_ZH_TO_EN.set(zh, en);
+  if (!BOILERPLATE_EN_TO_ZH.has(en)) BOILERPLATE_EN_TO_ZH.set(en, zh);
+}
+
+/**
+ * Dynamically localizes FinDeck-generated analysis / policy boilerplate at render time
+ * without mutating user-authored prose:
+ * - Long FinDeck sentinel sentences & prefixed templates adapt bidirectionally (ZH <-> EN).
+ * - Short ZH enum/role defaults localize strictly ZH -> EN so user-authored English labels
+ *   (e.g. "Student", "Step 1") stay intact in ZH/BI mode.
+ * - Legacy bilingual glossary flashcard drafts (`解释术语：中文（English）`) extract the
+ *   English term in EN mode so zero CJK leaks from persisted records.
+ */
+export function localizeGeneratedBoilerplate(text: string, lang: LangMode): string {
+  if (!text) return text;
+  const trimmed = text.trim();
+  if (lang === 'en') {
+    const exact = BOILERPLATE_ZH_TO_EN.get(trimmed);
+    if (exact) return exact;
+    let m: RegExpExecArray | null;
+    if ((m = /^关于「(.+)」最容易踩什么坑？$/.exec(trimmed))) {
+      return `What is the main pitfall regarding "${m[1]}"?`;
+    }
+    if (
+      (m =
+        /^已从《(.+)》自动提取红线、判定条件、办事流程与条款锚点，可在发布前人工润色。$/.exec(
+          trimmed
+        ))
+    ) {
+      return `Auto-extracted red lines, decision rules, procedures, and clause anchors from "${m[1]}". Review before publishing.`;
+    }
+    if (
+      (m = /^已收录资料《(.+)》（([A-Z0-9]+)），可在原文件视图查阅完整内容。$/.exec(trimmed))
+    ) {
+      return `Saved "${m[1]}" (${m[2]}). Open the Original File pane to view full content.`;
+    }
+    if ((m = /^办理步骤\s*(\d+)$/.exec(trimmed))) {
+      return `Step ${m[1]}`;
+    }
+    if ((m = /^解释术语：[^（(]+[（(]([^）)]+)[）)]$/.exec(trimmed))) {
+      return `Define term: ${m[1].trim()}`;
+    }
+    if ((m = /^解释术语：(.+)$/.exec(trimmed))) {
+      return `Define term: ${m[1].trim()}`;
+    }
+    if ((m = /^避坑辨析：关于「(.+)」最容易踩什么坑？$/.exec(trimmed))) {
+      return `Pitfall check: What is the key trap around "${m[1]}"?`;
+    }
+    if ((m = /^请复述「(.+)」的核心结论与逻辑：$/.exec(trimmed))) {
+      const innerMatch = /^核心要点 #(\d+)$/.exec(m[1]);
+      const inner = innerMatch ? `Key Takeaway #${innerMatch[1]}` : m[1];
+      return `Summarize the core conclusion and logic of "${inner}":`;
+    }
+    return text;
+  }
+
+  const exactZh = BOILERPLATE_EN_TO_ZH.get(trimmed);
+  if (exactZh) return exactZh;
+  let m: RegExpExecArray | null;
+  if ((m = /^What is the main pitfall regarding "(.+)"\?$/.exec(trimmed))) {
+    return `关于「${m[1]}」最容易踩什么坑？`;
+  }
+  if (
+    (m =
+      /^Auto-extracted red lines, decision rules, procedures, and clause anchors from "(.+)"\. Review before publishing\.$/.exec(
+        trimmed
+      ))
+  ) {
+    return `已从《${m[1]}》自动提取红线、判定条件、办事流程与条款锚点，可在发布前人工润色。`;
+  }
+  if (
+    (m = /^Saved "(.+)" \(([A-Z0-9]+)\)\. Open the Original File pane to view full content\.$/.exec(
+      trimmed
+    ))
+  ) {
+    return `已收录资料《${m[1]}》（${m[2]}），可在原文件视图查阅完整内容。`;
+  }
+  return text;
 }
